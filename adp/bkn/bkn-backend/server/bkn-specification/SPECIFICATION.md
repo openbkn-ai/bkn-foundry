@@ -387,7 +387,7 @@ Incremental Key: updated_at
 |------|:----:|------|
 | Data Properties | 是 | 缺少该小节时校验报错；事件类不写（§6.9） |
 | Keys | 是 | 缺少该小节时校验报错；事件类不写（§6.9） |
-| Data Source | 否 | 不写表示对象类不绑定资源 |
+| Data Source | 否 | 不写表示归档没有给出资源；导入时如何处理见 §14.1 |
 | Logic Properties | 否 | 可写空小节 |
 
 ### 6.2 Data Source
@@ -395,8 +395,8 @@ Incremental Key: updated_at
 | 列 | 说明 |
 |----|------|
 | `Type` | 只能是 `resource` |
-| `ID` | Vega 资源 ID |
-| `Name` | 资源名称，仅供阅读 |
+| `ID` | Vega 资源 ID。留空与不写该小节相同 |
+| `Name` | 资源名称，仅供阅读；`ID` 留空并在导入时新建 Dataset 时，用作 Dataset 的名称（§14.1） |
 
 只读第一行。索引的配置与构建在 Vega 中管理，不在 BKN 中声明。
 
@@ -1736,6 +1736,15 @@ BKN 包只携带对工具的**引用**，不携带工具的实现：
 | `import_mode` | `normal`、`ignore`、`overwrite`、`replace` | `overwrite` |
 | `strict_mode` | 布尔 | `false` |
 | `binding_policy` | `preserve`、`detach` | `preserve` |
+| `new_datasets` | 布尔 | `false` |
+| `catalog_id` | 数据目录 ID，只能与 `new_datasets=true` 一起使用 | 由平台选择 |
+
+归档中的对象类没有写 `Data Source` 时：
+
+- 平台上已经绑定数据的，`overwrite` 保留原有的资源和字段映射；`replace` 或 `binding_policy=detach` 清空绑定。
+- 平台上没有绑定数据的，默认仍不绑定；`new_datasets=true` 时，为它新建一个 Dataset，每个数据属性对应一个同名、同类型的字段，并完成映射。
+  对象类须有主键，属性名须能用作字段名（以字母开头，只含字母、数字和下划线）。事件类的数据由平台维护，不在此列。
+- `new_datasets=true` 与 `replace` 一起使用时，也保留原有的绑定；与 `detach` 一起使用时，已经绑定数据的对象类会使导入被拒绝。
 
 `overwrite` 不删除归档中缺失的定义，但会按归档重设归档内对象类所属的概念分组：归档没有把它列进某个分组时，
 它会离开那个分组；归档不含 `concept_groups/` 时，它会离开所有分组。各导入模式的完整规则以 bkn-backend 接口文档为准。

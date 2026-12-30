@@ -898,6 +898,36 @@ func Test_objectTypeService_CreateObjectTypes(t *testing.T) {
 			So(result, ShouldHaveLength, 0)
 		})
 
+		Convey("A batch overwrite refuses an object type that got other data since its Dataset was made\n", func() {
+			objectTypes := []*interfaces.ObjectType{
+				{
+					ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "ot1", OTName: "object_type1"},
+					KNID:                   "kn1", Branch: interfaces.MAIN_BRANCH,
+				},
+				{
+					ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "ot2", OTName: "object_type2",
+						DataSource: &interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: "second", NewDataset: true}},
+					KNID: "kn1", Branch: interfaces.MAIN_BRANCH,
+				},
+			}
+			smock.ExpectBegin()
+			ota.EXPECT().GetObjectTypeIdentitiesByIDsOrNames(gomock.Any(), "kn1", interfaces.MAIN_BRANCH, gomock.Any(), gomock.Any()).
+				Return([]*interfaces.ObjectType{
+					{ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "ot1", OTName: "object_type1"}},
+					{ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "ot2", OTName: "object_type2"}},
+				}, nil)
+			ota.EXPECT().GetObjectTypesByIDs(gomock.Any(), gomock.Any(), "kn1", interfaces.MAIN_BRANCH, []string{"ot1", "ot2"}).Return(nil, nil)
+			ota.EXPECT().GetObjectTypesByIDs(gomock.Any(), gomock.Not(gomock.Nil()), "kn1", interfaces.MAIN_BRANCH, []string{"ot2"}).
+				Return([]*interfaces.ObjectType{{ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "ot2", OTName: "object_type2",
+					DataSource: &interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: "first"}}}}, nil)
+			smock.ExpectRollback()
+
+			_, err := service.CreateObjectTypes(ctx, nil, objectTypes, interfaces.ImportMode_Overwrite, false, false)
+
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, "object_type2")
+		})
+
 		Convey("Success with empty OTID generates new ID\n", func() {
 			objectTypes := []*interfaces.ObjectType{
 				{

@@ -1334,6 +1334,12 @@ func TestCatalogAndDocumentCallsKeepTheirContract(t *testing.T) {
 			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
 				return a.CreateCatalog(ctx, &interfaces.CatalogRequest{Name: "c"})
 			}},
+		{"ListLogicalCatalogs", "GET http://vega/catalogs?limit=-1&type=logical", http.StatusOK, true, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) { return a.ListLogicalCatalogs(ctx) }},
+		{"DeleteCatalog", "DELETE http://vega/catalogs/c%2F1", http.StatusNoContent, false, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) { return nil, a.DeleteCatalog(ctx, "c/1") }},
+		{"ListDatasets", "GET http://vega/resources?category=dataset&limit=-1", http.StatusOK, true, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) { return a.ListDatasets(ctx) }},
 		{"GetResourceByID", "GET http://vega/resources/r1", http.StatusOK, true, true,
 			func(a *vegaBackendAccess, ctx context.Context) (any, error) { return a.GetResourceByID(ctx, "r1") }},
 		{"GetResourcesByIDs", "GET http://vega/resources/r1,r2?ignore_missing=true", http.StatusOK, true, false,

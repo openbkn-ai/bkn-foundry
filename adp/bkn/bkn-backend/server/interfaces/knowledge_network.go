@@ -127,6 +127,11 @@ type KN struct {
 	KeepSkillContent bool `json:"-" mapstructure:"-"`
 	// ReplaceContent makes an overwrite import delete the definitions the package leaves out.
 	ReplaceContent bool `json:"-" mapstructure:"-"`
+	// KeepDataBindings makes an overwrite import leave the stored data binding of an object type
+	// alone when the package gives the object type no data source.
+	KeepDataBindings bool `json:"-" mapstructure:"-"`
+	// NewDatasets makes an import create a Dataset for each object type that has no data.
+	NewDatasets *KNNewDatasets `json:"-" mapstructure:"-"`
 
 	// MCPIgnoreLocalIndex makes the Context Loader (MCP) answer exact instance queries of this
 	// network from the source databases instead of the local index. It is a setting of the
@@ -174,6 +179,23 @@ type KN struct {
 	// Vector.
 	Vector []float32 `json:"_vector,omitempty"`
 	Score  *float64  `json:"_score,omitempty"` // OpenSearch score used by concept search
+}
+
+// KNNewDatasets asks an import to create Datasets, and lists those it has created.
+type KNNewDatasets struct {
+	// CatalogID is the catalog to create them in. When it is empty the import chooses one.
+	CatalogID string
+	Created   []*NewDataset
+}
+
+// NewDataset is a Dataset an import has created for an object type.
+type NewDataset struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	CatalogID      string `json:"catalog_id"`
+	CatalogName    string `json:"catalog_name"`
+	ObjectTypeID   string `json:"object_type_id"`
+	ObjectTypeName string `json:"object_type_name"`
 }
 
 // OverviewGraphQuery selects a bounded, mergeable ontology graph projection.

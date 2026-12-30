@@ -454,6 +454,9 @@ func (ots *objectTypeService) CreateObjectTypes(ctx context.Context, tx *sql.Tx,
 			return []string{}, err
 		}
 	} else if len(updateObjectTypes) > 1 {
+		if err = ots.refuseBoundMeanwhile(ctx, tx, updateObjectTypes...); err != nil {
+			return []string{}, err
+		}
 		err = ots.ota.UpdateObjectTypes(ctx, tx, updateObjectTypes)
 		if err != nil {
 			logger.Errorf("UpdateObjectTypes error: %s", err.Error())

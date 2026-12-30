@@ -312,6 +312,21 @@ func (mr *MockObjectTypeServiceMockRecorder) ListObjectTypes(ctx, tx, query any)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListObjectTypes", reflect.TypeOf((*MockObjectTypeService)(nil).ListObjectTypes), ctx, tx, query)
 }
 
+// PrepareImportData mocks base method.
+func (m *MockObjectTypeService) PrepareImportData(ctx context.Context, kn *interfaces.KN, objectTypes []*interfaces.ObjectType, update bool) (func(error) error, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PrepareImportData", ctx, kn, objectTypes, update)
+	ret0, _ := ret[0].(func(error) error)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PrepareImportData indicates an expected call of PrepareImportData.
+func (mr *MockObjectTypeServiceMockRecorder) PrepareImportData(ctx, kn, objectTypes, update any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareImportData", reflect.TypeOf((*MockObjectTypeService)(nil).PrepareImportData), ctx, kn, objectTypes, update)
+}
+
 // SearchObjectTypeProperties mocks base method.
 func (m *MockObjectTypeService) SearchObjectTypeProperties(ctx context.Context, query *interfaces.PropertySearchQuery) (*interfaces.PropertySearchResult, error) {
 	m.ctrl.T.Helper()

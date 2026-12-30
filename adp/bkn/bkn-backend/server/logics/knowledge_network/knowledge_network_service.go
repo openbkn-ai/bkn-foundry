@@ -268,6 +268,20 @@ func (kns *knowledgeNetworkService) CreateKN(ctx context.Context, kn *interfaces
 	bknNetwork := logics.ToBKNNetWork(kn)
 	kn.BKNRawContent = bknsdk.SerializeBknNetwork(bknNetwork)
 
+	if kn.KeepDataBindings || kn.NewDatasets != nil {
+		// Before the proxy grants are prepared: they cover what the object types are bound to.
+		finishData, dataErr := kns.ots.PrepareImportData(ctx, kn, importPlan.ObjectTypes, isUpdate)
+		if dataErr != nil {
+			return "", dataErr
+		}
+		// Runs after the transaction is rolled back and the proxy lock released.
+		defer func() {
+			if err != nil && !modelCommitted {
+				err = finishData(err)
+			}
+		}()
+	}
+
 	if isCreate {
 		ctx = permission.WithKNImportPermissionPrechecked(ctx)
 	}
