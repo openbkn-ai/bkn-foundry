@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from app.assistant import apis
+from app.assistant.i18n import tr
 from scripts import assistant_conversations as check
 
 CARD = {"items": [{"title": "Rename", "target": "Buying", "impact": ["Name: Buying → Purchasing"]}]}
@@ -71,7 +72,8 @@ def test_takes_only_a_name_that_nothing_else_has():
         check.fill("{old}", names)
 
 
-def test_every_card_it_waits_for_is_an_operation():
+def test_every_card_it_waits_for_is_one_the_assistant_shows():
     titles = {operation.entry["title"]["zh"] for operation in apis.CORE.operations.values() if "title" in operation.entry}
+    titles.add(tr("Remember this")[0])
     questions = yaml.safe_load(check.QUESTIONS.read_text(encoding="utf-8"))["questions"]
     assert {question["card"] for question in questions if "card" in question} <= titles

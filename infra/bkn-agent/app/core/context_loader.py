@@ -34,6 +34,7 @@ import logging
 import re
 from contextvars import ContextVar
 from typing import Any, Optional
+from uuid import uuid4
 
 from langchain_core.tools import StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -91,6 +92,7 @@ def _credential() -> Optional[str]:
 _HOST_CONVERSATION_KEY_HEADER = "X-OpenBKN-Host-Conversation-Key"
 _KN_VERSION_HEADER = "X-Kn-Version"
 _KN_DRAFT_REVISION_HEADER = "X-Kn-Draft-Revision"
+_CLIENT_INVOCATION_ID_HEADER = "X-OpenBKN-Client-Invocation-Id"
 
 
 def profile_of(tool_refs: list) -> Optional[str]:
@@ -116,6 +118,13 @@ def mcp_url(profile: Optional[str] = None) -> str:
         return url
     base = re.sub(r"/mcp(-compact)?/?$", "", url)
     return f"{base}/mcp-compact/" if profile == "compact" else f"{base}/mcp/"
+
+
+async def _own_call(request, handler):
+    """Name each call as one of its own. Unnamed, the same read made again in one run (by the
+    model after a change, or by code) is taken for a replay of the first and answered with an
+    error instead of the data."""
+    return await handler(request.override(headers={_CLIENT_INVOCATION_ID_HEADER: str(uuid4())}))
 
 
 def _client(
@@ -144,7 +153,8 @@ def _client(
                 "headers": headers,
                 "timeout": config.CONTEXT_LOADER_MCP_TIMEOUT_S,
             }
-        }
+        },
+        tool_interceptors=[_own_call],
     )
 
 

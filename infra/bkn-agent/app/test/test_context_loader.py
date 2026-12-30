@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.tools import StructuredTool
+from langchain_mcp_adapters.interceptors import MCPToolCallRequest
 
 from app import auth
 from app.core import context_loader
@@ -758,6 +759,20 @@ def test_client_sends_the_network_version_headers():
     assert "X-Kn-Draft-Revision" not in running
     plain = context_loader._client("Bearer t").connections[context_loader._CONNECTION_NAME]["headers"]
     assert not {"X-Kn-Version", "X-Kn-Draft-Revision"} & set(plain)
+
+
+def test_every_call_is_named_as_one_of_its_own():
+    """The same read twice in a run is two calls, not a replay of the first."""
+    sent = []
+
+    async def handler(request):
+        sent.append(request.headers["X-OpenBKN-Client-Invocation-Id"])
+
+    (name_call,) = context_loader._client("Bearer t").tool_interceptors
+    request = MCPToolCallRequest(name="get_kn_detail", args={"kn_id": "kn1"}, server_name="context_loader")
+    for _ in range(2):
+        asyncio.run(name_call(request, handler))
+    assert len(set(sent)) == 2
 
 
 def test_open_session_passes_the_network_version_to_the_client(monkeypatch):
