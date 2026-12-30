@@ -98,6 +98,10 @@ Public execution (`/executions`) applies the merged Agent `limits` to what each 
 
 Whatever these caps add up to, the current question's kept results stay under 120000 characters in total (`QUESTION_RESULT_CHARS` in `app/core/context_budget.py`), about 86k tokens even for Chinese text, because the current question is never summarized. The latest result is always kept. A result dropped before the model has seen it (parallel calls that pass the total together) gets a placeholder asking for a smaller query instead of telling the model to reuse it.
 
+The global assistant sends a history that only grows, so that the model's prompt cache keeps working. `keep_tool_results` does not apply to it: all results stay until together they pass `QUESTION_RESULT_CHARS`, then the oldest are replaced until half of that is left.
+
+If the model cannot write the summary, the conversation stays as it is and the next question tries again.
+
 Removed results become placeholders that identify the original call and size. Repeated read-only calls within the same question, such as `run_cypher` and `query_object_instance`, reuse an earlier successful result instead of calling the backend again.
 
 ## Execution Factory registration

@@ -183,8 +183,9 @@ class PublicChat:
     # Files that came with the message, as {"name", "text"}.
     files: list[dict] = field(default_factory=list)
     # Set for a surface whose history only grows, so that a request starts with the same
-    # bytes as the one before: earlier tool results stay, and the older part is summarized
-    # once past this many tokens, by summary_model or the Agent's own.
+    # bytes as the one before: earlier tool results stay as long as they fit together, and
+    # the older part is summarized once past this many tokens, by summary_model or the
+    # Agent's own.
     append_only_after: int | None = None
     summary_model: str = ""
     # Where this run stopped for the user, as the graph reported it.
