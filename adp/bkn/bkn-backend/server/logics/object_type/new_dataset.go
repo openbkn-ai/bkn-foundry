@@ -5,7 +5,9 @@
 package object_type
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -183,7 +185,7 @@ func (ots *objectTypeService) CreateNewDatasets(ctx context.Context, objectTypes
 	}
 	for i, objectType := range wanted {
 		objectType.DataSource = &interfaces.ResourceInfo{
-			Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: datasets[i].ID, Name: datasets[i].Name,
+			Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: datasets[i].ID, Name: datasets[i].Name, NewDataset: true,
 		}
 		for _, property := range objectType.DataProperties {
 			property.MappedField = &interfaces.Field{
@@ -238,11 +240,32 @@ func (ots *objectTypeService) newDatasetTypes(ctx context.Context, objectTypes [
 		return nil, err
 	}
 	for _, objectType := range stored {
-		if objectType.DataSource != nil && objectType.DataSource.ID != "" {
-			return nil, newDatasetInvalid(ctx, "NewDatasetAlreadyBound", map[string]any{"objectType": objectType.OTName})
+		if err := refuseBound(ctx, objectType); err != nil {
+			return nil, err
 		}
 	}
 	return wanted, nil
+}
+
+func refuseBound(ctx context.Context, stored *interfaces.ObjectType) error {
+	if stored == nil || stored.DataSource == nil || stored.DataSource.ID == "" {
+		return nil
+	}
+	return newDatasetInvalid(ctx, "NewDatasetAlreadyBound", map[string]any{"objectType": stored.OTName})
+}
+
+// refuseBoundMeanwhile refuses to bind an object type to its new Dataset when another save has
+// bound it since CreateNewDatasets looked, for example the same request sent twice.
+func (ots *objectTypeService) refuseBoundMeanwhile(ctx context.Context, tx *sql.Tx, objectType *interfaces.ObjectType) error {
+	if objectType.DataSource == nil || !objectType.DataSource.NewDataset {
+		return nil
+	}
+	stored, err := ots.ota.GetObjectTypeByID(ctx, tx, objectType.KNID, objectType.Branch, objectType.OTID)
+	if err != nil {
+		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+			berrors.BknBackend_ObjectType_InternalError_GetObjectTypeByIDFailed).WithErrorDetails(err.Error())
+	}
+	return refuseBound(ctx, stored)
 }
 
 func (ots *objectTypeService) storedObjectTypes(ctx context.Context, objectTypes []*interfaces.ObjectType,
@@ -288,7 +311,7 @@ func newDataset(objectType *interfaces.ObjectType) *interfaces.VegaResource {
 	for _, property := range objectType.DataProperties {
 		field := &interfaces.Property{
 			Name: property.Name, OriginalName: property.Name, Type: property.Type,
-			DisplayName: property.DisplayName, Description: property.Comment,
+			DisplayName: strings.TrimSpace(property.DisplayName), Description: property.Comment,
 		}
 		if field.DisplayName == "" || taken[field.DisplayName] {
 			field.DisplayName = property.Name
@@ -319,6 +342,11 @@ func newDatasetFailed(ctx context.Context, err error, args map[string]any) error
 			WithErrorDetails(newDatasetText(ctx, "NewDatasetForbidden", args))
 	}
 	logger.Errorf("Create the Dataset of an object type failed: %s", err.Error())
+	var refusal *interfaces.VegaStatusError
+	if errors.As(err, &refusal) && refusal.HTTPStatus >= 400 && refusal.HTTPStatus < 500 {
+		args["reason"] = cmp.Or(refusal.Details, refusal.Error())
+		return newDatasetInvalid(ctx, "NewDatasetRefused", args)
+	}
 	return httperrors.NewHTTPError(ctx, http.StatusBadGateway, berrors.BknBackend_ObjectType_InternalError).
 		WithErrorDetails(newDatasetText(ctx, "NewDatasetFailed", args))
 }

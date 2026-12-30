@@ -1419,3 +1419,34 @@ func TestHasResourceNamedComparesWholeNames(t *testing.T) {
 		assert.Equal(t, want, got, body)
 	}
 }
+
+// Vega answers a read by ID with a list, also for a single catalog.
+func TestGetCatalogByIDReadsTheCatalogInTheList(t *testing.T) {
+	access := &vegaBackendAccess{httpClient: &cannedVega{status: http.StatusOK,
+		body: `{"entries":[{"id":"c1","name":"Purchasing","type":"logical","enabled":true,"built_in":true}]}`}, baseUrl: "http://vega"}
+	catalog, err := access.GetCatalogByID(resourceReadTestContext(t), "c1")
+	require.NoError(t, err)
+	assert.Equal(t, &interfaces.Catalog{ID: "c1", Name: "Purchasing", Type: interfaces.CatalogTypeLogical, Enabled: true, Builtin: true}, catalog)
+
+	access.httpClient = &cannedVega{status: http.StatusOK, body: `{"entries":[]}`}
+	catalog, err = access.GetCatalogByID(resourceReadTestContext(t), "c1")
+	require.NoError(t, err)
+	assert.Nil(t, catalog)
+}
+
+// The caller of a write reads why Vega refused it; the error's own text stays free of Vega's answer.
+func TestVegaRefusalKeepsItsDetails(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"error_code":"VegaBackend.Resource.X","error_details":"duplicate display name"}`: "duplicate display name",
+		`{"error_details":{"field":"amount"}}`:                                             `{"field":"amount"}`,
+		`{"error_details":""}`:                                                             "",
+		`not JSON`:                                                                         "",
+	} {
+		access := &vegaBackendAccess{httpClient: &cannedVega{status: http.StatusBadRequest, body: body}, baseUrl: "http://vega"}
+		err := access.CreateResource(resourceReadTestContext(t), &interfaces.VegaResource{ID: "r1"})
+		var refusal *interfaces.VegaStatusError
+		require.ErrorAs(t, err, &refusal)
+		assert.Equal(t, want, refusal.Details, body)
+		assert.Equal(t, "CreateResource returned HTTP 400", err.Error())
+	}
+}

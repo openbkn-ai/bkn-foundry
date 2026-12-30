@@ -28,7 +28,7 @@ func orderType(id, name string) *interfaces.ObjectType {
 			DataProperties: []*interfaces.DataProperty{
 				{Name: "order_no", DisplayName: "单号", Type: "string", Comment: "采购单号"},
 				{Name: "amount", DisplayName: "金额", Type: "decimal", MappedField: &interfaces.Field{Name: "other"}},
-				{Name: "tax", DisplayName: "金额", Type: "decimal"},
+				{Name: "tax", DisplayName: "金额 ", Type: "decimal"},
 				{Name: "note", DisplayName: "tax", Type: "text"},
 			},
 			PrimaryKeys: []string{"order_no"},
@@ -101,7 +101,7 @@ func TestCreateNewDatasetsBindsTheObjectType(t *testing.T) {
 	if made.ID == "" || made.CatalogID != "cat1" || made.Name != "采购单" || made.Category != interfaces.ResourceCategoryDataset {
 		t.Errorf("dataset = %+v", made)
 	}
-	if *objectType.DataSource != (interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: made.ID, Name: "采购单"}) {
+	if *objectType.DataSource != (interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: made.ID, Name: "采购单", NewDataset: true}) {
 		t.Errorf("data source = %+v, want the new Dataset without the catalog", objectType.DataSource)
 	}
 	var fields []string
@@ -228,6 +228,9 @@ func TestCreateNewDatasetsRemovesAllWhenOneFails(t *testing.T) {
 	}{
 		"no answer": {errors.New("vega dependency request failed"), http.StatusBadGateway},
 		"forbidden": {&interfaces.VegaStatusError{Operation: "CreateResource", HTTPStatus: http.StatusForbidden}, http.StatusForbidden},
+		"refused": {&interfaces.VegaStatusError{Operation: "CreateResource", HTTPStatus: http.StatusBadRequest,
+			Details: "采购单行 has a field Vega does not take"}, http.StatusBadRequest},
+		"server error": {&interfaces.VegaStatusError{Operation: "CreateResource", HTTPStatus: http.StatusInternalServerError}, http.StatusBadGateway},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newDatasetService(t)
@@ -307,6 +310,23 @@ func TestFinishAfterAFailedSave(t *testing.T) {
 			Return(nil, errors.New("database is down"))
 		refusal(t, finish(saveErr), http.StatusConflict, "保存失败", "采购单")
 	})
+}
+
+// Two saves of one unbound object type each make a Dataset. The second must not take the object
+// type away from the first one's Dataset.
+func TestUpdateRefusesAnObjectTypeBoundMeanwhile(t *testing.T) {
+	f := newDatasetService(t)
+	ctrl := gomock.NewController(t)
+	permissions := bmock.NewMockPermissionService(ctrl)
+	permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	f.service.ps = permissions
+	f.ota.EXPECT().CheckObjectTypeExistByID(gomock.Any(), "kn1", interfaces.MAIN_BRANCH, "po").Return("采购单", true, nil)
+	first, second := orderType("po", "采购单"), orderType("po", "采购单")
+	first.DataSource = &interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: "first"}
+	second.DataSource = &interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: "second", NewDataset: true}
+	f.ota.EXPECT().GetObjectTypeByID(gomock.Any(), gomock.Any(), "kn1", interfaces.MAIN_BRANCH, "po").Return(first, nil)
+
+	refusal(t, f.service.UpdateObjectType(t.Context(), nil, second, false), http.StatusBadRequest, "采购单")
 }
 
 func TestSavesThatMakeNoDatasetRefuseACatalog(t *testing.T) {

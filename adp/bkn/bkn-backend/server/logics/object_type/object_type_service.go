@@ -1387,6 +1387,9 @@ func (ots *objectTypeService) updateObjectType(ctx context.Context, tx *sql.Tx,
 	if err != nil {
 		return err
 	}
+	if err := ots.refuseBoundMeanwhile(ctx, tx, objectType); err != nil {
+		return err
+	}
 	var storedForKinds *interfaces.ObjectType
 	if keepStoredDeclarations {
 		stored, err := ots.ota.GetObjectTypeByID(ctx, tx, objectType.KNID, objectType.Branch, objectType.OTID)

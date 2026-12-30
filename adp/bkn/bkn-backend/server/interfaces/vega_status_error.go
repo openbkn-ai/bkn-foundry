@@ -16,6 +16,8 @@ import (
 type VegaStatusError struct {
 	Operation  string
 	HTTPStatus int
+	// Details is the reason Vega gave, for the person who made the request. Error leaves it out.
+	Details string
 }
 
 func (e *VegaStatusError) Error() string {

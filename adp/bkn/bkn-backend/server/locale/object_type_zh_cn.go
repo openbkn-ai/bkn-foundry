@@ -93,6 +93,7 @@ var objectTypeZhCN = i18n.I18nMessages{
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetCatalogUnsuitable":            "对象类 {{.objectType}} 不能在数据目录 {{.catalog}} 中新建 Dataset。请选择已启用的非内置逻辑目录。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetNameExists":                   "数据目录 {{.catalog}} 中已有名为 {{.name}} 的数据资源。请为对象类 {{.objectType}} 在 data_source.name 中换一个名称。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetForbidden":                    "没有权限在数据目录 {{.catalog}} 中为对象类 {{.objectType}} 新建 Dataset。需要该目录的 resource_manage 权限。",
+		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetRefused":                      "数据目录 {{.catalog}} 不接受为对象类 {{.objectType}} 新建的 Dataset：{{.reason}}",
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetFailed":                       "在数据目录 {{.catalog}} 中为对象类 {{.objectType}} 新建 Dataset 失败，请重试。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetLeft":                         "以下新建的 Dataset 没有自动删除，请到数据目录中删除：{{.datasets}}。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetLeftItem":                     "{{.name}}（目录 {{.catalog}}）",

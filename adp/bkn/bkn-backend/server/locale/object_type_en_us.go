@@ -93,6 +93,7 @@ var objectTypeEnUS = i18n.I18nMessages{
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetCatalogUnsuitable":            "A Dataset for object type {{.objectType}} cannot be created in data catalog {{.catalog}}. Choose an enabled logical catalog that is not built in.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetNameExists":                   "Data catalog {{.catalog}} has a data resource named {{.name}} already. Give another data_source.name for object type {{.objectType}}.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetForbidden":                    "You may not create a Dataset for object type {{.objectType}} in data catalog {{.catalog}}. It needs the resource_manage permission on the catalog.",
+		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetRefused":                      "Data catalog {{.catalog}} does not accept the new Dataset for object type {{.objectType}}: {{.reason}}",
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetFailed":                       "Creating a Dataset for object type {{.objectType}} in data catalog {{.catalog}} failed. Try again.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetLeft":                         "These new Datasets were not removed automatically; delete them in the data catalog: {{.datasets}}.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.NewDatasetLeftItem":                     "{{.name}} (catalog {{.catalog}})",
