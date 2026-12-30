@@ -19,7 +19,7 @@ from sqlalchemy import or_, select, update
 
 from app import dao, db, observability
 from app.assistant import memory, usage
-from app.assistant.tables import AssistantThreadRow, MemoryRow
+from app.assistant.tables import ApprovalRow, AssistantThreadRow, MemoryRow
 from app.auth import Account
 from app.config import config
 from app.core.graph import read_thread_messages
@@ -62,7 +62,8 @@ Answer with the operations that bring the list up to date, none if it is:
 - update, delete: a memory with source "inferred" that is no longer right. With delete, content is "".
 - ask: what the user wrote goes against a memory with source "explicit". Never add or update then: memory_id is that memory,
 content is what the user seems to want now, and the user is asked.
-said holds the user's own words the operation rests on, copied exactly, one entry for each message they come from.
+said holds the user's own words the operation rests on, copied exactly, one entry for each message they come from, at
+least one of them from "user_wrote": what stands in "earlier" alone is no reason for an operation.
 content is one sentence of at most 200 characters in the user's language, understandable on its own, and does not say how
 you know it.
 scope is this_network or this_project only when it holds for that network or project alone."""
@@ -165,8 +166,11 @@ async def _extract(account: Account, thread_id: str, new: int) -> None:
         agent = await dao.get_agent(session, ASSISTANT_AGENT_ID)
         held = await _held(session, account)
         page = await _page(session, account, thread_id)
+        written = [m for m in await read_thread_messages(thread_id) if m.role == "user"][-new:]
         earlier = await _earlier(session, account, thread_id)
-    said = [m.content for m in await read_thread_messages(thread_id) if m.role == "user"][-new:]
+        refused = await _refused(session, [*earlier, *(m.run_id for m in written)])
+    said = [m.content for m in written if m.run_id not in refused]
+    earlier = [message for run_id, message in earlier.items() if run_id not in refused]
     if not agent or not said:
         return
     model_id = config.ASSISTANT_MEMORY_MODEL or agent.model
@@ -195,7 +199,8 @@ async def _extract(account: Account, thread_id: str, new: int) -> None:
             async with db.SessionLocal() as session:
                 await usage.record(session, account, source="memory", model=model_id, usage=tokens.counted.usage)
     async with db.SessionLocal() as session:
-        words = " ".join(" ".join([*earlier, *said]).split())
+        # Not on earlier messages alone: a memory the user deleted would come back.
+        words = " ".join(given["user_wrote"].split())
         operations = [
             one for one in found["operations"] if any(" ".join(quote.split()) in words for quote in one["said"] if quote.strip())
         ]
@@ -221,19 +226,35 @@ async def _page(session, account: Account, thread_id: str) -> dict:
     return ((stored or {}).get("request") or {}).get("page") or {}
 
 
-async def _earlier(session, account: Account, thread_id: str) -> list[str]:
-    """The newest messages of the user's other conversations, oldest first: one conversation alone does not show a habit."""
-    rows = await session.execute(
-        select(TaskRow.f_input["request"]["message"].as_string())
+async def _earlier(session, account: Account, thread_id: str) -> dict[str, str]:
+    """The newest messages of the user's other conversations by run, oldest first: one conversation alone does not
+    show a habit. Run records outlive their conversation, so a deleted one is left out here."""
+    others = await session.execute(
+        select(AssistantThreadRow.f_thread_id)
         .where(
-            TaskRow.f_agent_id == ASSISTANT_AGENT_ID,
-            TaskRow.f_account_id == account.account_id,
-            TaskRow.f_parent_thread_id != thread_id,
+            AssistantThreadRow.f_account_id == account.account_id,
+            AssistantThreadRow.f_account_type == account.account_type,
+            AssistantThreadRow.f_thread_id != thread_id,
         )
+        .order_by(AssistantThreadRow.f_last_active_time.desc())
+        .limit(_EARLIER_MESSAGES)
+    )
+    rows = await session.execute(
+        select(TaskRow.f_task_id, TaskRow.f_input["request"]["message"].as_string())
+        .where(TaskRow.f_parent_thread_id.in_(others.scalars().all()), TaskRow.f_account_id == account.account_id)
         .order_by(TaskRow.f_create_time.desc())
         .limit(_EARLIER_MESSAGES)
     )
-    return [message for message in rows.scalars() if message][::-1]
+    return {run_id: message for run_id, message in rows.all()[::-1] if message}
+
+
+async def _refused(session, run_ids: list[str]) -> set[str]:
+    """The runs whose card to remember something was not approved: their messages must not become a memory either."""
+    rows = await session.execute(select(ApprovalRow).where(ApprovalRow.f_run_id.in_(run_ids)))
+    return {
+        row.f_run_id for row in rows.scalars()
+        if any(item["tool"] == "remember" and item["state"] != "done" for item in row.f_items)
+    }
 
 
 async def _apply(session, account: Account, thread_id: str, page: dict, operations: list[dict]) -> None:

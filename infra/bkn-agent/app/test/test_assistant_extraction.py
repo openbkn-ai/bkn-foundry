@@ -52,7 +52,9 @@ async def test_extraction_runs_once_and_only_after_the_conversation_went_quiet(c
     client.script(
         operations(
             {"op": "add", "kind": "preference", "content": "Answers as tables"},
-            {"op": "add", "kind": "fact", "scope": "this_network", "content": "Owns the east region"},
+            {"op": "add", "kind": "fact", "scope": "this_network", "content": "Owns the east region",
+             # Two messages quoted as one, as the model was given them.
+             "said": ["I own the east region.\n---\nthanks"]},
             {"op": "add", "content": "Phone 13800138000"},
             {"op": "add", "content": "Wants charts", "said": ["draw a chart"]},
         )
@@ -129,6 +131,63 @@ async def test_a_wish_that_comes_back_in_another_conversation_is_seen(client, mo
     given = json.loads(client.model.asked[0][1].content)
     assert "Which networks are there" in given["earlier"] and "Which networks are there" not in given["user_wrote"]
     assert await client.memories() == ["Answers as tables"]
+
+
+@assistant_test
+async def test_a_deleted_conversation_is_not_read_again(client, monkeypatch):
+    extractor(monkeypatch, client)
+    gone = await two_turns(client, first="I own the east region.")
+    assert (await client.http.delete(f"{ROOT}/threads/{gone}", headers=AUTH)).status_code == 204
+    await two_turns(client, first="Which networks are there?")
+    await quiet(client)
+    client.script(operations({"kind": "fact", "content": "Owns the east region"}, said=("I own the east region.",)))
+    await extraction.tick()
+    assert json.loads(client.model.asked[0][1].content)["earlier"] == ""
+    assert await client.memories() == []
+
+
+@assistant_test
+async def test_a_deleted_memory_does_not_come_back_from_the_conversation_it_came_from(client, monkeypatch):
+    extractor(monkeypatch, client)
+    owns = operations({"kind": "fact", "content": "Owns the east region"}, said=("I own the east region.",))
+    await two_turns(client, first="I own the east region.")
+    await quiet(client)
+    client.script(owns)
+    await extraction.tick()
+    [held] = (await client.get("/memories"))["entries"]
+    assert (await client.http.delete(f"{ROOT}/memories/{held['memory_id']}", headers=AUTH)).status_code == 204
+
+    await two_turns(client, first="Which networks are there?")
+    await quiet(client)
+    client.script(owns)
+    await extraction.tick()
+    assert "I own the east region." in json.loads(client.model.asked[0][1].content)["earlier"]
+    assert await client.memories() == []
+
+
+@assistant_test
+async def test_what_the_user_refused_to_have_remembered_is_not_inferred(client, monkeypatch):
+    extractor(monkeypatch, client)
+    wish = "Remember that I own the east region."
+    for decision in ("reject", "approve"):
+        client.script(calls(call("remember", content="Owns the east region", kind="fact")))
+        events = await client.say(wish)
+        client.script("ok", "ok")
+        await client.resume(
+            events.run_id, approval_id=events["interrupt"]["approval_id"], decisions={"call-1": {"type": decision}}
+        )
+        await client.say("thanks", thread_id=events.thread_id)
+        await quiet(client)
+        client.script(operations({"op": "add", "kind": "fact", "content": "Is in charge of the east"}, said=(wish,)))
+        await extraction.tick()
+        given = json.loads(client.model.asked[0][1].content)
+        # Refused: read neither here nor from the next conversation. Approved: the memory is there to compare with.
+        assert (given["earlier"], wish in given["user_wrote"]) == (
+            ("", False) if decision == "reject" else ("thanks", True)
+        )
+        if decision == "reject":
+            assert await client.memories() == []
+    assert "Owns the east region" in await client.memories()
 
 
 @assistant_test
