@@ -206,6 +206,32 @@ func TestLocalIndexManagerValidateAnalyzerUsesRefreshedSnapshot(t *testing.T) {
 }
 
 func TestLocalIndexManagerListDocuments(t *testing.T) {
+	t.Run("binds a public group field to the projected keyword property", func(t *testing.T) {
+		connector := newLocalIndexTestConnector(gomock.NewController(t))
+		manager := &localIndexManager{lic: connector}
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+			{Name: "body", OriginalName: "source_body", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
+				{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 32}},
+			}},
+		}}
+		params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "body"}}}
+		connector.EXPECT().ExecuteQuery(gomock.Any(), "index", gomock.Any(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, _ string, queryResource *interfaces.Resource,
+				request *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+				require.Len(t, queryResource.SchemaDefinition, 2)
+				field := queryResource.SchemaDefinition[1]
+				assert.Equal(t, "body.raw", field.OriginalName)
+				assert.Equal(t, 32, field.Attributes["ignore_above"])
+				assert.Same(t, field, request.IndexKeywordFields["body"])
+				assert.Equal(t, "body", request.GroupBy[0].Property)
+				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"body": "example"}}}, nil
+			})
+		result, err := manager.ListDocuments(t.Context(), "index", resource, params)
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{{"body": "example"}}, result.Entries)
+		assert.Nil(t, params.IndexKeywordFields)
+	})
+
 	t.Run("table query type follows precision even when the saved format is milliseconds", func(t *testing.T) {
 		connector := newLocalIndexTestConnector(gomock.NewController(t))
 		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{
@@ -517,6 +543,36 @@ func TestLocalIndexManagerListDocuments(t *testing.T) {
 }
 
 func TestLocalIndexManagerOpenDocumentRead(t *testing.T) {
+	t.Run("binds a cursor sort without changing the public field", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		connector := &struct {
+			*vmock.MockIndexConnector
+			*vmock.MockIndexReadSessionConnector
+		}{newLocalIndexTestConnector(ctrl), vmock.NewMockIndexReadSessionConnector(ctrl)}
+		manager := &localIndexManager{lic: connector}
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+			{Name: "body", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
+				{FeatureType: interfaces.PropertyFeatureType_Keyword, FeatureName: "raw"},
+			}},
+		}}
+		params := &interfaces.ResourceDataQueryParams{Sort: []*interfaces.SortField{{Field: "body", Direction: "asc"}}}
+		reader := vmock.NewMockQueryPageSession(ctrl)
+		connector.MockIndexReadSessionConnector.EXPECT().OpenIndexRead(t.Context(), "index", gomock.Any(), gomock.Any(), time.Minute).
+			DoAndReturn(func(_ context.Context, _ string, queryResource *interfaces.Resource, request *interfaces.ResourceDataQueryParams,
+				_ time.Duration) (interfaces.QueryPageSession, error) {
+				require.Len(t, queryResource.SchemaDefinition, 2)
+				field := queryResource.SchemaDefinition[1]
+				assert.Equal(t, "body.raw", field.OriginalName)
+				assert.Same(t, field, request.IndexKeywordFields["body"])
+				assert.Equal(t, "body", request.Sort[0].Field)
+				return reader, nil
+			})
+		session, err := manager.OpenDocumentRead(t.Context(), "index", resource, params, time.Minute)
+		require.NoError(t, err)
+		assert.NotNil(t, session)
+		assert.Nil(t, params.IndexKeywordFields)
+	})
+
 	for _, category := range []string{interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView} {
 		t.Run(category, func(t *testing.T) {
 			ctrl := gomock.NewController(t)

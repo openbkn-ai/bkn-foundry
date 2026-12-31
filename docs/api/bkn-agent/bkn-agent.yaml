@@ -332,28 +332,28 @@ paths:
             is present only when the answer is incomplete: length means the model''s
             output limit still cut it short after it was asked to write it shorter.
             The execution still succeeds; show the answer as possibly incomplete.
-            result.content.interaction_id is present only when Context Loader opened a lifecycle-issued Interaction;
-            GET and replay retain the same reference. result.content.citations lists
-            the source-text blocks (instances of an object type tagged bkn_source_text)
-            that this run''s search_instance or query_object_instance returned and
-            whose block_id property the answer writes out as a whole identifier, in
-            the order the answer first writes them: {index, document_name, document_id,
-            content_version, block_id, chunk_id, page_no, section_path, char_start,
-            char_end, excerpt, object_type_id, tool_call_id}, a field the network
-            does not model being null. A block_id with no letter is never matched,
-            and one that several retrieved documents share is cited only for the documents
-            the answer also names. bkn-agent builds it from the tool results, not
-            from the model; it is empty when nothing qualifies. A result stored before
-            this field existed has no citations key: read it as empty. tool_finished
-            of a built-in provider''s tool may carry progress, {<result key>: what
-            the run planned since the previous one}, to show before the run ends;
-            the final result stays authoritative. Successful result is persisted before
-            result/terminal; terminal.status is succeeded/failed/cancelled. Retries
-            return meta and the existing terminal; an active retry returns 409. Disconnect
-            cancels execution. While a run is quiet, the stream sends an SSE comment
-            line (`: ping`) every BKN_AGENT_SSE_HEARTBEAT_S seconds (15 by default),
-            so a proxy does not close it as idle; it carries no event and clients
-            ignore it.'
+            result.content.interaction_id is present only when Context Loader opened
+            a lifecycle-issued Interaction; GET and replay retain the same reference.
+            result.content.citations lists the source-text blocks (instances of an
+            object type tagged bkn_source_text) that this run''s search_instance or
+            query_object_instance returned and whose block_id property the answer
+            writes out as a whole identifier, in the order the answer first writes
+            them: {index, document_name, document_id, content_version, block_id, chunk_id,
+            page_no, section_path, char_start, char_end, excerpt, object_type_id,
+            tool_call_id}, a field the network does not model being null. A block_id
+            with no letter is never matched, and one that several retrieved documents
+            share is cited only for the documents the answer also names. bkn-agent
+            builds it from the tool results, not from the model; it is empty when
+            nothing qualifies. A result stored before this field existed has no citations
+            key: read it as empty. tool_finished of a built-in provider''s tool may
+            carry progress, {<result key>: what the run planned since the previous
+            one}, to show before the run ends; the final result stays authoritative.
+            Successful result is persisted before result/terminal; terminal.status
+            is succeeded/failed/cancelled. Retries return meta and the existing terminal;
+            an active retry returns 409. Disconnect cancels execution. While a run
+            is quiet, the stream sends an SSE comment line (`: ping`) every BKN_AGENT_SSE_HEARTBEAT_S
+            seconds (15 by default), so a proxy does not close it as idle; it carries
+            no event and clients ignore it.'
           content:
             text/event-stream:
               schema:
@@ -1092,6 +1092,1761 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SharedPromptOut'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/executions:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Execute
+      operationId: execute_api_bkn_agent_v1_me_assistant_executions_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantMessage'
+        required: true
+      responses:
+        '200':
+          description: 'SSE, as for POST /executions: meta, reasoning, token, tool_started,
+            tool_finished, usage, result, terminal. The run can also stop for the
+            user, and then ends with terminal.status paused: `interrupt` carries a
+            confirmation card (the Approval schema), `client_action` asks the page
+            to do something ({client_action_id, kind: navigate, page_id, params} or
+            {client_action_id, kind: page_action, action_id, params} or {client_action_id,
+            kind: ask_agent, agent_id, request, more_to_do}). `resource_changed` lists
+            what a tool changed as {type, kn_id, id, instances?}, for the pages that
+            show it. Send the decision or the outcome to /resume, which answers with
+            a new stream that goes on from the same place. A new message on the thread
+            instead declines what was waiting. The run goes on when the stream is
+            closed; POST /executions/{run_id}/cancel stops it. result.content.assistant_result
+            lists what this run saved, started or sent, by kind: memories, tasks,
+            schedules, messages, in undo the calls that take a step back, in things
+            the names it came across with the page of each, and in pages the record
+            a page gave with the outcome of its ask_agent.'
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+      security:
+      - HTTPBearer: []
+  /api/bkn-agent/v1/me/assistant/executions/{run_id}/resume:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Resume
+      description: 'Continue a paused run. A card is decided once: a second decision
+        answers 409, and one that ran out or that the conversation went past answers
+        410.'
+      operationId: resume_api_bkn_agent_v1_me_assistant_executions__run_id__resume_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantResume'
+      responses:
+        '200':
+          description: 'SSE, as for POST /executions: meta, reasoning, token, tool_started,
+            tool_finished, usage, result, terminal. The run can also stop for the
+            user, and then ends with terminal.status paused: `interrupt` carries a
+            confirmation card (the Approval schema), `client_action` asks the page
+            to do something ({client_action_id, kind: navigate, page_id, params} or
+            {client_action_id, kind: page_action, action_id, params} or {client_action_id,
+            kind: ask_agent, agent_id, request, more_to_do}). `resource_changed` lists
+            what a tool changed as {type, kn_id, id, instances?}, for the pages that
+            show it. Send the decision or the outcome to /resume, which answers with
+            a new stream that goes on from the same place. A new message on the thread
+            instead declines what was waiting. The run goes on when the stream is
+            closed; POST /executions/{run_id}/cancel stops it. result.content.assistant_result
+            lists what this run saved, started or sent, by kind: memories, tasks,
+            schedules, messages, in undo the calls that take a step back, in things
+            the names it came across with the page of each, and in pages the record
+            a page gave with the outcome of its ask_agent.'
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/executions/{run_id}:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Get Execution
+      operationId: get_execution_api_bkn_agent_v1_me_assistant_executions__run_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantExecution'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/executions/{run_id}/cancel:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Cancel Execution
+      operationId: cancel_execution_api_bkn_agent_v1_me_assistant_executions__run_id__cancel_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantExecution'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/threads:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: List Threads
+      operationId: list_threads_api_bkn_agent_v1_me_assistant_threads_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 100
+          - type: 'null'
+          title: Q
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThreadList'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/threads/{thread_id}:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Get Thread
+      operationId: get_thread_api_bkn_agent_v1_me_assistant_threads__thread_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: thread_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Thread Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantThreadDetail'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    patch:
+      tags:
+      - BknAgentAssistant
+      summary: Rename Thread
+      operationId: rename_thread_api_bkn_agent_v1_me_assistant_threads__thread_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: thread_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Thread Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ThreadChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantThread'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    delete:
+      tags:
+      - BknAgentAssistant
+      summary: Delete Thread
+      description: Delete a conversation; with_outputs also deletes the whole answers
+        of the Agents it sent out, whose cards stay. What the user confirmed in it
+        stays in the history of what was done; confirmations still open are dropped.
+        Memories saved in it stay, and so do the run records, which hold the answers
+        and keep a repeated request from running twice.
+      operationId: delete_thread_api_bkn_agent_v1_me_assistant_threads__thread_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: thread_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Thread Id
+      - name: with_outputs
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: With Outputs
+      responses:
+        '204':
+          description: Successful Response
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/threads/{thread_id}/leave:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Leave Thread
+      description: 'The user went on to another conversation: memories are taken out
+        of this one soon, not only once it was quiet for a while.'
+      operationId: leave_thread_api_bkn_agent_v1_me_assistant_threads__thread_id__leave_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: thread_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Thread Id
+      responses:
+        '204':
+          description: Successful Response
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/approvals:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: List Approvals
+      operationId: list_approvals_api_bkn_agent_v1_me_assistant_approvals_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - pending
+            - decided
+            - expired
+            - superseded
+            type: string
+          - type: 'null'
+          title: Status
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalList'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/approvals/{approval_id}:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Get Approval
+      operationId: get_approval_api_bkn_agent_v1_me_assistant_approvals__approval_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: approval_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Approval Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/memories:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: List Memories
+      operationId: list_memories_api_bkn_agent_v1_me_assistant_memories_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 30
+          - type: 'null'
+          title: Kind
+      - name: source
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - explicit
+            - inferred
+            type: string
+          - type: 'null'
+          title: Source
+      - name: scope_type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - global
+            - kn
+            - project
+            type: string
+          - type: 'null'
+          title: Scope Type
+      - name: scope_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Scope Id
+      - name: q
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 100
+          - type: 'null'
+          title: Q
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryList'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Add Memory
+      operationId: add_memory_api_bkn_agent_v1_me_assistant_memories_post
+      security:
+      - HTTPBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewMemory'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Memory'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    delete:
+      tags:
+      - BknAgentAssistant
+      summary: Delete Memories
+      description: Delete all memories, or only those of one source.
+      operationId: delete_memories_api_bkn_agent_v1_me_assistant_memories_delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: source
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - explicit
+            - inferred
+            type: string
+          - type: 'null'
+          title: Source
+      responses:
+        '204':
+          description: Successful Response
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/memories/{memory_id}:
+    patch:
+      tags:
+      - BknAgentAssistant
+      summary: Change Memory
+      operationId: change_memory_api_bkn_agent_v1_me_assistant_memories__memory_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: memory_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Memory Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Memory'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    delete:
+      tags:
+      - BknAgentAssistant
+      summary: Delete Memory
+      operationId: delete_memory_api_bkn_agent_v1_me_assistant_memories__memory_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: memory_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Memory Id
+      responses:
+        '204':
+          description: Successful Response
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/settings:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Get Settings
+      operationId: get_settings_api_bkn_agent_v1_me_assistant_settings_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+      security:
+      - HTTPBearer: []
+    patch:
+      tags:
+      - BknAgentAssistant
+      summary: Change Settings
+      description: Change only what is given. Every change the assistant makes asks
+        the user first, but for the tools named in `unasked`.
+      operationId: change_settings_api_bkn_agent_v1_me_assistant_settings_patch
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettingsChange'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+      security:
+      - HTTPBearer: []
+  /api/bkn-agent/v1/me/assistant/usage:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Get Usage
+      operationId: get_usage_api_bkn_agent_v1_me_assistant_usage_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: from
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: From
+      - name: to
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: To
+      - name: group_by
+        in: query
+        required: false
+        schema:
+          enum:
+          - day
+          - source
+          - model
+          type: string
+          default: day
+          title: Group By
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageReport'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/tasks:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: List Tasks
+      operationId: list_tasks_api_bkn_agent_v1_me_assistant_tasks_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - queued
+              - starting
+              - running
+              - needs_attention
+              - unknown
+              - succeeded
+              - failed
+              - cancelled
+              type: string
+          - type: 'null'
+          title: Status
+      - name: group_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Group Id
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Type
+      - name: schedule_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Schedule Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskList'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/tasks/summary:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Summary
+      description: The counts on the assistant's badge. Reads the tables only.
+      operationId: summary_api_bkn_agent_v1_me_assistant_tasks_summary_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskSummary'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+      security:
+      - HTTPBearer: []
+  /api/bkn-agent/v1/me/assistant/tasks/{task_id}:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Get Task
+      operationId: get_task_api_bkn_agent_v1_me_assistant_tasks__task_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantTaskDetail'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/tasks/{task_id}/cancel:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Cancel Task
+      operationId: cancel_task_api_bkn_agent_v1_me_assistant_tasks__task_id__cancel_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantTask'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/tasks/{task_id}/undo:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Undo Task
+      operationId: undo_task_api_bkn_agent_v1_me_assistant_tasks__task_id__undo_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantTask'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/approvals/{approval_id}/decision:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Decide
+      description: 'Decide the card of a background run, which then goes on in the
+        background. A card of a conversation answers 409: send its decision to /executions/{run_id}/resume.
+        One decided before answers 409, one that ran out or whose run was cancelled
+        410.'
+      operationId: decide_api_bkn_agent_v1_me_assistant_approvals__approval_id__decision_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: approval_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Approval Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackgroundDecision'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/tasks/{task_id}/continue:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Go On
+      description: Continue a run held up by a restart, a lapsed authorization or
+        an approval given elsewhere.
+      operationId: go_on_api_bkn_agent_v1_me_assistant_tasks__task_id__continue_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantTask'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/tasks/{task_id}/rerun:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Rerun
+      description: Run a failed or cancelled run again, as a new task.
+      operationId: rerun_api_bkn_agent_v1_me_assistant_tasks__task_id__rerun_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantTask'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/tasks/{task_id}/output:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Output
+      description: The whole answer of a background run.
+      operationId: output_api_bkn_agent_v1_me_assistant_tasks__task_id__output_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunOutput'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/tasks/{task_id}/result:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Result
+      description: What an optimization changed in the draft, and how the network
+        did before and after.
+      operationId: result_api_bkn_agent_v1_me_assistant_tasks__task_id__result_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunResult'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/tasks/{task_id}/revert:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Revert
+      description: Take single changes of an optimization out of the draft again;
+        the reasons are remembered for later runs.
+      operationId: revert_api_bkn_agent_v1_me_assistant_tasks__task_id__revert_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Revert'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantTask'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/tasks/{task_id}/abandon:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Abandon
+      description: Drop everything an optimization changed. Answers 409 when the draft
+        holds changes of others.
+      operationId: abandon_api_bkn_agent_v1_me_assistant_tasks__task_id__abandon_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantTask'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/schedules:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: List Schedules
+      operationId: list_schedules_api_bkn_agent_v1_me_assistant_schedules_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - active
+            - paused
+            - finished
+            - expired
+            type: string
+          - type: 'null'
+          title: Status
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduleList'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/schedules/{schedule_id}:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Get Schedule
+      operationId: get_schedule_api_bkn_agent_v1_me_assistant_schedules__schedule_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: schedule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Schedule Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduleDetail'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    delete:
+      tags:
+      - BknAgentAssistant
+      summary: Delete Schedule
+      operationId: delete_schedule_api_bkn_agent_v1_me_assistant_schedules__schedule_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: schedule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Schedule Id
+      responses:
+        '204':
+          description: Successful Response
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/schedules/{schedule_id}/pause:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Pause Schedule
+      operationId: pause_schedule_api_bkn_agent_v1_me_assistant_schedules__schedule_id__pause_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: schedule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Schedule Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/schedules/{schedule_id}/resume:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Resume Schedule
+      operationId: resume_schedule_api_bkn_agent_v1_me_assistant_schedules__schedule_id__resume_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: schedule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Schedule Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/schedules/{schedule_id}/change-back:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Change Schedule Back
+      description: Undo the last change made to a schedule's time, words or notices.
+      operationId: change_schedule_back_api_bkn_agent_v1_me_assistant_schedules__schedule_id__change_back_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: schedule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Schedule Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/schedules/{schedule_id}/renew:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Renew Schedule
+      operationId: renew_schedule_api_bkn_agent_v1_me_assistant_schedules__schedule_id__renew_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: schedule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Schedule Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/schedules/{schedule_id}/restore:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Restore Schedule
+      operationId: restore_schedule_api_bkn_agent_v1_me_assistant_schedules__schedule_id__restore_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: schedule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Schedule Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/messages:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: List Messages
+      operationId: list_messages_api_bkn_agent_v1_me_assistant_messages_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: box
+        in: query
+        required: false
+        schema:
+          enum:
+          - inbox
+          - sent
+          type: string
+          default: inbox
+          title: Box
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageList'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/messages/{message_id}:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Get Message
+      description: Reading a received message marks it read.
+      operationId: get_message_api_bkn_agent_v1_me_assistant_messages__message_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: message_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Message Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/recipients:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Recipients
+      description: People a message can go to, as bkn-safe finds them for this user.
+      operationId: recipients_api_bkn_agent_v1_me_assistant_recipients_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 100
+          default: ''
+          title: Q
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Candidates'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/history:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Get History
+      operationId: get_history_api_bkn_agent_v1_me_assistant_history_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: from
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: From
+      - name: to
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: To
+      - name: kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - task
+            - schedule
+            - approval
+            - conversation
+            - message
+            type: string
+          - type: 'null'
+          title: Kind
+      - name: q
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 100
+          - type: 'null'
+          title: Q
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/History'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/me/assistant/feedback:
+    post:
+      tags:
+      - BknAgentAssistant
+      summary: Mark Answer
+      description: Mark an answer as right or wrong; marking it again replaces the
+        mark.
+      operationId: mark_answer_api_bkn_agent_v1_me_assistant_feedback_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewFeedback'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Feedback'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+      security:
+      - HTTPBearer: []
+  /api/bkn-agent/v1/me/assistant/feedback/{feedback_id}:
+    delete:
+      tags:
+      - BknAgentAssistant
+      summary: Unmark
+      operationId: unmark_api_bkn_agent_v1_me_assistant_feedback__feedback_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: feedback_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Feedback Id
+      responses:
+        '204':
+          description: Successful Response
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/admin/agents/global_assistant/quota:
+    get:
+      tags:
+      - BknAgentAssistant
+      summary: Get Quotas
+      description: 'What each user used and may use: token counts only, never what
+        anybody asked.'
+      operationId: get_quotas_api_bkn_agent_v1_admin_agents_global_assistant_quota_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quotas'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    put:
+      tags:
+      - BknAgentAssistant
+      summary: Set Quota
+      description: It holds from the next message on; what runs already is not stopped.
+      operationId: set_quota_api_bkn_agent_v1_admin_agents_global_assistant_quota_put
+      security:
+      - HTTPBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuotaChange'
+      responses:
+        '204':
+          description: Successful Response
         4XX:
           description: Platform error envelope (400 parameters / 401 identity / 404
             not found / 409 conflict). The human-readable fields follow the request
@@ -2223,6 +3978,741 @@ components:
       - create_user
       - create_time
       title: AgentVersionOut
+    Approval:
+      properties:
+        approval_id:
+          type: string
+          title: Approval Id
+        run_id:
+          type: string
+          title: Run Id
+        thread_id:
+          type: string
+          title: Thread Id
+        task_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task Id
+          description: The background run that waits on it; null for one in a conversation.
+        status:
+          type: string
+          enum:
+          - pending
+          - decided
+          - expired
+          - superseded
+          title: Status
+        same_action_allowed:
+          type: boolean
+          title: Same Action Allowed
+          description: Whether same_action_no_ask can be sent with the decision.
+        same_action_used:
+          type: integer
+          title: Same Action Used
+          description: Steps of the same kind this run already took without asking,
+            of 50.
+        expires_at:
+          type: integer
+          title: Expires At
+        created_at:
+          type: integer
+          title: Created At
+        items:
+          items:
+            $ref: '#/components/schemas/ApprovalItem'
+          type: array
+          title: Items
+      type: object
+      required:
+      - approval_id
+      - run_id
+      - thread_id
+      - task_id
+      - status
+      - same_action_allowed
+      - same_action_used
+      - expires_at
+      - created_at
+      - items
+      title: Approval
+    ApprovalItem:
+      properties:
+        item_id:
+          type: string
+          title: Item Id
+        tool:
+          type: string
+          title: Tool
+        args:
+          additionalProperties: true
+          type: object
+          title: Args
+        title:
+          type: string
+          title: Title
+        target:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Target
+        impact:
+          items:
+            type: string
+          type: array
+          title: Impact
+        whole:
+          items:
+            prefixItems:
+            - type: string
+            - type: string
+            type: array
+            maxItems: 2
+            minItems: 2
+          type: array
+          title: Whole
+          description: Label and text of what is to be shown to its end, like code
+            that would run.
+        editable:
+          items:
+            type: string
+          type: array
+          title: Editable
+        agent_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Reason
+          description: Written by the model; show it as such.
+        state:
+          type: string
+          enum:
+          - waiting
+          - running
+          - done
+          - failed
+          - unknown
+          title: State
+        result:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Result
+        record_link:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Record Link
+          description: Where to look up whether the step ran, while that is not known.
+        decision:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Decision
+      type: object
+      required:
+      - item_id
+      - tool
+      - args
+      - title
+      - target
+      - impact
+      - whole
+      - editable
+      - agent_reason
+      - state
+      - result
+      - decision
+      title: ApprovalItem
+    ApprovalList:
+      properties:
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        entries:
+          items:
+            $ref: '#/components/schemas/Approval'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - total
+      - next_cursor
+      - entries
+      title: ApprovalList
+    AssistantExecution:
+      properties:
+        run_id:
+          type: string
+          title: Run Id
+        agent_id:
+          type: string
+          title: Agent Id
+        thread_id:
+          type: string
+          title: Thread Id
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - paused
+          - succeeded
+          - failed
+          - cancelled
+          title: Status
+        result:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Result
+        error:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Error
+        approval:
+          anyOf:
+          - $ref: '#/components/schemas/Approval'
+          - type: 'null'
+          description: The card a paused run waits on.
+        client_action:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Client Action
+          description: The page action a paused run waits on.
+      type: object
+      required:
+      - run_id
+      - agent_id
+      - thread_id
+      - status
+      title: AssistantExecution
+    AssistantMessage:
+      properties:
+        message:
+          type: string
+          maxLength: 20000
+          minLength: 1
+          title: Message
+        client_request_id:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Client Request Id
+        thread_id:
+          anyOf:
+          - type: string
+            maxLength: 50
+          - type: 'null'
+          title: Thread Id
+        page:
+          $ref: '#/components/schemas/Page'
+        agent:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Agent
+          description: An assistant of the page the message is written to; it gets
+            it as it is.
+        files:
+          items:
+            $ref: '#/components/schemas/AttachedFile'
+          type: array
+          maxItems: 5
+          title: Files
+          description: At most 30000 characters of text together.
+        model_id:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Model Id
+          description: A large model the user may use, for this message only; without
+            it the one administrators set.
+        thinking:
+          anyOf:
+          - type: string
+            enum:
+            - enabled
+            - disabled
+          - type: 'null'
+          title: Thinking
+          description: Whether the model thinks before every step or never; without
+            it as it does by default.
+      additionalProperties: false
+      type: object
+      required:
+      - message
+      - client_request_id
+      title: AssistantMessage
+    AssistantResume:
+      properties:
+        approval_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Approval Id
+        decisions:
+          additionalProperties:
+            $ref: '#/components/schemas/Decision'
+          type: object
+          title: Decisions
+          description: One for every item, by item_id.
+        client_action_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Client Action Id
+        ok:
+          type: boolean
+          title: Ok
+          default: false
+        error:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Error
+        answer:
+          type: string
+          maxLength: 60000
+          title: Answer
+          description: 'With ask_agent: what the page''s assistant answered.'
+          default: ''
+        record:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Record
+          description: 'With ask_agent: what the page needs to show this answer''s
+            own parts again, such as the id of a plan. At most 2000 characters; comes
+            back under assistant_result.pages.'
+        page:
+          anyOf:
+          - $ref: '#/components/schemas/Page'
+          - type: 'null'
+          description: The page after the action.
+      additionalProperties: false
+      type: object
+      title: AssistantResume
+      description: Either the decision on a card, or what became of a page action.
+    AssistantTask:
+      properties:
+        task_id:
+          type: string
+          title: Task Id
+        type:
+          type: string
+          title: Type
+        title:
+          type: string
+          title: Title
+        status:
+          type: string
+          enum:
+          - queued
+          - starting
+          - running
+          - needs_attention
+          - unknown
+          - succeeded
+          - failed
+          - cancelled
+          title: Status
+        reason:
+          anyOf:
+          - type: string
+            enum:
+            - approval
+            - action
+            - executor
+            - restart
+            - governance
+            - grant_expired
+          - type: 'null'
+          title: Reason
+        detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Detail
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary
+        origin:
+          type: string
+          title: Origin
+        group_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Group Id
+        schedule_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Schedule Id
+        thread_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Thread Id
+        approval_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Approval Id
+        link:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Link
+        actions:
+          items:
+            type: string
+          type: array
+          title: Actions
+        changed_resources:
+          items:
+            $ref: '#/components/schemas/ChangedResource'
+          type: array
+          title: Changed Resources
+        usage:
+          $ref: '#/components/schemas/TaskUsage'
+        stale:
+          type: boolean
+          title: Stale
+        created_at:
+          type: integer
+          title: Created At
+        finished_at:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Finished At
+        updated_at:
+          type: integer
+          title: Updated At
+      type: object
+      required:
+      - task_id
+      - type
+      - title
+      - status
+      - reason
+      - detail
+      - summary
+      - origin
+      - group_id
+      - schedule_id
+      - thread_id
+      - approval_id
+      - link
+      - actions
+      - changed_resources
+      - usage
+      - stale
+      - created_at
+      - finished_at
+      - updated_at
+      title: AssistantTask
+    AssistantTaskDetail:
+      properties:
+        task_id:
+          type: string
+          title: Task Id
+        type:
+          type: string
+          title: Type
+        title:
+          type: string
+          title: Title
+        status:
+          type: string
+          enum:
+          - queued
+          - starting
+          - running
+          - needs_attention
+          - unknown
+          - succeeded
+          - failed
+          - cancelled
+          title: Status
+        reason:
+          anyOf:
+          - type: string
+            enum:
+            - approval
+            - action
+            - executor
+            - restart
+            - governance
+            - grant_expired
+          - type: 'null'
+          title: Reason
+        detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Detail
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary
+        origin:
+          type: string
+          title: Origin
+        group_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Group Id
+        schedule_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Schedule Id
+        thread_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Thread Id
+        approval_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Approval Id
+        link:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Link
+        actions:
+          items:
+            type: string
+          type: array
+          title: Actions
+        changed_resources:
+          items:
+            $ref: '#/components/schemas/ChangedResource'
+          type: array
+          title: Changed Resources
+        usage:
+          $ref: '#/components/schemas/TaskUsage'
+        stale:
+          type: boolean
+          title: Stale
+        created_at:
+          type: integer
+          title: Created At
+        finished_at:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Finished At
+        updated_at:
+          type: integer
+          title: Updated At
+        items:
+          items:
+            $ref: '#/components/schemas/ApprovalItem'
+          type: array
+          title: Items
+          description: The steps the run asked about, with what became of each.
+        changes:
+          items:
+            type: string
+          type: array
+          title: Changes
+          description: What the run says it changed, a line each.
+        needs_attention:
+          type: boolean
+          title: Needs Attention
+          description: Whether the run's conclusion asks the user to look at something.
+      type: object
+      required:
+      - task_id
+      - type
+      - title
+      - status
+      - reason
+      - detail
+      - summary
+      - origin
+      - group_id
+      - schedule_id
+      - thread_id
+      - approval_id
+      - link
+      - actions
+      - changed_resources
+      - usage
+      - stale
+      - created_at
+      - finished_at
+      - updated_at
+      - items
+      - changes
+      - needs_attention
+      title: AssistantTaskDetail
+    AssistantThread:
+      properties:
+        thread_id:
+          type: string
+          title: Thread Id
+        title:
+          type: string
+          title: Title
+        turns:
+          type: integer
+          title: Turns
+        input_tokens:
+          type: integer
+          title: Input Tokens
+        cached_tokens:
+          type: integer
+          title: Cached Tokens
+        output_tokens:
+          type: integer
+          title: Output Tokens
+        last_active_at:
+          type: integer
+          title: Last Active At
+        created_at:
+          type: integer
+          title: Created At
+      type: object
+      required:
+      - thread_id
+      - title
+      - turns
+      - input_tokens
+      - cached_tokens
+      - output_tokens
+      - last_active_at
+      - created_at
+      title: AssistantThread
+    AssistantThreadDetail:
+      properties:
+        thread_id:
+          type: string
+          title: Thread Id
+        title:
+          type: string
+          title: Title
+        turns:
+          type: integer
+          title: Turns
+        input_tokens:
+          type: integer
+          title: Input Tokens
+        cached_tokens:
+          type: integer
+          title: Cached Tokens
+        output_tokens:
+          type: integer
+          title: Output Tokens
+        last_active_at:
+          type: integer
+          title: Last Active At
+        created_at:
+          type: integer
+          title: Created At
+        messages:
+          items:
+            $ref: '#/components/schemas/ThreadMessage'
+          type: array
+          title: Messages
+        runs:
+          additionalProperties:
+            $ref: '#/components/schemas/ThreadRun'
+          type: object
+          title: Runs
+          description: By the run_id of the user messages; runs whose records are
+            gone are left out.
+        paused:
+          anyOf:
+          - $ref: '#/components/schemas/AssistantExecution'
+          - type: 'null'
+        approvals:
+          items:
+            $ref: '#/components/schemas/Approval'
+          type: array
+          title: Approvals
+          description: The cards the user was asked, oldest first, with what was decided.
+        memory_updates:
+          items:
+            $ref: '#/components/schemas/Memory'
+          type: array
+          title: Memory Updates
+          description: Inferred memories taken from this conversation; delete one
+            to undo it.
+      type: object
+      required:
+      - thread_id
+      - title
+      - turns
+      - input_tokens
+      - cached_tokens
+      - output_tokens
+      - last_active_at
+      - created_at
+      - messages
+      title: AssistantThreadDetail
+    AttachedFile:
+      properties:
+        name:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Name
+        text:
+          type: string
+          title: Text
+          description: Left out for a file that is not text.
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      title: AttachedFile
+    BackgroundDecision:
+      properties:
+        decisions:
+          additionalProperties:
+            $ref: '#/components/schemas/Decision'
+          type: object
+          title: Decisions
+          description: One for every item, by item_id.
+        same_action_no_ask:
+          type: boolean
+          title: Same Action No Ask
+          description: Take up to 50 more steps of the kinds approved here without
+            asking, in this run.
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - decisions
+      title: BackgroundDecision
     BuiltinToolRef:
       properties:
         name:
@@ -2268,6 +4758,71 @@ components:
         execution from its request context. The provider is registered in code, not
 
         addressed by url.'
+    Candidate:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        account:
+          type: string
+          title: Account
+        departments:
+          items:
+            type: string
+          type: array
+          title: Departments
+      type: object
+      required:
+      - id
+      - name
+      - account
+      - departments
+      title: Candidate
+    Candidates:
+      properties:
+        entries:
+          items:
+            $ref: '#/components/schemas/Candidate'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - entries
+      title: Candidates
+    ChangedResource:
+      properties:
+        seq:
+          type: integer
+          title: Seq
+        type:
+          type: string
+          title: Type
+        kn_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Kn Id
+        id:
+          type: string
+          title: Id
+        instances:
+          anyOf:
+          - items:
+              additionalProperties: true
+              type: object
+            type: array
+          - type: 'null'
+          title: Instances
+      type: object
+      required:
+      - seq
+      - type
+      - kn_id
+      - id
+      title: ChangedResource
     ChatRequest:
       properties:
         agent_id:
@@ -2302,6 +4857,21 @@ components:
       - agent_id
       - message
       title: ChatRequest
+    Comparison:
+      properties:
+        metric:
+          type: string
+          title: Metric
+        before:
+          title: Before
+        after:
+          title: After
+      type: object
+      required:
+      - metric
+      - before
+      - after
+      title: Comparison
     ContextLoaderToolRef:
       properties:
         name:
@@ -2352,6 +4922,48 @@ components:
         so an agent definition can be exported and imported across environments
 
         without embedding an environment address.'
+    DailyLimit:
+      properties:
+        limit:
+          type: integer
+          title: Limit
+        used:
+          type: integer
+          title: Used
+        left:
+          type: integer
+          title: Left
+      type: object
+      required:
+      - limit
+      - used
+      - left
+      title: DailyLimit
+    Decision:
+      properties:
+        type:
+          type: string
+          enum:
+          - approve
+          - edit
+          - reject
+          title: Type
+        args:
+          additionalProperties: true
+          type: object
+          title: Args
+          description: 'With edit: the changed arguments only.'
+        message:
+          type: string
+          maxLength: 500
+          title: Message
+          description: 'With reject: why.'
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      title: Decision
     EffectiveOut:
       properties:
         limits:
@@ -2423,6 +5035,20 @@ components:
       - trace_id
       title: ErrorEnvelope
       description: Platform error envelope, used by every non-2xx response.
+    Evidence:
+      properties:
+        label:
+          type: string
+          title: Label
+        link:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Link
+      type: object
+      required:
+      - label
+      title: Evidence
     ExecutionOut:
       properties:
         run_id:
@@ -2439,6 +5065,7 @@ components:
           enum:
           - pending
           - running
+          - paused
           - succeeded
           - failed
           - cancelled
@@ -2451,8 +5078,7 @@ components:
           title: Result
         error:
           anyOf:
-          - additionalProperties:
-              type: string
+          - additionalProperties: true
             type: object
           - type: 'null'
           title: Error
@@ -2618,6 +5244,100 @@ components:
       required:
       - agent_ids
       title: ExportRequest
+    Feedback:
+      properties:
+        feedback_id:
+          type: string
+          title: Feedback Id
+        run_id:
+          type: string
+          title: Run Id
+        kn_id:
+          type: string
+          title: Kn Id
+        rating:
+          type: string
+          enum:
+          - right
+          - wrong
+          title: Rating
+        comment:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Comment
+        created_at:
+          type: integer
+          title: Created At
+      type: object
+      required:
+      - feedback_id
+      - run_id
+      - kn_id
+      - rating
+      - comment
+      - created_at
+      title: Feedback
+    History:
+      properties:
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        entries:
+          items:
+            $ref: '#/components/schemas/HistoryEntry'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - total
+      - next_cursor
+      - entries
+      title: History
+    HistoryEntry:
+      properties:
+        kind:
+          type: string
+          enum:
+          - task
+          - schedule
+          - approval
+          - conversation
+          - message
+          title: Kind
+        id:
+          type: string
+          title: Id
+        title:
+          type: string
+          title: Title
+        outcome:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Outcome
+        at:
+          type: integer
+          title: At
+        link:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Link
+      type: object
+      required:
+      - kind
+      - id
+      - title
+      - outcome
+      - at
+      - link
+      title: HistoryEntry
     ImportItemResult:
       properties:
         agent_id:
@@ -2719,6 +5439,180 @@ components:
       - message
       title: InvokeRequest
       description: Synchronous one-shot execution; agent_id is taken from the path.
+    Mark:
+      properties:
+        feedback_id:
+          type: string
+          title: Feedback Id
+        rating:
+          type: string
+          enum:
+          - right
+          - wrong
+          title: Rating
+      type: object
+      required:
+      - feedback_id
+      - rating
+      title: Mark
+      description: How the user marked an answer.
+    Memory:
+      properties:
+        memory_id:
+          type: string
+          title: Memory Id
+        kind:
+          type: string
+          title: Kind
+        scope_type:
+          type: string
+          enum:
+          - global
+          - kn
+          - project
+          title: Scope Type
+        scope_id:
+          type: string
+          title: Scope Id
+        content:
+          type: string
+          title: Content
+        source:
+          type: string
+          enum:
+          - explicit
+          - inferred
+          title: Source
+        thread_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Thread Id
+        last_used_at:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Used At
+        created_at:
+          type: integer
+          title: Created At
+        updated_at:
+          type: integer
+          title: Updated At
+      type: object
+      required:
+      - memory_id
+      - kind
+      - scope_type
+      - scope_id
+      - content
+      - source
+      - thread_id
+      - last_used_at
+      - created_at
+      - updated_at
+      title: Memory
+    MemoryChange:
+      properties:
+        content:
+          anyOf:
+          - type: string
+            maxLength: 1000
+            minLength: 1
+          - type: 'null'
+          title: Content
+        kind:
+          anyOf:
+          - type: string
+            enum:
+            - preference
+            - fact
+          - type: 'null'
+          title: Kind
+      additionalProperties: false
+      type: object
+      title: MemoryChange
+    MemoryList:
+      properties:
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        entries:
+          items:
+            $ref: '#/components/schemas/Memory'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - total
+      - next_cursor
+      - entries
+      title: MemoryList
+    Message:
+      properties:
+        message_id:
+          type: string
+          title: Message Id
+        sender:
+          $ref: '#/components/schemas/Person'
+        recipients:
+          items:
+            $ref: '#/components/schemas/Person'
+          type: array
+          title: Recipients
+        body:
+          type: string
+          title: Body
+        links:
+          items:
+            type: string
+          type: array
+          title: Links
+        created_at:
+          type: integer
+          title: Created At
+        read_at:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Read At
+          description: When the caller, as a recipient, read it.
+      type: object
+      required:
+      - message_id
+      - sender
+      - recipients
+      - body
+      - links
+      - created_at
+      - read_at
+      title: Message
+    MessageList:
+      properties:
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        entries:
+          items:
+            $ref: '#/components/schemas/Message'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - total
+      - next_cursor
+      - entries
+      title: MessageList
     ModelRequestReceipt:
       properties:
         client_request_id:
@@ -2787,6 +5681,62 @@ components:
       - started_at
       - status
       title: ModelRequestReceipt
+    NewFeedback:
+      properties:
+        run_id:
+          type: string
+          maxLength: 50
+          minLength: 1
+          title: Run Id
+        rating:
+          type: string
+          enum:
+          - right
+          - wrong
+          title: Rating
+        comment:
+          type: string
+          maxLength: 500
+          title: Comment
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - run_id
+      - rating
+      title: NewFeedback
+    NewMemory:
+      properties:
+        content:
+          type: string
+          maxLength: 1000
+          minLength: 1
+          title: Content
+        kind:
+          type: string
+          enum:
+          - preference
+          - fact
+          title: Kind
+          default: preference
+        scope_type:
+          type: string
+          enum:
+          - global
+          - kn
+          - project
+          title: Scope Type
+          default: global
+        scope_id:
+          type: string
+          maxLength: 128
+          title: Scope Id
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - content
+      title: NewMemory
     OverrideDeleted:
       properties:
         deleted:
@@ -2829,6 +5779,130 @@ components:
       - account_id
       - source
       title: OverrideState
+    Page:
+      properties:
+        route_id:
+          type: string
+          maxLength: 100
+          title: Route Id
+          default: ''
+        title:
+          type: string
+          maxLength: 200
+          title: Title
+          description: What the page calls itself, e.g. the name of what it shows.
+          default: ''
+        path:
+          type: string
+          maxLength: 500
+          title: Path
+          default: ''
+        kn_id:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Kn Id
+        project_id:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Project Id
+        selection:
+          items:
+            $ref: '#/components/schemas/Selected'
+          type: array
+          maxItems: 20
+          title: Selection
+          description: What is selected on the page or was mentioned in the message.
+        dirty:
+          type: boolean
+          title: Dirty
+          description: Whether the page holds unsaved edits.
+          default: false
+        timezone:
+          type: string
+          maxLength: 64
+          title: Timezone
+          description: IANA name of the browser's time zone.
+          default: Asia/Shanghai
+        actions:
+          items:
+            $ref: '#/components/schemas/PageAction'
+          type: array
+          maxItems: 8
+          title: Actions
+        agents:
+          items:
+            $ref: '#/components/schemas/PageAgent'
+          type: array
+          maxItems: 4
+          title: Agents
+      type: object
+      title: Page
+      description: 'What is on screen. A hint only: it gives no access and proves
+        nothing.'
+    PageAction:
+      properties:
+        id:
+          type: string
+          maxLength: 64
+          title: Id
+        description:
+          type: string
+          maxLength: 200
+          title: Description
+          default: ''
+        params:
+          additionalProperties: true
+          type: object
+          title: Params
+          description: JSON Schema of the action's parameters, at most 2,000 characters,
+            without patterns and references.
+      type: object
+      required:
+      - id
+      title: PageAction
+      description: Something the page on screen can do that changes only what it shows.
+    PageAgent:
+      properties:
+        id:
+          type: string
+          maxLength: 64
+          title: Id
+        name:
+          type: string
+          maxLength: 60
+          title: Name
+          default: ''
+        description:
+          type: string
+          maxLength: 400
+          title: Description
+          default: ''
+      type: object
+      required:
+      - id
+      title: PageAgent
+      description: 'An assistant that lives on the page on screen: it knows what the
+        page holds, changes it
+
+        with the user watching and asks them itself. ask_agent hands it a request.'
+    Person:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+          description: Empty when bkn-safe cannot say.
+      type: object
+      required:
+      - id
+      - name
+      title: Person
     PlannedTaskModel:
       properties:
         model_id:
@@ -3081,6 +6155,151 @@ components:
       - content
       - version
       title: PromptVersionPublish
+    QuotaChange:
+      properties:
+        account_id:
+          type: string
+          maxLength: 50
+          title: Account Id
+          description: Empty for the limit of everybody.
+          default: ''
+        daily_tokens:
+          anyOf:
+          - type: integer
+            maximum: 1000000000000.0
+            minimum: 0.0
+          - type: 'null'
+          title: Daily Tokens
+          description: 0 for no limit; null takes the limit away again.
+      additionalProperties: false
+      type: object
+      required:
+      - daily_tokens
+      title: QuotaChange
+    Quotas:
+      properties:
+        daily_tokens:
+          type: integer
+          title: Daily Tokens
+          description: The limit of everybody without one of their own; 0 for none.
+        deployed_tokens:
+          type: integer
+          title: Deployed Tokens
+          description: The limit the deployment came with, which holds until one is
+            set here.
+        entries:
+          items:
+            $ref: '#/components/schemas/UserQuota'
+          type: array
+          title: Entries
+          description: Who used the assistant in the last 30 days or has a limit,
+            the heaviest first.
+        total:
+          type: integer
+          title: Total
+      type: object
+      required:
+      - daily_tokens
+      - deployed_tokens
+      - entries
+      - total
+      title: Quotas
+    ResultItem:
+      properties:
+        item_id:
+          type: string
+          title: Item Id
+        title:
+          type: string
+          title: Title
+        diff:
+          type: string
+          title: Diff
+        evidence:
+          items:
+            $ref: '#/components/schemas/Evidence'
+          type: array
+          title: Evidence
+        explanation:
+          type: string
+          title: Explanation
+        reverted:
+          type: boolean
+          title: Reverted
+        undoable:
+          type: boolean
+          title: Undoable
+          description: Whether it can be taken back by itself.
+          default: true
+      type: object
+      required:
+      - item_id
+      - title
+      - diff
+      - evidence
+      - explanation
+      - reverted
+      title: ResultItem
+    Revert:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/RevertItem'
+          type: array
+          maxItems: 50
+          minItems: 1
+          title: Items
+      additionalProperties: false
+      type: object
+      required:
+      - items
+      title: Revert
+    RevertItem:
+      properties:
+        item_id:
+          type: string
+          title: Item Id
+        reason:
+          type: string
+          maxLength: 500
+          title: Reason
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - item_id
+      title: RevertItem
+    RunOutput:
+      properties:
+        run_id:
+          type: string
+          title: Run Id
+        answer:
+          type: string
+          title: Answer
+        citations:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Citations
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary
+        feedback:
+          anyOf:
+          - $ref: '#/components/schemas/Mark'
+          - type: 'null'
+      type: object
+      required:
+      - run_id
+      - answer
+      - citations
+      - summary
+      - feedback
+      title: RunOutput
     RunRequest:
       properties:
         agent_id:
@@ -3130,6 +6349,528 @@ components:
       - agent_id
       - message
       title: RunRequest
+    RunResult:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ResultItem'
+          type: array
+          title: Items
+        validation:
+          items:
+            $ref: '#/components/schemas/Comparison'
+          type: array
+          title: Validation
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        link:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Link
+        open:
+          type: boolean
+          title: Open
+          description: Whether it still waits to be reviewed and published.
+          default: false
+      type: object
+      title: RunResult
+    Schedule:
+      properties:
+        schedule_id:
+          type: string
+          title: Schedule Id
+        title:
+          type: string
+          title: Title
+        kind:
+          type: string
+          enum:
+          - reminder
+          - digest
+          - subagent
+          - kn_optimize
+          title: Kind
+        trigger:
+          type: string
+          enum:
+          - time
+          - event
+          - goal
+          title: Trigger
+        status:
+          anyOf:
+          - type: string
+            enum:
+            - active
+            - paused
+            - finished
+            - expired
+          - type: string
+            const: deleted
+          title: Status
+        notify_policy:
+          type: string
+          enum:
+          - always
+          - on_problem
+          - never
+          title: Notify Policy
+        channels:
+          items:
+            type: string
+          type: array
+          title: Channels
+        cron:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cron
+        run_at:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Run At
+        recurrence:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Recurrence
+          description: When it runs, in words and in the caller's language.
+        timezone:
+          type: string
+          title: Timezone
+        text:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Text
+        agent:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent
+        kn_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Kn Id
+        goal:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Goal
+        budget:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Budget
+        scope:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scope
+        condition:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Condition
+        next_run_time:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Next Run Time
+        next_runs:
+          items:
+            type: integer
+          type: array
+          title: Next Runs
+        last_run_time:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Run Time
+        expire_time:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Expire Time
+        failure_count:
+          type: integer
+          title: Failure Count
+        actions:
+          items:
+            type: string
+            enum:
+            - pause
+            - resume
+            - renew
+            - delete
+          type: array
+          title: Actions
+        created_at:
+          type: integer
+          title: Created At
+        updated_at:
+          type: integer
+          title: Updated At
+      type: object
+      required:
+      - schedule_id
+      - title
+      - kind
+      - trigger
+      - status
+      - notify_policy
+      - channels
+      - cron
+      - run_at
+      - recurrence
+      - timezone
+      - text
+      - agent
+      - kn_id
+      - goal
+      - budget
+      - scope
+      - condition
+      - next_run_time
+      - next_runs
+      - last_run_time
+      - expire_time
+      - failure_count
+      - actions
+      - created_at
+      - updated_at
+      title: Schedule
+    ScheduleDetail:
+      properties:
+        schedule_id:
+          type: string
+          title: Schedule Id
+        title:
+          type: string
+          title: Title
+        kind:
+          type: string
+          enum:
+          - reminder
+          - digest
+          - subagent
+          - kn_optimize
+          title: Kind
+        trigger:
+          type: string
+          enum:
+          - time
+          - event
+          - goal
+          title: Trigger
+        status:
+          anyOf:
+          - type: string
+            enum:
+            - active
+            - paused
+            - finished
+            - expired
+          - type: string
+            const: deleted
+          title: Status
+        notify_policy:
+          type: string
+          enum:
+          - always
+          - on_problem
+          - never
+          title: Notify Policy
+        channels:
+          items:
+            type: string
+          type: array
+          title: Channels
+        cron:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cron
+        run_at:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Run At
+        recurrence:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Recurrence
+          description: When it runs, in words and in the caller's language.
+        timezone:
+          type: string
+          title: Timezone
+        text:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Text
+        agent:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent
+        kn_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Kn Id
+        goal:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Goal
+        budget:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Budget
+        scope:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scope
+        condition:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Condition
+        next_run_time:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Next Run Time
+        next_runs:
+          items:
+            type: integer
+          type: array
+          title: Next Runs
+        last_run_time:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Run Time
+        expire_time:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Expire Time
+        failure_count:
+          type: integer
+          title: Failure Count
+        actions:
+          items:
+            type: string
+            enum:
+            - pause
+            - resume
+            - renew
+            - delete
+          type: array
+          title: Actions
+        created_at:
+          type: integer
+          title: Created At
+        updated_at:
+          type: integer
+          title: Updated At
+        runs:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Runs
+        usage:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Usage
+      type: object
+      required:
+      - schedule_id
+      - title
+      - kind
+      - trigger
+      - status
+      - notify_policy
+      - channels
+      - cron
+      - run_at
+      - recurrence
+      - timezone
+      - text
+      - agent
+      - kn_id
+      - goal
+      - budget
+      - scope
+      - condition
+      - next_run_time
+      - next_runs
+      - last_run_time
+      - expire_time
+      - failure_count
+      - actions
+      - created_at
+      - updated_at
+      - runs
+      - usage
+      title: ScheduleDetail
+    ScheduleList:
+      properties:
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        entries:
+          items:
+            $ref: '#/components/schemas/Schedule'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - total
+      - next_cursor
+      - entries
+      title: ScheduleList
+    Selected:
+      properties:
+        type:
+          type: string
+          maxLength: 50
+          title: Type
+        id:
+          type: string
+          maxLength: 200
+          title: Id
+      type: object
+      required:
+      - type
+      - id
+      title: Selected
+    Settings:
+      properties:
+        follow_navigation:
+          type: boolean
+          title: Follow Navigation
+        auto_memory:
+          type: boolean
+          title: Auto Memory
+        show_usage:
+          type: boolean
+          title: Show Usage
+        unasked:
+          items:
+            type: string
+          type: array
+          title: Unasked
+          description: Tools that change something without asking first.
+        can_be_unasked:
+          items:
+            type: string
+          type: array
+          title: Can Be Unasked
+          description: Tools `unasked` can name; any other change always asks first.
+        instructions:
+          type: string
+          title: Instructions
+          description: How the user wants every answer; empty when only the shared
+            Prompt applies.
+        summarize:
+          type: string
+          enum:
+          - earlier
+          - default
+          - later
+          title: Summarize
+          description: When the earlier part of a long conversation is summarized;
+            default follows what administrators set.
+        summarize_after_tokens:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Summarize After Tokens
+          description: The context length, in tokens, each choice of `summarize` stands
+            for.
+      type: object
+      required:
+      - follow_navigation
+      - auto_memory
+      - show_usage
+      - unasked
+      - can_be_unasked
+      - instructions
+      - summarize
+      - summarize_after_tokens
+      title: Settings
+    SettingsChange:
+      properties:
+        follow_navigation:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Follow Navigation
+        auto_memory:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Auto Memory
+        show_usage:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Show Usage
+          description: Whether each answer shows what it used.
+        unasked:
+          anyOf:
+          - items:
+              type: string
+            type: array
+            maxItems: 100
+          - type: 'null'
+          title: Unasked
+          description: All tools that may change something without asking first; []
+            so that every change asks. GET names the ones there are in can_be_unasked.
+        instructions:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+          title: Instructions
+          description: 'How the user wants every answer: tone, form of address, length,
+            format. Replaces the whole text; "" removes it.'
+        summarize:
+          anyOf:
+          - type: string
+            enum:
+            - earlier
+            - default
+            - later
+          - type: 'null'
+          title: Summarize
+          description: 'When the earlier part of a long conversation is summarized:
+            earlier uses fewer tokens, later keeps more details, default follows what
+            administrators set.'
+      additionalProperties: false
+      type: object
+      title: SettingsChange
     SharedAgentUpdate:
       properties:
         model:
@@ -3310,6 +7051,27 @@ components:
       required:
       - content
       title: SharedPromptPublish
+    TaskList:
+      properties:
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        entries:
+          items:
+            $ref: '#/components/schemas/AssistantTask'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - total
+      - next_cursor
+      - entries
+      title: TaskList
     TaskModelBudget:
       properties:
         agent_version:
@@ -3405,6 +7167,7 @@ components:
           enum:
           - pending
           - running
+          - paused
           - succeeded
           - failed
           title: Status
@@ -3443,6 +7206,40 @@ components:
       - create_time
       - update_time
       title: TaskOut
+    TaskSummary:
+      properties:
+        awaiting_confirmation:
+          type: integer
+          title: Awaiting Confirmation
+        running:
+          type: integer
+          title: Running
+        needs_attention:
+          type: integer
+          title: Needs Attention
+      type: object
+      required:
+      - awaiting_confirmation
+      - running
+      - needs_attention
+      title: TaskSummary
+    TaskUsage:
+      properties:
+        input_tokens:
+          type: integer
+          title: Input Tokens
+        cached_tokens:
+          type: integer
+          title: Cached Tokens
+        output_tokens:
+          type: integer
+          title: Output Tokens
+      type: object
+      required:
+      - input_tokens
+      - cached_tokens
+      - output_tokens
+      title: TaskUsage
     TaskVersionOut:
       properties:
         agent_id:
@@ -3467,6 +7264,39 @@ components:
       - agent_version
       - tool_free
       title: TaskVersionOut
+    ThreadChange:
+      properties:
+        title:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Title
+      additionalProperties: false
+      type: object
+      required:
+      - title
+      title: ThreadChange
+    ThreadList:
+      properties:
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        entries:
+          items:
+            $ref: '#/components/schemas/AssistantThread'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - total
+      - next_cursor
+      - entries
+      title: ThreadList
     ThreadMessage:
       properties:
         role:
@@ -3484,6 +7314,30 @@ components:
             type: string
           type: array
           title: Tool Calls
+        tool_call_ids:
+          items:
+            type: string
+          type: array
+          title: Tool Call Ids
+          description: The ids of `tool_calls`, in their order; on a tool message,
+            the one call it answers.
+        is_error:
+          type: boolean
+          title: Is Error
+          description: 'On a tool message: the call failed or was turned down.'
+          default: false
+        run_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Run Id
+          description: 'On a user message: the run it started, when that was kept.'
+        files:
+          items:
+            type: string
+          type: array
+          title: Files
+          description: 'On a user message: the names of the attached files.'
       type: object
       required:
       - role
@@ -3516,6 +7370,59 @@ components:
       - update_time
       - messages
       title: ThreadOut
+    ThreadRun:
+      properties:
+        created_at:
+          type: integer
+          title: Created At
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - paused
+          - succeeded
+          - failed
+          - cancelled
+          title: Status
+        assistant_result:
+          additionalProperties: true
+          type: object
+          title: Assistant Result
+          description: What the run saved, started or sent, as its result event told
+            it.
+        citations:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Citations
+          description: The source text its answer names, as its result event told
+            it.
+        incomplete_reason:
+          anyOf:
+          - type: string
+            const: length
+          - type: 'null'
+          title: Incomplete Reason
+          description: 'length: the answer was cut off.'
+        feedback:
+          anyOf:
+          - $ref: '#/components/schemas/Mark'
+          - type: 'null'
+        error:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Error
+          description: 'Why it failed, as its terminal event told it: code, detail
+            and the upstream''s error.'
+      type: object
+      required:
+      - created_at
+      - status
+      title: ThreadRun
     ToolSourceOut:
       properties:
         type:
@@ -3561,6 +7468,132 @@ components:
       - type
       title: ToolSourceOut
       description: One entry of an Agent's tools as configured, for display.
+    UsageEntry:
+      properties:
+        input_tokens:
+          type: integer
+          title: Input Tokens
+        cached_tokens:
+          type: integer
+          title: Cached Tokens
+        output_tokens:
+          type: integer
+          title: Output Tokens
+        calls:
+          type: integer
+          title: Calls
+        cache_hit_rate:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cache Hit Rate
+        day:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Day
+        source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source
+        model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model
+      type: object
+      required:
+      - input_tokens
+      - cached_tokens
+      - output_tokens
+      - calls
+      - cache_hit_rate
+      title: UsageEntry
+    UsageReport:
+      properties:
+        from:
+          type: string
+          title: From
+        to:
+          type: string
+          title: To
+        entries:
+          items:
+            $ref: '#/components/schemas/UsageEntry'
+          type: array
+          title: Entries
+        total:
+          $ref: '#/components/schemas/UsageTokens'
+        daily_limit:
+          anyOf:
+          - $ref: '#/components/schemas/DailyLimit'
+          - type: 'null'
+      type: object
+      required:
+      - from
+      - to
+      - entries
+      - total
+      - daily_limit
+      title: UsageReport
+    UsageTokens:
+      properties:
+        input_tokens:
+          type: integer
+          title: Input Tokens
+        cached_tokens:
+          type: integer
+          title: Cached Tokens
+        output_tokens:
+          type: integer
+          title: Output Tokens
+        calls:
+          type: integer
+          title: Calls
+        cache_hit_rate:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cache Hit Rate
+      type: object
+      required:
+      - input_tokens
+      - cached_tokens
+      - output_tokens
+      - calls
+      - cache_hit_rate
+      title: UsageTokens
+    UserQuota:
+      properties:
+        account_id:
+          type: string
+          title: Account Id
+        name:
+          type: string
+          title: Name
+          description: Empty when bkn-safe cannot say.
+        today_tokens:
+          type: integer
+          title: Today Tokens
+        month_tokens:
+          type: integer
+          title: Month Tokens
+          description: Of the last 30 days, today included.
+        daily_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Daily Tokens
+          description: The user's own limit, 0 for none; null when everybody's holds.
+      type: object
+      required:
+      - account_id
+      - name
+      - today_tokens
+      - month_tokens
+      - daily_tokens
+      title: UserQuota
   securitySchemes:
     HTTPBearer:
       type: http

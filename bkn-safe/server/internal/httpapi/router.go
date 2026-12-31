@@ -178,6 +178,7 @@ func New(deps Deps) *gin.Engine {
 	// Internal user-directory reads (name resolution, batch lookups) — ClusterIP.
 	if deps.Directory != nil {
 		registerDirectory(r, deps.Directory)
+		registerUserContacts(r, deps.Directory)
 	}
 	// Self-service change-password (browser/CLI-facing, own credential proof).
 	if deps.Users != nil {
@@ -377,6 +378,7 @@ func New(deps Deps) *gin.Engine {
 		// gated call site (open-core-gating §2.5).
 		caps := r.Group("/api/safe/v1", rest.PrivateNoCacheMiddleware(), RequireUser(meVerifier), requireActiveSession(deps.DB))
 		registerCapabilities(caps, deps.License)
+		registerPeople(caps, deps.Directory)
 
 		// Mutating /me (profile PUT, AppKey issue/revoke, object-grant delegation)
 		// uses the RAW verifier so a revoked/logged-out token cannot write within

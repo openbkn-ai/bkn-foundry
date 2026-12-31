@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -283,4 +284,62 @@ func (h userHandlers) remove(c *gin.Context, caller entity.Caller, ids []uint64)
 
 func (h userHandlers) restore(c *gin.Context, caller entity.Caller, ids []uint64) (int64, error) {
 	return h.inbox.Restore(c.Request.Context(), caller, ids)
+}
+
+type channelSettingView struct {
+	Channel   entity.Channel     `json:"channel"`
+	Mode      entity.ChannelMode `json:"mode"`
+	Available bool               `json:"available"`
+	Reason    *string            `json:"reason"`
+}
+
+func writeChannelSettings(c *gin.Context, settings []entity.ChannelSetting, err error) {
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	entries := make([]channelSettingView, 0, len(settings))
+	for _, s := range settings {
+		entry := channelSettingView{Channel: s.Channel, Mode: s.Mode, Available: s.Available}
+		if s.Reason != "" {
+			entry.Reason = &s.Reason
+		}
+		entries = append(entries, entry)
+	}
+	c.JSON(http.StatusOK, gin.H{"entries": entries})
+}
+
+func (h userHandlers) channelSettings(c *gin.Context) {
+	settings, err := h.inbox.ChannelSettings(c.Request.Context(), callerOf(c))
+	writeChannelSettings(c, settings, err)
+}
+
+// requestLocale is the first language of an Accept-Language header that
+// messages are written in, or empty.
+func requestLocale(header string) string {
+	for _, item := range strings.Split(header, ",") {
+		tag, _, _ := strings.Cut(item, ";")
+		language, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(tag)), "-")
+		switch language {
+		case "zh":
+			return "zh-CN"
+		case "en":
+			return "en-US"
+		}
+	}
+	return ""
+}
+
+func (h userHandlers) setChannelMode(c *gin.Context) {
+	var body struct {
+		Channel entity.Channel     `json:"channel"`
+		Mode    entity.ChannelMode `json:"mode"`
+	}
+	if err := decodeJSON(c, &body); err != nil {
+		fail(c, err)
+		return
+	}
+	settings, err := h.inbox.SetChannelMode(c.Request.Context(), callerOf(c), body.Channel, body.Mode,
+		requestLocale(c.GetHeader("Accept-Language")))
+	writeChannelSettings(c, settings, err)
 }

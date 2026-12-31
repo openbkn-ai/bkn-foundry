@@ -44,6 +44,18 @@ func (vbs *vegaBackendService) CreateCatalog(ctx context.Context, req *interface
 	return vbs.vba.CreateCatalog(ctx, req)
 }
 
+func (vbs *vegaBackendService) ListLogicalCatalogs(ctx context.Context) ([]*interfaces.Catalog, error) {
+	return vbs.vba.ListLogicalCatalogs(ctx)
+}
+
+func (vbs *vegaBackendService) DeleteCatalog(ctx context.Context, id string) error {
+	return vbs.vba.DeleteCatalog(ctx, id)
+}
+
+func (vbs *vegaBackendService) ListDatasets(ctx context.Context) ([]*interfaces.VegaResource, error) {
+	return vbs.vba.ListDatasets(ctx)
+}
+
 func (vbs *vegaBackendService) GetResourceByID(ctx context.Context, id string) (*interfaces.VegaResource, error) {
 	return vbs.vba.GetResourceByID(ctx, id)
 }
@@ -54,6 +66,10 @@ func (vbs *vegaBackendService) GetResourcesByIDs(ctx context.Context, ids []stri
 
 func (vbs *vegaBackendService) GetResourceSchema(ctx context.Context, id, operation string, isProxyReq bool) (*interfaces.VegaResource, error) {
 	return vbs.vba.GetResourceSchema(ctx, id, operation, isProxyReq)
+}
+
+func (vbs *vegaBackendService) HasResourceNamed(ctx context.Context, catalogID, name string) (bool, error) {
+	return vbs.vba.HasResourceNamed(ctx, catalogID, name)
 }
 
 func (vbs *vegaBackendService) CreateResource(ctx context.Context, req *interfaces.VegaResource) error {

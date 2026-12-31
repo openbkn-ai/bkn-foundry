@@ -73,6 +73,7 @@ def test_resolves_model_metadata_with_the_callers_authorization(monkeypatch):
                 "model_id": "model-1",
                 "model_type": "rlm",
                 "model_name": "provider-model-name",
+                "max_model_len": 128,
             },
         ),
     )
@@ -81,6 +82,7 @@ def test_resolves_model_metadata_with_the_callers_authorization(monkeypatch):
         model_id="model-1",
         model_type="rlm",
         model_name="provider-model-name",
+        context_tokens=128_000,
     )
     url, request = seen["request"]
     assert url == f"{model_manager.config.MF_MODEL_MANAGER_PUBLIC_BASE}/llm/get"

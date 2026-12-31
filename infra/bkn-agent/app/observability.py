@@ -111,6 +111,14 @@ def setup_otlp_logging():
         return None
 
 
+def record_fact(event: str, **fields) -> None:
+    """One line for operators in the central log: ids, kinds, counts and durations, never
+    what a user or a model wrote."""
+    logging.getLogger("bkn-agent.telemetry").info(
+        event, extra={f"bkn.{key}": value for key, value in fields.items() if value is not None}
+    )
+
+
 def setup_otel(app) -> None:
     """OTel GenAI pipeline: openinference LangChain instrumentation (no in-house
     tracing layer) plus a FastAPI entry span, exported over OTLP HTTP to the

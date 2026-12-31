@@ -81,6 +81,8 @@ var errorcodeZhCN = i18n.I18nMessages{
 		"BknBackend.Validation.Detail.UploadedFileReadFailed":            "读取上传文件失败。",
 		"BknBackend.Validation.Detail.ArchiveFileTypeInvalid":            "上传文件必须为 tar、tar.gz 或 zip 归档文件。",
 		"BknBackend.Validation.Detail.BindingPolicyInvalid":              "binding_policy 必须是 preserve 或 detach，当前值为 {{.value}}。",
+		"BknBackend.Validation.Detail.NewDatasetsInvalid":                "new_datasets 必须是 true 或 false。",
+		"BknBackend.Validation.Detail.NewDatasetsCatalogUnused":          "catalog_id 只能和 new_datasets=true 一起使用。",
 		"BknBackend.Validation.Detail.ArchiveLoadFailed":                 "从归档文件加载业务知识网络失败。",
 		"BknBackend.Validation.Detail.KnowledgeNetworkIDRequired":        "必须提供 kn_id。",
 		"BknBackend.Validation.Detail.AuthenticationFailed":              "认证失败。",

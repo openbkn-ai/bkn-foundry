@@ -1,0 +1,78 @@
+openapi: 3.0.3
+info:
+  title: Colleague search and contact details
+  version: 0.1.0
+  description: >-
+    The search is for any signed-in, enabled user and shows only a colleague's
+    name, account and departments. The contact lookup is ClusterIP-only and
+    tokenless, for the notification service; never route it through the gateway.
+paths:
+  /api/safe/v1/people:
+    get:
+      summary: Search enabled people by name or account
+      security:
+        - BearerAuth: []
+      parameters:
+        - {name: q, in: query, required: true, description: 'Matched as literal text', schema: {type: string, minLength: 1}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 20, default: 20}}
+      responses:
+        '200':
+          description: Matching people, ordered by account
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
+                        account: {type: string}
+                        departments: {type: array, items: {type: string}, description: Department names}
+        '400': {description: '`q` is missing or blank'}
+        '401': {description: Not signed in, or the account is disabled}
+        '503': {description: Account lookup unavailable}
+  /api/safe/in/v1/users/contacts:
+    post:
+      summary: Look up where users can be reached
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: {type: array, maxItems: 200, items: {type: string}}
+      responses:
+        '200':
+          description: Known users among the ids; unknown ids are left out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        name: {type: string, nullable: true}
+                        email: {type: string, nullable: true}
+                        feishu_user_id:
+                          type: string
+                          nullable: true
+                          description: >-
+                            From the Enterprise identity extension. Null without
+                            the extension, and for a user without exactly one
+                            Feishu account.
+                        enabled: {type: boolean}
+        '400': {description: Invalid request, or more than 200 ids}
+components:
+  securitySchemes:
+    BearerAuth: {type: http, scheme: bearer}

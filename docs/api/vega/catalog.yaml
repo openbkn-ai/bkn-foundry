@@ -107,7 +107,7 @@ paths:
           schema:
             type: string
         - name: type
-          description: 按 catalog 类型过滤
+          description: 按 catalog 类型过滤：physical 是与外部数据源的连接；logical 是平台内部的目录，不连接外部数据源，也没有健康检查
           in: query
           schema:
             type: string

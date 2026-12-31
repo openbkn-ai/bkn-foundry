@@ -22,7 +22,6 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 )
@@ -38,7 +37,7 @@ func setupConnectorTypeHandlerTest(t *testing.T) (*gin.Engine, *vmock.MockConnec
 
 	as := vmock.NewMockAuthService(mockCtrl)
 	cts := vmock.NewMockConnectorTypeService(mockCtrl)
-	handler := MockNewRestHandler(&common.AppSetting{}, as, nil, nil, nil, nil, cts, nil, nil, nil)
+	handler := MockNewRestHandler(as, nil, nil, nil, nil, cts, nil, nil, nil)
 	handler.RegisterPublic(engine)
 
 	as.EXPECT().VerifyToken(gomock.Any(), gomock.Any()).AnyTimes().
@@ -102,7 +101,7 @@ func Test_ConnectorTypeRestHandler_UpdateConnectorType(t *testing.T) {
 
 		as := vmock.NewMockAuthService(mockCtrl)
 		cts := vmock.NewMockConnectorTypeService(mockCtrl)
-		handler := MockNewRestHandler(&common.AppSetting{}, as, nil, nil, nil, nil, cts, nil, nil, nil)
+		handler := MockNewRestHandler(as, nil, nil, nil, nil, cts, nil, nil, nil)
 		handler.RegisterPublic(engine)
 
 		as.EXPECT().VerifyToken(gomock.Any(), gomock.Any()).AnyTimes().
@@ -318,7 +317,7 @@ func Test_ConnectorTypeRestHandler_ListConnectorTypes(t *testing.T) {
 
 		as := vmock.NewMockAuthService(mockCtrl)
 		cts := vmock.NewMockConnectorTypeService(mockCtrl)
-		handler := MockNewRestHandler(&common.AppSetting{}, as, nil, nil, nil, nil, cts, nil, nil, nil)
+		handler := MockNewRestHandler(as, nil, nil, nil, nil, cts, nil, nil, nil)
 		handler.RegisterPublic(engine)
 
 		as.EXPECT().VerifyToken(gomock.Any(), gomock.Any()).AnyTimes().

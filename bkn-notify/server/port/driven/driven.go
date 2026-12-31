@@ -48,16 +48,23 @@ type KeyTx interface {
 	// recipient that has one after all is skipped and absent from the result.
 	Insert(ctx context.Context, notifications []entity.Notification) (map[string]uint64, error)
 	// Supersede hides each notification (the map key) behind the later
-	// occurrence that replaced it (the value).
+	// occurrence that replaced it (the value). Sends still pending for a hidden
+	// one move to its replacement.
 	Supersede(ctx context.Context, replaced map[uint64]uint64) error
 	// Close marks the key's notifications seen, read and closed at now, keeping
 	// earlier seen and read times, hidden ones included. Empty recipients means
 	// every recipient. It returns how many notifications changed.
 	Close(ctx context.Context, recipients []string, now time.Time) (int64, error)
+	// ChannelModesOf returns the channels each recipient has set.
+	ChannelModesOf(ctx context.Context, recipients []string) (map[string]map[entity.Channel]entity.ChannelMode, error)
+	// Enqueue writes outbound sends.
+	Enqueue(ctx context.Context, deliveries []entity.Delivery) error
 }
 
 // Store keeps notifications and dedup key records.
 type Store interface {
+	Outbox
+
 	// WithKey writes the key record, holds its row lock for the rest of the
 	// transaction and runs fn in it. On a deadlock or lock wait timeout the
 	// whole transaction runs once more, so fn must be safe to run twice.
@@ -87,9 +94,8 @@ type Store interface {
 	// whole trash when selection.All is set.
 	Purge(ctx context.Context, recipient string, selection entity.Selection) (int64, error)
 
-	// DeleteExpired deletes up to batch expired notifications, up to batch
-	// expired key records and up to batch expired merge lock records, oldest
-	// expiry first.
+	// DeleteExpired deletes up to batch expired notifications, key records,
+	// merge lock records and outbound sends each, oldest expiry first.
 	DeleteExpired(ctx context.Context, now time.Time, batch int) (entity.CleanResult, error)
 }
 

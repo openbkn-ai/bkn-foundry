@@ -399,6 +399,12 @@ func (k *keyTx) Supersede(ctx context.Context, replaced map[uint64]uint64) error
 		" END WHERE id IN ("+placeholders(len(olds))+")", args...); err != nil {
 		return fmt.Errorf("hide superseded notifications: %w", err)
 	}
+	// args holds the CASE pairs and then the old ids again.
+	if _, err := k.tx.ExecContext(ctx, "UPDATE "+outboundTable+" SET notification_id = CASE notification_id"+
+		cases.String()+" END WHERE notification_id IN ("+placeholders(len(olds))+") AND status = ?",
+		append(args, entity.DeliveryPending)...); err != nil {
+		return fmt.Errorf("move pending sends: %w", err)
+	}
 	return nil
 }
 
@@ -602,6 +608,11 @@ func (s *Store) DeleteExpired(ctx context.Context, now time.Time, batch int) (en
 		"DELETE FROM "+mergeLockTable+" WHERE expire_at < ? ORDER BY expire_at LIMIT ?", now, batch)
 	if err != nil {
 		return result, fmt.Errorf("delete expired merge locks: %w", err)
+	}
+	result.Deliveries, err = s.exec(ctx,
+		"DELETE FROM "+outboundTable+" WHERE expire_at < ? ORDER BY expire_at LIMIT ?", now, batch)
+	if err != nil {
+		return result, fmt.Errorf("delete expired outbound sends: %w", err)
 	}
 	return result, nil
 }

@@ -81,6 +81,8 @@ var errorcodeEnUS = i18n.I18nMessages{
 		"BknBackend.Validation.Detail.UploadedFileReadFailed":            "Failed to read the uploaded file.",
 		"BknBackend.Validation.Detail.ArchiveFileTypeInvalid":            "The uploaded file must be a tar, tar.gz or zip archive.",
 		"BknBackend.Validation.Detail.BindingPolicyInvalid":              "binding_policy must be preserve or detach; got {{.value}}.",
+		"BknBackend.Validation.Detail.NewDatasetsInvalid":                "new_datasets must be true or false.",
+		"BknBackend.Validation.Detail.NewDatasetsCatalogUnused":          "catalog_id is used only together with new_datasets=true.",
 		"BknBackend.Validation.Detail.ArchiveLoadFailed":                 "Failed to load the knowledge network from the archive.",
 		"BknBackend.Validation.Detail.KnowledgeNetworkIDRequired":        "kn_id is required.",
 		"BknBackend.Validation.Detail.AuthenticationFailed":              "Authentication failed.",

@@ -24,6 +24,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
+	"github.com/openbkn-ai/licverify"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,6 +34,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	mysql "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/mariadb"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/postgresql"
@@ -67,8 +69,11 @@ type openedSQLCursor struct {
 
 type sqlTestViewService struct {
 	interfaces.LogicalViewService
-	prepare  func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error)
-	validate func(context.Context, []*interfaces.Resource) error
+	prepare         func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error)
+	validateView    func(context.Context, []*interfaces.Resource) error
+	validateSources func(context.Context, []*interfaces.Resource, *interfaces.Catalog) error
+	normalize       func(context.Context, *interfaces.Resource, *interfaces.ResourceDataQueryResult) error
+	applyProbe      func(*interfaces.ResourceDataQueryResult, error) error
 }
 
 const sqlTestViewBinding = "test SQL view binding"
@@ -85,6 +90,7 @@ type sqlExtensionCursorTest struct {
 	opened            openedSQLCursor
 	validatorCalls    int
 	validatorErr      error
+	viewValidationErr error
 }
 
 func int64Pointer(value int64) *int64 {
@@ -97,20 +103,16 @@ func expectIndexConnectorClose(connector *vmock.MockIndexConnector) {
 
 func expectRawQueryResource(mockRS *vmock.MockResourceService,
 	resourceID string, resource *interfaces.Resource) {
-	mockRS.EXPECT().CheckResourcePermission(gomock.Any(), resourceID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-	mockRS.EXPECT().InternalGetByID(gomock.Any(), nil, resourceID).Return(resource, nil)
+	mockRS.EXPECT().GetAuthorizedResource(gomock.Any(), resourceID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(resource, nil)
 }
 
 func expectRawQueryResources(mockRS *vmock.MockResourceService,
 	resourceIDs []string, resources ...*interfaces.Resource) {
-	for _, resourceID := range resourceIDs {
-		mockRS.EXPECT().CheckResourcePermission(gomock.Any(), resourceID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-	}
 	resourcesByID := make(map[string]*interfaces.Resource, len(resources))
 	for _, resource := range resources {
 		resourcesByID[resource.ID] = resource
 	}
-	mockRS.EXPECT().InternalGetByIDs(gomock.Any(), resourceIDs).Return(resourcesByID, nil)
+	mockRS.EXPECT().GetAuthorizedResources(gomock.Any(), resourceIDs, interfaces.OPERATION_TYPE_QUERY_DATA).Return(resourcesByID, nil)
 }
 
 func withoutLogicalViewService(t *testing.T) {
@@ -131,7 +133,11 @@ func TestRawQueryServiceExecute(t *testing.T) {
 					ctx := compileTestContext()
 					notFound := httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound).
 						WithErrorDetails("resource missing not found")
-					resources.EXPECT().CheckResourcePermission(gomock.Any(), "missing", interfaces.OPERATION_TYPE_QUERY_DATA).Return(notFound)
+					if format == interfaces.QueryFormatSQL {
+						resources.EXPECT().GetAuthorizedResources(gomock.Any(), []string{"missing"}, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, notFound)
+					} else {
+						resources.EXPECT().GetAuthorizedResource(gomock.Any(), "missing", interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, notFound)
+					}
 					resources.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 					resources.EXPECT().InternalGetByIDs(gomock.Any(), gomock.Any()).Times(0)
 					catalogs.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
@@ -161,7 +167,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.SchemaDefinition = []*interfaces.Property{{Name: "id", OriginalName: "native.id", OriginalType: "BIGINT", Type: interfaces.DataType_Integer}}
-		mysqlRawMetadata(rs, cs, resource, true)
+		mysqlRawMetadata(rs, cs, resource)
 		mocks := nativeSQLConnectorMocks(t, cf, "mysql", 1)
 		mocks[0].ExpectQuery("SELECT `native.id` AS `id` FROM `sales.eu`.`order.items` LIMIT 2").WithoutArgs().
 			WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("id").OfType("BIGINT", int64(0))).AddRow(7)).RowsWillBeClosed()
@@ -184,7 +190,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 					{Name: "document", Type: interfaces.DataType_Json},
 					{Name: "label", Type: interfaces.DataType_String},
 				}
-				mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+				mysqlRawMetadata(rs, cs, resource, "postgresql")
 				mock := nativeSQLConnectorMocks(t, cf, "postgresql", 1)[0]
 				statement := `SELECT "document", "label" FROM "public"."orders"`
 				limit := 4
@@ -213,7 +219,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 				actual := page.Entries
 				if mode == interfaces.PagingModeCursor {
 					require.NotNil(t, page.Paging.NextCursor)
-					mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+					expectPhysicalSQLCursorReady(rs, cs, cf, "postgresql", resource)
 					page, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 						Paging: interfaces.PagingRequest{Cursor: *page.Paging.NextCursor},
 					})
@@ -242,7 +248,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 		}
 		var retained []*sb.SelectBuilder
 		for range 2 {
-			mysqlRawMetadata(rs, cs, resource, true)
+			mysqlRawMetadata(rs, cs, resource)
 			mysqlRawCursorRows(t, cf, "SELECT `native_id` AS `id` FROM `sales.eu`.`order.items`",
 				sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2), nil, nil)
 			page, err := svc.Execute(compileTestContext(), request)
@@ -259,7 +265,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 	})
 	t.Run("structured query preserves opaque driver parameter values", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		amount := decimal.RequireFromString("1234567890.0123456789")
 		builder := sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{ResourceID: "orders"}).
 			Where(&sb.Gt{Left: &sb.Column{Name: "id"}, Right: &sb.Param{Value: amount}})
@@ -270,13 +276,13 @@ func TestRawQueryServiceExecute(t *testing.T) {
 		})
 		require.NoError(t, err)
 	})
-	t.Run("public column errors reject every paging and total mode before connector creation", func(t *testing.T) {
+	t.Run("public column errors precede connector creation in every paging and total mode", func(t *testing.T) {
 		for _, mode := range []interfaces.PagingMode{interfaces.PagingModeSingle, interfaces.PagingModeCursor} {
 			for _, total := range []bool{false, true} {
 				for _, sql := range []string{"SELECT missing FROM {{orders}}", "SELECT ID FROM {{orders}}", "SELECT id FROM {{orders}} WHERE missing IS NOT NULL"} {
 					t.Run(fmt.Sprintf("%s/total=%t/%s", mode, total, sql), func(t *testing.T) {
 						svc, rs, cs, _ := mysqlRawServices(t)
-						mysqlRawMetadata(rs, cs, builderTestResource(), true)
+						mysqlRawMetadata(rs, cs, builderTestResource())
 						result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 							QueryFormat: interfaces.QueryFormatSQL, Query: sql, NeedTotal: total,
 							Paging: interfaces.PagingRequest{Mode: mode, Limit: 10},
@@ -304,7 +310,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 						resource.SchemaDefinition = append(resource.SchemaDefinition, &interfaces.Property{
 							Name: "label", OriginalName: "label", OriginalType: "VARCHAR(32)", Type: interfaces.DataType_String,
 						})
-						mysqlRawMetadata(rs, cs, resource, true, connectorType)
+						mysqlRawMetadata(rs, cs, resource, connectorType)
 						mocks := nativeSQLConnectorMocks(t, cf, connectorType, 1)
 						if mode == interfaces.PagingModeCursor {
 							mocks[0].ExpectBegin()
@@ -342,8 +348,8 @@ func TestRawQueryServiceExecute(t *testing.T) {
 							assert.Equal(t, []map[string]any{{"label": "first"}}, result.Entries)
 							token := *result.Paging.NextCursor
 							session := retainedCursor(t, compileTestContext(), token)
-							mysqlRawMetadata(rs, cs, resource, true, connectorType)
-							rs.EXPECT().InternalGetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
+							expectPhysicalSQLCursorReady(rs, cs, cf, connectorType, resource)
+
 							result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 							_, readErr := session.ReadSession.ReadPage(context.Background(), 1)
 							assert.ErrorIs(t, readErr, sql.ErrTxDone)
@@ -364,7 +370,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 					svc, rs, cs, cf := mysqlRawServices(t)
 					resource := builderTestResource()
 					resource.SchemaDefinition = append(resource.SchemaDefinition, &interfaces.Property{Name: "bits", Type: interfaces.DataType_Binary}, &interfaces.Property{Name: "payload", Type: interfaces.DataType_Binary}, &interfaces.Property{Name: "label", Type: interfaces.DataType_Text}, &interfaces.Property{Name: "flag", Type: interfaces.DataType_Integer})
-					mysqlRawMetadata(rs, cs, resource, true, connectorType)
+					mysqlRawMetadata(rs, cs, resource, connectorType)
 					mocks := nativeSQLConnectorMocks(t, cf, connectorType, 1)
 					if mode == interfaces.PagingModeCursor {
 						mocks[0].ExpectBegin()
@@ -402,7 +408,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 					if mode == interfaces.PagingModeCursor {
 						require.Len(t, entries, 2)
 						require.NotNil(t, result.Paging.NextCursor)
-						mysqlRawMetadata(rs, cs, resource, true, connectorType)
+						expectPhysicalSQLCursorReady(rs, cs, cf, connectorType, resource)
 						result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: *result.Paging.NextCursor}})
 						require.NoError(t, err)
 						assert.Nil(t, result.Paging.NextCursor)
@@ -419,20 +425,19 @@ func TestRawQueryServiceExecute(t *testing.T) {
 			}
 			t.Run("single page preserves exact literals and counts the logical query", func(t *testing.T) {
 				svc, rs, cs, cf := mysqlRawServices(t)
-				mysqlRawMetadata(rs, cs, builderTestResource(), true, connectorType)
-				mocks := nativeSQLConnectorMocks(t, cf, connectorType, 2)
+				mysqlRawMetadata(rs, cs, builderTestResource(), connectorType)
+				mock := nativeSQLConnectorMocks(t, cf, connectorType, 1)[0]
 				base := "SELECT `o`.`id`, CAST(9007199254740993.125 AS DECIMAL(19,3)) AS `amount`, NULL AS `optional` FROM `sales.eu`.`order.items` AS `o` WHERE (`o`.`id` > 1) ORDER BY `o`.`id` ASC"
-				mocks[0].ExpectQuery("SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + base + " LIMIT 5 OFFSET 2) AS `_raw_query_total`").
+				mock.ExpectQuery("SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + base + " LIMIT 5 OFFSET 2) AS `_raw_query_total`").
 					WithoutArgs().
 					WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn(rawQueryTotalCountColumn).OfType("BIGINT", int64(0))).AddRow(5)).RowsWillBeClosed()
-				mocks[0].ExpectClose()
-				mocks[1].ExpectQuery(base + " LIMIT 2 OFFSET 3").WithoutArgs().
+				mock.ExpectQuery(base + " LIMIT 2 OFFSET 3").WithoutArgs().
 					WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
 						sqlmock.NewColumn("id").OfType("BIGINT", int64(0)),
 						sqlmock.NewColumn("amount").OfType("DECIMAL", ""),
 						sqlmock.NewColumn("optional").OfType("VARCHAR", ""),
 					).AddRow(4, []byte("9007199254740993.125"), nil).AddRow(5, []byte("9007199254740993.125"), nil)).RowsWillBeClosed()
-				mocks[1].ExpectClose()
+				mock.ExpectClose()
 
 				result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 					QueryFormat: interfaces.QueryFormatSQL,
@@ -453,7 +458,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 			t.Run("cursor keeps the actual connector and Rows after the first request ends", func(t *testing.T) {
 				svc, rs, cs, cf := mysqlRawServices(t)
 				resource := builderTestResource()
-				mysqlRawMetadata(rs, cs, resource, true, connectorType)
+				mysqlRawMetadata(rs, cs, resource, connectorType)
 				mocks := nativeSQLConnectorMocks(t, cf, connectorType, 1)
 				mocks[0].ExpectBegin()
 				mocks[0].ExpectQuery("SELECT `id`, CAST(9007199254740993.125 AS DECIMAL(19,3)) AS `amount` FROM `sales.eu`.`order.items` WHERE (`id` > 0) ORDER BY `id` ASC LIMIT 3 OFFSET 2").
@@ -484,7 +489,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 				rawQueryCursorSessions.Release(session)
 				cancel()
 
-				mysqlRawMetadata(rs, cs, resource, true, connectorType)
+				expectPhysicalSQLCursorReady(rs, cs, cf, connectorType, resource)
 				last, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 				require.NoError(t, err)
 				assert.Equal(t, first.Columns, last.Columns)
@@ -498,7 +503,7 @@ func TestRawQueryServiceExecute(t *testing.T) {
 			for _, failure := range []string{"unknown column", "duplicate output names", "cursor read failure"} {
 				t.Run(failure+" releases the source without exposing its error", func(t *testing.T) {
 					svc, rs, cs, cf := mysqlRawServices(t)
-					mysqlRawMetadata(rs, cs, builderTestResource(), true, connectorType)
+					mysqlRawMetadata(rs, cs, builderTestResource(), connectorType)
 					mocks := nativeSQLConnectorMocks(t, cf, connectorType, 1)
 					request := &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}}", Paging: interfaces.PagingRequest{Limit: 2}}
 					statement := "SELECT `id` FROM `sales.eu`.`order.items` LIMIT 2"
@@ -665,7 +670,7 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 	t.Run("structured resource reads require query permission before resolving a view", func(t *testing.T) {
 		svc, rs, _, _ := mysqlRawServices(t)
 		denial := httperrors.NewHTTPError(compileTestContext(), http.StatusForbidden, httperrors.PublicError_Forbidden)
-		rs.EXPECT().CheckResourcePermission(gomock.Any(), "view", interfaces.OPERATION_TYPE_QUERY_DATA).Return(denial)
+		rs.EXPECT().GetAuthorizedResources(gomock.Any(), []string{"view"}, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, denial)
 		builder := sb.Select(&sb.Column{Name: "region_code"}).From(&sb.Table{ResourceID: "view"})
 		request := &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: builder}
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), request)
@@ -680,7 +685,7 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 		} {
 			t.Run(sql, func(t *testing.T) {
 				svc, rs, cs, _ := mysqlRawServices(t)
-				mysqlRawMetadata(rs, cs, builderTestResource(), true)
+				mysqlRawMetadata(rs, cs, builderTestResource())
 				prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: sql})
 				assert.Nil(t, prepared)
 				var failure *httperrors.HTTPError
@@ -692,25 +697,28 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 		}
 	})
 	t.Run("UNION walks all branches and binds repeated resource instances once", func(t *testing.T) {
-		svc, rs, cs, _ := mysqlRawServices(t)
+		svc, rs, cs, cf := mysqlRawServices(t)
 		orders := builderTestResource()
 		archive := builderTestResource()
 		archive.ID, archive.SourceIdentifier, archive.UpdateTime = "archive", "`archive`", 19
 		expectRawQueryResources(rs, []string{"orders", "archive"}, orders, archive)
-		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "mysql", Enabled: true}, nil)
-		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "orders").Return(orders, nil)
-		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "archive").Return(archive, nil)
+		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, Category: interfaces.ConnectorCategoryTable, ConnectorType: "mysql", Enabled: true,
+		}, nil)
+		rs.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 
+		connector := expectSQLPreparationConnector(t, cf, "mysql")
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
 			Query: "SELECT a.id FROM {{orders}} a UNION ALL SELECT b.id FROM {{archive}} b UNION SELECT c.id FROM {{orders}} c"})
 
 		require.NoError(t, err)
-		assert.Equal(t, []string{"orders", "archive"}, prepared.resourceIDs)
+		assert.Same(t, connector, prepared.Conn)
+		assert.Equal(t, []string{"orders", "archive"}, sqlResourceIDs(prepared.Resources))
 		assert.Equal(t, map[string]interfaces.CursorResourceState{
 			"orders":  {UpdateTime: 11, Category: interfaces.ResourceCategoryTable},
 			"archive": {UpdateTime: 19, Category: interfaces.ResourceCategoryTable},
-		}, prepared.resourceStates)
-		tables := sqlBuilderTables(prepared.builder)
+		}, sqlResourceStates(prepared.Sources))
+		tables := sqlBuilderTables(prepared.Query)
 		require.Len(t, tables, 3)
 		assert.Equal(t, []string{"orders", "archive", "orders"}, []string{tables[0].ResourceID, tables[1].ResourceID, tables[2].ResourceID})
 		assert.Equal(t, []string{"a", "b", "c"}, []string{tables[0].Alias, tables[1].Alias, tables[2].Alias})
@@ -722,9 +730,8 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 	})
 	t.Run("UNION later branch permission denial stops before metadata and connector calls", func(t *testing.T) {
 		svc, rs, _, _ := mysqlRawServices(t)
-		rs.EXPECT().CheckResourcePermission(gomock.Any(), "orders", interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
 		denial := httperrors.NewHTTPError(compileTestContext(), http.StatusForbidden, httperrors.PublicError_Forbidden)
-		rs.EXPECT().CheckResourcePermission(gomock.Any(), "archive", interfaces.OPERATION_TYPE_QUERY_DATA).Return(denial)
+		rs.EXPECT().GetAuthorizedResources(gomock.Any(), []string{"orders", "archive"}, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, denial)
 
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
 			Query: "SELECT id FROM {{orders}} UNION ALL SELECT id FROM {{archive}}"})
@@ -786,72 +793,75 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 		})
 	}
 	t.Run("money projections preserve implicit physical table qualifiers", func(t *testing.T) {
-		svc, rs, cs, _ := mysqlRawServices(t)
+		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.Name = "Display label"
 		resource.SourceIdentifier = `"public"."payments"`
 		resource.SourceMetadata = map[string]any{"name": "payments"}
 		resource.SchemaDefinition = []*interfaces.Property{{Name: "amount", OriginalName: "source_amount", OriginalType: "money", Type: interfaces.DataType_Decimal}, {Name: "id", OriginalType: "int4", Type: interfaces.DataType_Integer}}
-		mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+		mysqlRawMetadata(rs, cs, resource, "postgresql")
+		expectSQLPreparationConnector(t, cf, "postgresql")
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{Query: "SELECT payments.* FROM {{orders}} WHERE payments.amount > 1 ORDER BY payments.amount", QueryFormat: interfaces.QueryFormatSQL})
 		require.NoError(t, err)
-		statement, args, err := postgresql.ToSql(prepared.builder)
+		statement, args, err := postgresql.ToSql(prepared.Query)
 		require.NoError(t, err)
 		assert.Equal(t, `SELECT "payments"."source_amount" AS "amount", "payments"."id" FROM (SELECT CAST("source_amount" AS NUMERIC) AS "source_amount", "id" FROM "public"."payments") AS "payments" WHERE ("payments"."source_amount" > CAST(1 AS BIGINT)) ORDER BY "payments"."source_amount" ASC NULLS FIRST`, statement)
 		assert.Empty(t, args)
 		assert.Equal(t, "Display label", resource.Name)
-		assert.Equal(t, "payments", sqlBuilderTables(prepared.builder)[0].SourceName)
+		assert.Equal(t, "payments", sqlBuilderTables(prepared.Query)[0].SourceName)
 	})
 
 	t.Run("PostgreSQL receives source types for lossless money projection", func(t *testing.T) {
-		svc, rs, cs, _ := mysqlRawServices(t)
+		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.SourceIdentifier = `"public"."payments"`
 		resource.SourceMetadata = map[string]any{"name": "payments"}
 		resource.SchemaDefinition = []*interfaces.Property{{Name: "amount", OriginalName: "source_amount", OriginalType: "money", Type: interfaces.DataType_Decimal}, {Name: "id", OriginalType: "int4", Type: interfaces.DataType_Integer}}
-		mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+		mysqlRawMetadata(rs, cs, resource, "postgresql")
+		expectSQLPreparationConnector(t, cf, "postgresql")
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{Query: "SELECT * FROM {{orders}}", QueryFormat: interfaces.QueryFormatSQL})
 		require.NoError(t, err)
-		tables := sqlBuilderTables(prepared.builder)
+		tables := sqlBuilderTables(prepared.Query)
 		require.Len(t, tables, 1)
 		assert.Equal(t, []string{"source_amount", "id"}, tables[0].ColumnNames)
 		assert.Equal(t, map[string]string{"source_amount": "money", "id": "int4"}, tables[0].ColumnOriginalTypes)
-		statement, _, err := postgresql.ToSql(prepared.builder)
+		statement, _, err := postgresql.ToSql(prepared.Query)
 		require.NoError(t, err)
 		assert.Equal(t, `SELECT "payments"."source_amount" AS "amount", "payments"."id" FROM (SELECT CAST("source_amount" AS NUMERIC) AS "source_amount", "id" FROM "public"."payments") AS "payments"`, statement)
 		assert.Equal(t, "amount", resource.SchemaDefinition[0].Name)
 	})
 
 	t.Run("joined group authorizes and binds every nested source", func(t *testing.T) {
-		svc, rs, cs, _ := mysqlRawServices(t)
+		svc, rs, cs, cf := mysqlRawServices(t)
 		ids := []string{"orders", "members", "projects"}
 		resources := make([]*interfaces.Resource, 0, len(ids))
 		for _, id := range ids {
 			resource := builderTestResource()
 			resource.ID, resource.SourceIdentifier = id, "`"+id+"`"
 			resources = append(resources, resource)
-			rs.EXPECT().InternalGetByID(gomock.Any(), nil, id).Return(resource, nil)
 		}
 		expectRawQueryResources(rs, ids, resources...)
-		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "mysql", Enabled: true}, nil)
+		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, Category: interfaces.ConnectorCategoryTable, ConnectorType: "mysql", Enabled: true,
+		}, nil)
+		expectSQLPreparationConnector(t, cf, "mysql")
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{
 			Query: "SELECT a.id FROM {{orders}} a LEFT JOIN ({{members}} m JOIN ({{projects}} p) ON m.id=p.id) ON a.id=m.id", QueryFormat: interfaces.QueryFormatSQL,
 		})
 		require.NoError(t, err)
-		tables := sqlBuilderTables(prepared.builder)
+		tables := sqlBuilderTables(prepared.Query)
 		require.Len(t, tables, 3)
 		for i, table := range tables {
 			assert.Equal(t, ids[i], table.ResourceID)
 			assert.Equal(t, resources[i].SourceIdentifier, table.SourceIdentifier)
 			assert.NotNil(t, table.ColumnNames)
 		}
-		assert.Len(t, prepared.resourceStates, 3)
+		assert.Len(t, sqlResourceStates(prepared.Sources), 3)
 	})
 	t.Run("joined group permission denial stops before metadata", func(t *testing.T) {
 		svc, rs, _, _ := mysqlRawServices(t)
-		rs.EXPECT().CheckResourcePermission(gomock.Any(), "orders", interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
 		denial := httperrors.NewHTTPError(compileTestContext(), http.StatusForbidden, httperrors.PublicError_Forbidden)
-		rs.EXPECT().CheckResourcePermission(gomock.Any(), "members", interfaces.OPERATION_TYPE_QUERY_DATA).Return(denial)
+		rs.EXPECT().GetAuthorizedResources(gomock.Any(), []string{"orders", "members"}, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, denial)
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{
 			Query: "SELECT a.id FROM {{orders}} a LEFT JOIN ({{members}} m JOIN {{orders}} b ON m.id=b.id) ON a.id=m.id", QueryFormat: interfaces.QueryFormatSQL,
 		})
@@ -859,36 +869,38 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 		assertHTTPError(t, err, http.StatusForbidden)
 	})
 	t.Run("binds public fields to physical source column names", func(t *testing.T) {
-		svc, rs, cs, _ := mysqlRawServices(t)
+		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.SchemaDefinition = []*interfaces.Property{{Name: "amount", OriginalName: "AMOUNT"}, {Name: "id"}}
-		mysqlRawMetadata(rs, cs, resource, true, "test-table")
+		mysqlRawMetadata(rs, cs, resource, "test-table")
+		expectSQLPreparationConnector(t, cf, "test-table")
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{
 			Query: "SELECT ROUND(amount,0) AS amount,COUNT(*) AS n FROM {{orders}} GROUP BY amount", QueryFormat: interfaces.QueryFormatSQL,
 		})
 		require.NoError(t, err)
-		tables := sqlBuilderTables(prepared.builder)
+		tables := sqlBuilderTables(prepared.Query)
 		require.Len(t, tables, 1)
 		assert.Equal(t, []string{"AMOUNT", "id"}, tables[0].ColumnNames)
-		assert.Equal(t, "AMOUNT", prepared.builder.GroupByPart[0].(*sb.Column).Name)
+		assert.Equal(t, "AMOUNT", prepared.Query.GroupByPart[0].(*sb.Column).Name)
 		assert.Equal(t, "amount", resource.SchemaDefinition[0].Name)
 	})
 	for _, connectorType := range []string{"mysql", "mariadb", "postgresql"} {
 		t.Run(connectorType+" composite key statistics use the native parser and builder", func(t *testing.T) {
-			svc, rs, cs, _ := mysqlRawServices(t)
+			svc, rs, cs, cf := mysqlRawServices(t)
 			resource := builderTestResource()
 			resource.SchemaDefinition = []*interfaces.Property{{Name: "a"}, {Name: "b"}}
-			mysqlRawMetadata(rs, cs, resource, true, connectorType)
+			mysqlRawMetadata(rs, cs, resource, connectorType)
 			input := "SELECT COUNT(*) AS row_count, COUNT(CASE WHEN `a` IS NOT NULL AND `b` IS NOT NULL THEN 1 END) AS keyed_rows, COUNT(DISTINCT CASE WHEN `a` IS NOT NULL AND `b` IS NOT NULL THEN CONCAT_WS(CHAR(31), `a`, `b`) END) AS primary_key_distinct FROM {{orders}}"
+			expectSQLPreparationConnector(t, cf, connectorType)
 			prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{Query: input, QueryFormat: interfaces.QueryFormatSQL})
 			require.NoError(t, err)
-			require.NotNil(t, prepared.builder)
+			require.NotNil(t, prepared.Query)
 			var text string
 			var args []any
 			if connectorType == "postgresql" {
-				text, args, err = postgresql.ToSql(prepared.builder)
+				text, args, err = postgresql.ToSql(prepared.Query)
 			} else {
-				text, args, err = mysql.ToSql(prepared.builder)
+				text, args, err = mysql.ToSql(prepared.Query)
 			}
 			require.NoError(t, err)
 			assert.Contains(t, text, "CONCAT_WS(")
@@ -907,16 +919,17 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 		{"uppercase double-quoted schema", `"SALES.EU"."order.items"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, rs, cs, _ := mysqlRawServices(t)
+			svc, rs, cs, cf := mysqlRawServices(t)
 			resource := builderTestResource()
 			resource.SourceIdentifier = tc.sourceIdentifier
-			mysqlRawMetadata(rs, cs, resource, true, "test-table")
+			mysqlRawMetadata(rs, cs, resource, "test-table")
+			expectSQLPreparationConnector(t, cf, "test-table")
 			prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{
 				Query: "SELECT a.id FROM {{ orders }} a WHERE a.id>1 ORDER BY a.id LIMIT 3", QueryFormat: interfaces.QueryFormatSQL,
 			})
 			require.NoError(t, err)
-			require.NotNil(t, prepared.builder)
-			tables := sqlBuilderTables(prepared.builder)
+			require.NotNil(t, prepared.Query)
+			tables := sqlBuilderTables(prepared.Query)
 			require.Len(t, tables, 1)
 			assert.Equal(t, tc.sourceIdentifier, tables[0].SourceIdentifier)
 			assert.Equal(t, "a", tables[0].Alias)
@@ -924,31 +937,33 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 	}
 
 	t.Run("star grouping positions follow the expanded public schema", func(t *testing.T) {
-		svc, rs, cs, _ := mysqlRawServices(t)
+		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.SourceIdentifier = `"public"."orders"`
-		mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+		mysqlRawMetadata(rs, cs, resource, "postgresql")
+		expectSQLPreparationConnector(t, cf, "postgresql")
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{Query: "SELECT o.*,COUNT(*) AS n FROM {{orders}} o GROUP BY 1,2", QueryFormat: interfaces.QueryFormatSQL})
 		require.NoError(t, err)
-		text, args, err := postgresql.ToSql(prepared.builder)
+		text, args, err := postgresql.ToSql(prepared.Query)
 		require.NoError(t, err)
 		assert.Equal(t, `SELECT "o"."id", "o"."created", COUNT(*) AS "n" FROM "public"."orders" AS "o" GROUP BY 1, 2`, text)
 		assert.Empty(t, args)
 	})
 
 	t.Run("PG binds spaced MySQL placeholders with Builder", func(t *testing.T) {
-		svc, rs, cs, _ := mysqlRawServices(t)
+		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.SourceIdentifier = `"public"."orders"`
-		mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+		mysqlRawMetadata(rs, cs, resource, "postgresql")
+		expectSQLPreparationConnector(t, cf, "postgresql")
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{Query: "SELECT '{{ orders }}' AS label FROM {{ \torders\r\n }} a JOIN {{orders}} b ON a.id=b.id /* {{orders}} */", QueryFormat: interfaces.QueryFormatSQL})
 		require.NoError(t, err)
-		require.NotNil(t, prepared.builder)
-		text, args, err := postgresql.ToSql(prepared.builder)
+		require.NotNil(t, prepared.Query)
+		text, args, err := postgresql.ToSql(prepared.Query)
 		require.NoError(t, err)
 		assert.Equal(t, `SELECT '{{ orders }}' AS "label" FROM "public"."orders" AS "a" INNER JOIN "public"."orders" AS "b" ON ("a"."id" = "b"."id")`, text)
 		assert.Empty(t, args)
-		assert.Equal(t, []string{"orders"}, prepared.resourceIDs)
+		assert.Equal(t, []string{"orders"}, sqlResourceIDs(prepared.Resources))
 	})
 	t.Run("unsupported CTE stops before resource lookup", func(t *testing.T) {
 		svc, _, _, _ := mysqlRawServices(t)
@@ -959,15 +974,16 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 	})
 
 	t.Run("preserves bracket-quoted source identifiers in Unicode queries", func(t *testing.T) {
-		svc, rs, cs, _ := mysqlRawServices(t)
+		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.SourceIdentifier = "[Sales.eu].[ord]]ers]"
 		resource.SchemaDefinition = append(resource.SchemaDefinition, &interfaces.Property{Name: "name", Type: interfaces.DataType_String})
-		mysqlRawMetadata(rs, cs, resource, true, "test-table")
+		mysqlRawMetadata(rs, cs, resource, "test-table")
+		expectSQLPreparationConnector(t, cf, "test-table")
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{Query: "SELECT id FROM {{orders}} WHERE id=1 AND name='刘🙂备' ORDER BY id LIMIT 3", QueryFormat: interfaces.QueryFormatSQL})
 		require.NoError(t, err)
-		require.NotNil(t, prepared.builder)
-		assert.Equal(t, "[Sales.eu].[ord]]ers]", prepared.builder.FromPart.(*sb.Table).SourceIdentifier)
+		require.NotNil(t, prepared.Query)
+		assert.Equal(t, "[Sales.eu].[ord]]ers]", prepared.Query.FromPart.(*sb.Table).SourceIdentifier)
 	})
 
 	for _, sql := range []string{
@@ -1028,24 +1044,11 @@ func TestQueryExecutionContext(t *testing.T) {
 func TestRawQueryServiceExecuteInitialSQLQuery(t *testing.T) {
 	t.Run("propagates query timeout to validation", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
-		mockCS := vmock.NewMockCatalogService(ctrl)
 		mockRS := vmock.NewMockResourceService(ctrl)
-		svc := &rawQueryService{cs: mockCS, rs: mockRS}
-		resource := &interfaces.Resource{
-			EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
-			Enabled:          true,
-			CatalogID:        "catalog-1",
-			SourceIdentifier: `"public"."orders"`,
-			Status:           interfaces.ResourceStatusActive,
-			SchemaDefinition: []*interfaces.Property{{Name: "id"}},
-		}
-		expectRawQueryResources(mockRS, []string{"resource-1"}, resource)
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).Return(&interfaces.Catalog{
-			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "test-table",
-		}, nil)
+		svc := &rawQueryService{rs: mockRS}
 
 		sawDeadline := false
-		mockRS.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").DoAndReturn(func(ctx context.Context, _ *sql.Tx, _ string) (*interfaces.Resource, error) {
+		mockRS.EXPECT().GetAuthorizedResources(gomock.Any(), []string{"resource-1"}, interfaces.OPERATION_TYPE_QUERY_DATA).DoAndReturn(func(ctx context.Context, _ []string, _ string) (map[string]*interfaces.Resource, error) {
 			deadline, ok := ctx.Deadline()
 			remaining := time.Until(deadline)
 			sawDeadline = ok && remaining > 0 && remaining <= time.Second
@@ -1156,9 +1159,12 @@ func TestRawQueryServiceExecuteCursorContinuation(t *testing.T) {
 		}
 		catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "opensearch"}
 		expectRawQueryResources(mockRS, []string{"resource-1"}, resource)
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).Return(catalog, nil)
 		mockCF := vmock.NewMockConnectorFactory(ctrl)
-		mockCF.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true})
+		gomock.InOrder(
+			mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", false).Return(catalog, nil),
+			mockCF.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
+			mockCS.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil),
+		)
 
 		started := make(chan struct{})
 		finish := make(chan struct{})
@@ -1174,7 +1180,11 @@ func TestRawQueryServiceExecuteCursorContinuation(t *testing.T) {
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, cursorTestAccount("account-1"))
 		req := &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Cursor: session.ID}}
 		firstErr := make(chan error, 1)
-		go func() { _, err := svc.executeCursorContinuation(ctx, req); firstErr <- err }()
+		go func() {
+			defer close(firstErr)
+			_, err := svc.executeCursorContinuation(ctx, req)
+			firstErr <- err
+		}()
 		select {
 		case <-started:
 		case err := <-firstErr:
@@ -1187,7 +1197,9 @@ func TestRawQueryServiceExecuteCursorContinuation(t *testing.T) {
 		require.ErrorAs(t, err, &httpErr)
 		assert.Equal(t, http.StatusConflict, httpErr.HTTPCode)
 		assert.Equal(t, verrors.VegaBackend_Query_CursorInUse, httpErr.ErrorCode)
-		require.NoError(t, <-firstErr)
+		err, completed := <-firstErr
+		require.True(t, completed, "the first request did not return a result")
+		require.NoError(t, err)
 		_, err = manager.Acquire(cursorTestContext(t.Context(), "account-1"), session.ID)
 		assertHTTPError(t, err, http.StatusNotFound)
 	})
@@ -1205,15 +1217,16 @@ func TestRawQueryServiceCheckSameDataSource(t *testing.T) {
 			{EntityMetadata: interfaces.EntityMetadata{ID: "r2"}, CatalogID: "catalog-1", Enabled: true, Status: interfaces.ResourceStatusDeprecated, SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
 		}
 		expectRawQueryResources(rs, []string{"r1", "r2"}, resources...)
-		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).Return(&interfaces.Catalog{
+		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{
 			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
 			Enabled:        true,
 		}, nil)
 
-		catalog, warnings, err := svc.checkSameDataSource(context.Background(), []string{"r1", "r2"})
+		catalog, loaded, warnings, err := svc.checkSameDataSource(context.Background(), []string{"r1", "r2"})
 
 		require.NoError(t, err)
 		assert.Equal(t, "catalog-1", catalog.ID)
+		assert.Equal(t, resources, loaded)
 		assert.Len(t, warnings, 1)
 		assert.Contains(t, warnings[0], "r2")
 	})
@@ -1221,7 +1234,7 @@ func TestRawQueryServiceCheckSameDataSource(t *testing.T) {
 	t.Run("rejects no ids", func(t *testing.T) {
 		svc := &rawQueryService{}
 
-		catalog, warnings, err := svc.checkSameDataSource(context.Background(), nil)
+		catalog, _, warnings, err := svc.checkSameDataSource(context.Background(), nil)
 
 		require.Error(t, err)
 		assert.Nil(t, catalog)
@@ -1236,7 +1249,7 @@ func TestRawQueryServiceCheckSameDataSource(t *testing.T) {
 		expectRawQueryResources(rs, []string{"r1", "missing"},
 			&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "catalog-1", Enabled: true, Status: interfaces.ResourceStatusActive})
 
-		catalog, warnings, err := svc.checkSameDataSource(context.Background(), []string{"r1", "missing"})
+		catalog, _, warnings, err := svc.checkSameDataSource(context.Background(), []string{"r1", "missing"})
 
 		assertHTTPError(t, err, http.StatusNotFound)
 		assert.Nil(t, catalog)
@@ -1264,7 +1277,7 @@ func TestRawQueryServiceCheckSameDataSource(t *testing.T) {
 		for _, test := range tests {
 			t.Run(test.name, func(t *testing.T) {
 				ctx := i18n.WithLanguage(context.Background(), test.language)
-				catalog, warnings, err := svc.checkSameDataSource(ctx, []string{"r1", "r2"})
+				catalog, _, warnings, err := svc.checkSameDataSource(ctx, []string{"r1", "r2"})
 
 				assertHTTPError(t, err, http.StatusNotImplemented)
 				var httpErr *httperrors.HTTPError
@@ -1390,27 +1403,55 @@ func mysqlRawServices(t *testing.T) (*rawQueryService, *vmock.MockResourceServic
 	})
 	return &rawQueryService{rs: rs, cs: cs, cf: cf}, rs, cs, cf
 }
-func mysqlRawMetadata(rs *vmock.MockResourceService, cs *vmock.MockCatalogService, resource *interfaces.Resource, individual bool, connectorTypes ...string) {
+func mysqlRawMetadata(rs *vmock.MockResourceService, cs *vmock.MockCatalogService, resource *interfaces.Resource, connectorTypes ...string) {
 	connectorType := "mysql"
 	if len(connectorTypes) > 0 {
 		connectorType = connectorTypes[0]
 	}
 
 	expectRawQueryResources(rs, []string{"orders"}, resource)
-	cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: connectorType, Enabled: true, UpdateTime: 7}, nil)
-	if individual {
-		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "orders").Return(resource, nil)
-	}
+	cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{
+		EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, Category: interfaces.ConnectorCategoryTable,
+		ConnectorType: connectorType, Enabled: true, UpdateTime: 7,
+	}, nil)
 }
 
 func unionRawMetadata(rs *vmock.MockResourceService, cs *vmock.MockCatalogService, resources ...*interfaces.Resource) {
 	ids := make([]string, 0, len(resources))
 	for _, resource := range resources {
 		ids = append(ids, resource.ID)
-		rs.EXPECT().InternalGetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
 	}
 	expectRawQueryResources(rs, ids, resources...)
-	cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "mysql", Enabled: true, UpdateTime: 7}, nil)
+	cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{
+		EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, Category: interfaces.ConnectorCategoryTable,
+		ConnectorType: "mysql", Enabled: true, UpdateTime: 7,
+	}, nil)
+}
+
+func expectSQLPreparationConnector(t *testing.T, cf *vmock.MockConnectorFactory, connectorType string) *vmock.MockTableConnector {
+	t.Helper()
+	connector := vmock.NewMockTableConnector(gomock.NewController(t))
+	cf.EXPECT().CreateConnectorInstance(gomock.Any(), connectorType, gomock.Any()).Return(connector, nil)
+	return connector
+}
+
+func expectPhysicalSQLCursorReady(rs *vmock.MockResourceService, cs *vmock.MockCatalogService,
+	cf *vmock.MockConnectorFactory, connectorType string, resources ...*interfaces.Resource) {
+	ids := make([]string, 0, len(resources))
+	for _, resource := range resources {
+		ids = append(ids, resource.ID)
+	}
+	expectRawQueryResources(rs, ids, resources...)
+	catalog := mysqlSQLExecutionTestCatalog(resources[0].CatalogID)
+	catalog.ConnectorType = connectorType
+	catalog.UpdateTime = 7
+	gomock.InOrder(
+		cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, false).Return(catalog, nil),
+		cf.EXPECT().GetConnectorAvailability(connectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
+		cs.EXPECT().PrepareCatalogForExecution(gomock.Any(), gomock.Cond(func(snapshot *interfaces.Catalog) bool {
+			return snapshot == catalog
+		})).Return(catalog, nil),
+	)
 }
 
 // nativeSQLConnectorMocks 仅替换数据库打开边界，服务、解析器和连接器均执行生产实现。
@@ -1493,7 +1534,14 @@ func mysqlRawCursorRows(t *testing.T, cf *vmock.MockConnectorFactory, statement 
 	if len(connectorTypes) > 0 {
 		connectorType = connectorTypes[0]
 	}
+	connector, opened := newSQLTestCursorConnector(t, connectorType, statement, source, failure, count)
+	cf.EXPECT().CreateConnectorInstance(gomock.Any(), connectorType, gomock.Any()).Return(connector, nil)
+	return opened
+}
 
+func newSQLTestCursorConnector(t *testing.T, connectorType, statement string, source *sqlmock.Rows, failure error,
+	count *sqlCursorCount) (*sqlCursorConnector, <-chan openedSQLCursor) {
+	t.Helper()
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 	require.NoError(t, err)
 	if count != nil {
@@ -1508,6 +1556,7 @@ func mysqlRawCursorRows(t *testing.T, cf *vmock.MockConnectorFactory, statement 
 	mock.ExpectClose()
 	t.Cleanup(func() { assert.NoError(t, mock.ExpectationsWereMet()) })
 	base := vmock.NewMockTableConnector(gomock.NewController(t))
+	base.EXPECT().GetType().Return(connectorType).AnyTimes()
 	base.EXPECT().Close(gomock.Any()).DoAndReturn(func(context.Context) error { return db.Close() })
 	opened := make(chan openedSQLCursor, 1)
 	connector := &sqlCursorConnector{TableConnector: base, db: db, open: func(ctx context.Context, query *sb.SelectBuilder) (*sql.Rows, error) {
@@ -1519,13 +1568,29 @@ func mysqlRawCursorRows(t *testing.T, cf *vmock.MockConnectorFactory, statement 
 		opened <- openedSQLCursor{ctx: ctx, rows: rows}
 		return rows, err
 	}}
-	cf.EXPECT().CreateConnectorInstance(gomock.Any(), connectorType, gomock.Any()).Return(connector, nil)
 	// 最后注册的清理先执行：检查 mock 前释放尚未读完的测试会话。
 	manager := rawQueryCursorSessions
 	t.Cleanup(func() {
 		manager.CloseIdleSessions()
 	})
-	return opened
+	return connector, opened
+}
+
+func TestRawQueryServicePrepareSQLBuilderRejectsNonTableCatalog(t *testing.T) {
+	for _, tc := range []struct{ name, category string }{
+		{name: "index", category: interfaces.ConnectorCategoryIndex},
+		{name: "missing category"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _, _ := mysqlRawServices(t)
+			query := sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{ResourceID: "orders"})
+			catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, Category: tc.category}
+			prepared, err := svc.prepareSQLBuilder(compileTestContext(), query, catalog, []*interfaces.Resource{builderTestResource()}, nil)
+
+			assert.Nil(t, prepared)
+			assertHTTPError(t, err, http.StatusBadRequest)
+		})
+	}
 }
 
 func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
@@ -1534,7 +1599,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	}
 	t.Run("date comparison strings remain SQL constants", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
 		mock.ExpectQuery("SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` BETWEEN CAST('2025-01-01' AS DATE) AND CAST('2025-01-02T12:30:00.123456' AS DATETIME(6))) LIMIT 1").
 			WithoutArgs().
@@ -1557,7 +1622,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	} {
 		t.Run("invalid calendar string "+operand, func(t *testing.T) {
 			svc, rs, cs, _ := mysqlRawServices(t)
-			mysqlRawMetadata(rs, cs, builderTestResource(), true)
+			mysqlRawMetadata(rs, cs, builderTestResource())
 			_, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 				QueryFormat: interfaces.QueryFormatSQL,
 				Query:       "SELECT id FROM {{orders}} WHERE created >= " + operand,
@@ -1570,16 +1635,15 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	}
 	t.Run("date predicates use the same values for count and page", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
-		mocks := nativeSQLConnectorMocks(t, cf, "mysql", 2)
+		mysqlRawMetadata(rs, cs, builderTestResource())
+		mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
 		base := "SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` BETWEEN CAST('2025-01-01' AS DATE) AND CAST('2026-01-01T07:59:59.123456789' AS DATETIME(6)))"
-		mocks[0].ExpectQuery("SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + base + ") AS `_raw_query_total`").
+		mock.ExpectQuery("SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + base + ") AS `_raw_query_total`").
 			WithoutArgs().
 			WillReturnRows(sqlmock.NewRows([]string{rawQueryTotalCountColumn}).AddRow(2)).RowsWillBeClosed()
-		mocks[0].ExpectClose()
-		mocks[1].ExpectQuery(base + " LIMIT 1").WithoutArgs().
+		mock.ExpectQuery(base + " LIMIT 1").WithoutArgs().
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7)).RowsWillBeClosed()
-		mocks[1].ExpectClose()
+		mock.ExpectClose()
 
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 			QueryFormat: interfaces.QueryFormatSQL,
@@ -1599,7 +1663,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	} {
 		t.Run(tc.name+" is sent to the source", func(t *testing.T) {
 			svc, rs, cs, cf := mysqlRawServices(t)
-			mysqlRawMetadata(rs, cs, builderTestResource(), true)
+			mysqlRawMetadata(rs, cs, builderTestResource())
 			mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
 			mock.ExpectQuery("SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` >= " + tc.operand + ") LIMIT 1").
 				WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7)).RowsWillBeClosed()
@@ -1617,7 +1681,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	}
 	t.Run("source timestamp rejection gives a caller-safe 400", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
 		mock.ExpectQuery("SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` >= CAST('2025-01-01T12:34:56.123456789' AS DATETIME(6))) LIMIT 1").
 			WithoutArgs().
@@ -1644,9 +1708,12 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 		archive.ID, archive.SourceIdentifier = "archive", "`archive`"
 		unionRawMetadata(rs, cs, orders, archive)
 		base := "SELECT * FROM (SELECT * FROM (SELECT `id` FROM `sales.eu`.`order.items` ORDER BY `id` ASC LIMIT 2) AS `_union_left` UNION ALL SELECT * FROM (SELECT `id` FROM `archive` LIMIT 3) AS `_union_right`) AS `_union_result` ORDER BY `id` ASC"
-		mysqlRawRead(t, cf, "SELECT COUNT(*) AS `_raw_query_total_count` FROM ("+base+" LIMIT 4 OFFSET 1) AS `_raw_query_total`", nil,
-			[]map[string]any{{rawQueryTotalCountColumn: int64(4)}}, nil)
-		mysqlRawRead(t, cf, base+" LIMIT 2 OFFSET 2", nil, []map[string]any{{"id": 3}, {"id": 3}}, nil)
+		mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
+		mock.ExpectQuery("SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + base + " LIMIT 4 OFFSET 1) AS `_raw_query_total`").
+			WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{rawQueryTotalCountColumn}).AddRow(4)).RowsWillBeClosed()
+		mock.ExpectQuery(base + " LIMIT 2 OFFSET 2").
+			WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(3).AddRow(3)).RowsWillBeClosed()
+		mock.ExpectClose()
 
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
 			Query:     "(SELECT id FROM {{orders}} ORDER BY id LIMIT 2) UNION ALL (SELECT id FROM {{archive}} LIMIT 3) ORDER BY id LIMIT 4 OFFSET 1",
@@ -1656,12 +1723,12 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 		require.NotNil(t, result.TotalCount)
 		assert.EqualValues(t, 4, *result.TotalCount)
 		assert.Equal(t, []string{"orders", "archive"}, result.ResourceIDs)
-		assert.Equal(t, []map[string]any{{"id": 3}, {"id": 3}}, result.Entries)
+		assert.Equal(t, []map[string]any{{"id": int64(3)}, {"id": int64(3)}}, result.Entries)
 		assert.Nil(t, result.Paging.NextCursor)
 	})
 	t.Run("UNION reuses one resource authorization and renders duplicate elimination", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		mysqlRawRead(t, cf, "SELECT * FROM (SELECT `id` FROM `sales.eu`.`order.items` UNION SELECT `id` FROM `sales.eu`.`order.items`) AS `_union_result` LIMIT 2", nil,
 			[]map[string]any{{"id": 1}}, nil)
 
@@ -1681,7 +1748,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	} {
 		t.Run("UNION "+window.name+" preserves the empty compound window", func(t *testing.T) {
 			svc, rs, cs, cf := mysqlRawServices(t)
-			mysqlRawMetadata(rs, cs, builderTestResource(), true)
+			mysqlRawMetadata(rs, cs, builderTestResource())
 			base := "SELECT * FROM (SELECT `id` FROM `sales.eu`.`order.items` UNION ALL SELECT `id` FROM `sales.eu`.`order.items`) AS `_union_result`"
 			mysqlRawRead(t, cf, base+window.expected, nil, []map[string]any{}, nil)
 
@@ -1720,7 +1787,8 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 		assert.Equal(t, []string{"orders", "archive"}, session.RequestedResourceIDs)
 		retainedReadSession := session.ReadSession
 		require.NotNil(t, retainedReadSession)
-		unionRawMetadata(rs, cs, orders, archive)
+		expectPhysicalSQLCursorReady(rs, cs, cf, "mysql", orders, archive)
+
 		second, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 
 		require.NoError(t, err)
@@ -1736,7 +1804,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	})
 	t.Run("UNION explicit cursor close releases the complete result", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		statement := "SELECT * FROM (SELECT `id` FROM `sales.eu`.`order.items` UNION ALL SELECT `id` FROM `sales.eu`.`order.items`) AS `_union_result`"
 		openedContexts := mysqlRawCursorRows(t, cf, statement, sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3), nil, nil)
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
@@ -1755,7 +1823,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	for _, cause := range []string{"column_count", "type_mismatch"} {
 		t.Run("UNION source "+cause+" failure is sanitized and releases initial cursor", func(t *testing.T) {
 			svc, rs, cs, cf := mysqlRawServices(t)
-			mysqlRawMetadata(rs, cs, builderTestResource(), true)
+			mysqlRawMetadata(rs, cs, builderTestResource())
 			if cause != "column_count" {
 				statement := "SELECT * FROM (SELECT `id` FROM `sales.eu`.`order.items` UNION SELECT `id` FROM `sales.eu`.`order.items`) AS `_union_result`"
 				mysqlRawCursorRows(t, cf, statement, nil,
@@ -1777,10 +1845,14 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	}
 	t.Run("single page and total preserve logical limit and constants", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		base := "SELECT `a`.`id` FROM `sales.eu`.`order.items` AS `a` WHERE (`a`.`id` > 1) ORDER BY `a`.`id` ASC LIMIT 5 OFFSET 2"
-		mysqlRawRead(t, cf, "SELECT COUNT(*) AS `_raw_query_total_count` FROM ("+base+") AS `_raw_query_total`", nil, []map[string]any{{rawQueryTotalCountColumn: int64(5)}}, nil)
-		mysqlRawRead(t, cf, "SELECT `a`.`id` FROM `sales.eu`.`order.items` AS `a` WHERE (`a`.`id` > 1) ORDER BY `a`.`id` ASC LIMIT 2 OFFSET 3", nil, []map[string]any{{"id": 4}, {"id": 5}}, nil)
+		mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
+		mock.ExpectQuery("SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + base + ") AS `_raw_query_total`").
+			WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{rawQueryTotalCountColumn}).AddRow(5)).RowsWillBeClosed()
+		mock.ExpectQuery("SELECT `a`.`id` FROM `sales.eu`.`order.items` AS `a` WHERE (`a`.`id` > 1) ORDER BY `a`.`id` ASC LIMIT 2 OFFSET 3").
+			WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(4).AddRow(5)).RowsWillBeClosed()
+		mock.ExpectClose()
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT a.id FROM {{ orders }} a WHERE a.id>1 ORDER BY a.id LIMIT 5 OFFSET 2", NeedTotal: true, Paging: interfaces.PagingRequest{Limit: 2, Offset: 1}})
 		require.NoError(t, err)
 		require.NotNil(t, result.TotalCount)
@@ -1792,7 +1864,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	})
 	t.Run("self join authorizes once and expands public wildcard fields", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		mysqlRawRead(t, cf, "SELECT `a`.`id`, `a`.`created`, `b`.`id` AS `other_id` FROM `sales.eu`.`order.items` AS `a` INNER JOIN `sales.eu`.`order.items` AS `b` ON (`a`.`id` = `b`.`id`) LIMIT 2", nil, []map[string]any{{"id": 1, "other_id": 1}}, nil)
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT a.*,b.id AS other_id FROM {{orders}} a JOIN {{orders}} b ON a.id=b.id", Paging: interfaces.PagingRequest{Limit: 2}})
 		require.NoError(t, err)
@@ -1801,7 +1873,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	})
 	t.Run("subquery keeps its own limit through the production preparation path", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		mysqlRawRead(t, cf, "SELECT `q`.`public_id` FROM (SELECT `id` AS `public_id` FROM `sales.eu`.`order.items` LIMIT 1) AS `q` LIMIT 2", nil, []map[string]any{{"public_id": 1}}, nil)
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT q.public_id FROM (SELECT id AS public_id FROM {{orders}} LIMIT 1) q", Paging: interfaces.PagingRequest{Limit: 2}})
 		require.NoError(t, err)
@@ -1810,7 +1882,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 
 	t.Run("strings and comments do not become resource bindings", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		mysqlRawRead(t, cf, "SELECT '{{hidden}}' AS `label` FROM `sales.eu`.`order.items` WHERE (`id` = 1) LIMIT 2", nil, []map[string]any{{"label": "{{hidden}}"}}, nil)
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT '{{hidden}}' AS label FROM {{orders}} WHERE id=1 /* {{ignored}} */", Paging: interfaces.PagingRequest{Limit: 2}})
 		require.NoError(t, err)
@@ -1820,7 +1892,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	t.Run("cursor with a source-time predicate retains one Rows and counts once", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
-		mysqlRawMetadata(rs, cs, resource, true)
+		mysqlRawMetadata(rs, cs, resource)
 		statement := "SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` <= NOW(6)) ORDER BY `id` ASC LIMIT 5"
 		count := &sqlCursorCount{"SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + statement + ") AS `_raw_query_total`", 5}
 		openedContexts := mysqlRawCursorRows(t, cf, statement, sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3).AddRow(4).AddRow(5), nil, count)
@@ -1845,12 +1917,12 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 		assert.EqualValues(t, 5, *session.SQLQuery.LimitPart)
 		assert.Zero(t, session.SQLQuery.OffsetPart)
 		rawQueryCursorSessions.Release(session)
-		mysqlRawMetadata(rs, cs, resource, true)
+		expectPhysicalSQLCursorReady(rs, cs, cf, "mysql", resource)
 		result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 		require.NoError(t, err)
 		assert.Len(t, result.Entries, 2)
 		assert.Equal(t, token, *result.Paging.NextCursor)
-		mysqlRawMetadata(rs, cs, resource, true)
+		expectPhysicalSQLCursorReady(rs, cs, cf, "mysql", resource)
 		assert.Same(t, retainedReadSession, session.ReadSession)
 		assert.Equal(t, []map[string]any{{"id": int64(3)}, {"id": int64(4)}}, result.Entries)
 		result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
@@ -1885,14 +1957,14 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 	t.Run("permission denial stops before reading metadata", func(t *testing.T) {
 		svc, rs, _, _ := mysqlRawServices(t)
 		denial := httperrors.NewHTTPError(compileTestContext(), http.StatusForbidden, httperrors.PublicError_Forbidden)
-		rs.EXPECT().CheckResourcePermission(gomock.Any(), "orders", interfaces.OPERATION_TYPE_QUERY_DATA).Return(denial)
+		rs.EXPECT().GetAuthorizedResources(gomock.Any(), []string{"orders"}, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, denial)
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT * FROM {{orders}}"})
 		assert.Nil(t, result)
 		assert.ErrorIs(t, err, denial)
 	})
 	t.Run("initial cursor execution failure releases session", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		mysqlRawCursorRows(t, cf, "SELECT `id` FROM `sales.eu`.`order.items`", nil, errors.New("private source error"), nil)
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}}", Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 2}})
 		assert.Nil(t, result)
@@ -1922,9 +1994,7 @@ func TestRawQueryServiceValidateSQLBuilderCursor(t *testing.T) {
 			switch change {
 			case "permission":
 				status = http.StatusForbidden
-				rs.EXPECT().CheckResourcePermission(gomock.Any(), "orders", interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-				rs.EXPECT().CheckResourcePermission(gomock.Any(), "archive", interfaces.OPERATION_TYPE_QUERY_DATA).
-					Return(httperrors.NewHTTPError(compileTestContext(), status, httperrors.PublicError_Forbidden))
+				rs.EXPECT().GetAuthorizedResources(gomock.Any(), []string{"orders", "archive"}, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, httperrors.NewHTTPError(compileTestContext(), status, httperrors.PublicError_Forbidden))
 			case "missing":
 				status = http.StatusNotFound
 				expectRawQueryResources(rs, []string{"orders", "archive"}, orders)
@@ -1941,7 +2011,10 @@ func TestRawQueryServiceValidateSQLBuilderCursor(t *testing.T) {
 				} else {
 					archive.SourceIdentifier = "`replacement_archive`"
 				}
-				unionRawMetadata(rs, cs, orders, archive)
+				expectRawQueryResources(rs, []string{orders.ID, archive.ID}, orders, archive)
+				catalog := mysqlSQLExecutionTestCatalog(orders.CatalogID)
+				catalog.UpdateTime = 7
+				cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, false).Return(catalog, nil)
 			}
 
 			result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
@@ -1958,7 +2031,7 @@ func TestRawQueryServiceValidateSQLBuilderCursor(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			svc, rs, cs, cf := mysqlRawServices(t)
 			resource := builderTestResource()
-			mysqlRawMetadata(rs, cs, resource, true)
+			mysqlRawMetadata(rs, cs, resource)
 			openedCursors := mysqlRawCursorRows(t, cf, "SELECT `id` FROM `sales.eu`.`order.items`", sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3), nil, nil)
 			result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}}", Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 2}})
 			require.NoError(t, err)
@@ -1968,7 +2041,7 @@ func TestRawQueryServiceValidateSQLBuilderCursor(t *testing.T) {
 			require.NoError(t, err)
 			rawQueryCursorSessions.Release(session)
 			if change == "permission" {
-				rs.EXPECT().CheckResourcePermission(gomock.Any(), "orders", interfaces.OPERATION_TYPE_QUERY_DATA).Return(httperrors.NewHTTPError(compileTestContext(), http.StatusForbidden, httperrors.PublicError_Forbidden))
+				rs.EXPECT().GetAuthorizedResources(gomock.Any(), []string{"orders"}, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, httperrors.NewHTTPError(compileTestContext(), http.StatusForbidden, httperrors.PublicError_Forbidden))
 			} else {
 				if change == "resource version" {
 					resource.UpdateTime++
@@ -1984,10 +2057,7 @@ func TestRawQueryServiceValidateSQLBuilderCursor(t *testing.T) {
 				if change == "connector type" {
 					catalog.ConnectorType = "postgresql"
 				}
-				cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(catalog, nil)
-				if change == "resource version" || change == "source identifier" {
-					rs.EXPECT().InternalGetByID(gomock.Any(), nil, "orders").Return(resource, nil)
-				}
+				cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", false).Return(catalog, nil)
 			}
 			result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 			assert.Nil(t, result)
@@ -2003,6 +2073,27 @@ func TestRawQueryServiceValidateSQLBuilderCursor(t *testing.T) {
 	}
 }
 
+func TestRawQueryServiceCreateSQLTableConnector(t *testing.T) {
+	t.Run("closes a non-table connector during preparation", func(t *testing.T) {
+		svc, _, _, factory := mysqlRawServices(t)
+		connector := vmock.NewMockConnector(gomock.NewController(t))
+		factory.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(connector, nil)
+		connector.EXPECT().Close(gomock.Any()).Return(nil)
+		result, err := svc.createSQLTableConnector(compileTestContext(), mysqlSQLExecutionTestCatalog("catalog"))
+		assert.Nil(t, result)
+		assertHTTPError(t, err, http.StatusInternalServerError)
+	})
+	t.Run("reports an unregistered connector without its diagnostics", func(t *testing.T) {
+		svc, _, _, connectors := mysqlRawServices(t)
+		connectors.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).
+			Return(nil, fmt.Errorf("private connector detail: %w", factory.ErrConnectorUnavailable))
+		result, err := svc.createSQLTableConnector(compileTestContext(), mysqlSQLExecutionTestCatalog("catalog"))
+		assert.Nil(t, result)
+		assertHTTPError(t, err, http.StatusServiceUnavailable)
+		assert.NotContains(t, err.Error(), "private connector detail")
+	})
+}
+
 func TestRawQueryServiceExecuteSQLBuilder(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -2016,16 +2107,17 @@ func TestRawQueryServiceExecuteSQLBuilder(t *testing.T) {
 		{name: "source unavailable", failure: errors.New("private source detail"), status: http.StatusInternalServerError, detail: "query execution failed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			svc, _, _, cf := mysqlRawServices(t)
 			connector := vmock.NewMockTableConnector(gomock.NewController(t))
-			connector.EXPECT().Close(gomock.Any()).Return(nil)
 			query := sb.Select(&sb.Column{Name: "id"})
-			executor := &builderConnector{TableConnector: connector, run: func(_ context.Context, got *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
-				assert.Same(t, query, got)
-				return nil, test.failure
-			}}
-			cf.EXPECT().CreateConnectorInstance(gomock.Any(), "custom-sql", gomock.Any()).Return(executor, nil)
-			result, err := svc.executeSQLBuilder(compileTestContext(), &interfaces.Catalog{ConnectorType: "custom-sql"}, query, nil, 0)
+			connector.EXPECT().ExecuteSQLBuilder(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, got *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
+					assert.Same(t, query, got)
+					return nil, test.failure
+				},
+			)
+			result, err := executeSQLBuilder(compileTestContext(), &interfaces.PreparedSQLQuery{
+				Conn: connector, Query: query,
+			}, nil, 0)
 			assert.Nil(t, result)
 			assertHTTPError(t, err, test.status)
 			var failure *httperrors.HTTPError
@@ -2046,16 +2138,15 @@ func TestRawQueryServiceExecuteSQLBuilder(t *testing.T) {
 		{name: "ambiguous physical name is omitted", driverColumn: "native_name", columns: map[string]string{"native_name": ""}, detail: "query references an unknown column"},
 	} {
 		t.Run("driver unknown column: "+test.name, func(t *testing.T) {
-			svc, _, _, cf := mysqlRawServices(t)
 			connector := vmock.NewMockTableConnector(gomock.NewController(t))
-			connector.EXPECT().Close(gomock.Any()).Return(nil)
 			query := sb.Select(&sb.Column{Name: "id"})
+			pagedQuery := *query
+			pagedQuery.Limit(0)
 			failure := interfaces.NewDriverUnknownColumnError(test.driverColumn, errors.New("private source detail"))
-			executor := &builderConnector{TableConnector: connector, run: func(context.Context, *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
-				return nil, failure
-			}}
-			cf.EXPECT().CreateConnectorInstance(gomock.Any(), "custom-sql", gomock.Any()).Return(executor, nil)
-			_, err := svc.executeSQLBuilder(compileTestContext(), &interfaces.Catalog{ConnectorType: "custom-sql"}, query,
+			connector.EXPECT().ExecuteSQLBuilder(gomock.Any(), &pagedQuery).Return(nil, failure)
+			_, err := executeSQLBuilder(compileTestContext(), &interfaces.PreparedSQLQuery{
+				Conn: connector, Query: query,
+			},
 				&rawSQLBuildOptions{publicColumns: test.columns}, 0)
 			var httpErr *httperrors.HTTPError
 			require.ErrorAs(t, err, &httpErr)
@@ -2065,24 +2156,46 @@ func TestRawQueryServiceExecuteSQLBuilder(t *testing.T) {
 		})
 	}
 
-	t.Run("invalid windows fail before connector creation", func(t *testing.T) {
+	t.Run("invalid windows fail before connector execution", func(t *testing.T) {
 		svc, _, _, _ := mysqlRawServices(t)
 		query := sb.Select(&sb.Param{Value: 1})
+		connector := vmock.NewMockTableConnector(gomock.NewController(t))
 		for _, options := range []*rawSQLBuildOptions{{offset: -1, limit: 2}, {offset: 0, limit: -1}} {
-			_, err := svc.executeSQLBuilder(compileTestContext(), &interfaces.Catalog{}, query, options, 0)
+			_, err := executeSQLBuilder(compileTestContext(), &interfaces.PreparedSQLQuery{Conn: connector, Query: query}, options, 0)
 			assertHTTPError(t, err, http.StatusBadRequest)
 		}
 		session := &interfaces.CursorSession{SQLQuery: query, PageOffset: math.MaxInt, PageLimit: 2}
-		_, err := svc.executeSQLCursorPage(compileTestContext(), session, nil)
+		_, err := svc.executeSQLCursorPage(compileTestContext(), session, nil, nil)
 		assertHTTPError(t, err, http.StatusBadRequest)
 		assert.Equal(t, math.MaxInt, session.PageOffset)
 	})
+	t.Run("an invalid page releases the prepared connector", func(t *testing.T) {
+		svc, _, _, _ := mysqlRawServices(t)
+		connector := vmock.NewMockTableConnector(gomock.NewController(t))
+		connector.EXPECT().Close(gomock.Any()).Return(nil)
+		result, err := svc.executePreparedSQL(compileTestContext(), &interfaces.PreparedSQLQuery{
+			Conn: connector, Query: sb.Select(&sb.Param{Value: 1}),
+			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeSingle, Offset: -1, Limit: 1},
+		}, nil)
+		assert.Nil(t, result)
+		assertHTTPError(t, err, http.StatusBadRequest)
+	})
 
 	t.Run("API offset beyond logical limit reads an empty window", func(t *testing.T) {
-		svc, _, _, cf := mysqlRawServices(t)
-		mysqlRawRead(t, cf, "SELECT `id` FROM `orders` ORDER BY `id` ASC LIMIT 0 OFFSET 7", nil, []map[string]any{}, nil)
+		connector := vmock.NewMockTableConnector(gomock.NewController(t))
+		connector.EXPECT().ExecuteSQLBuilder(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, query *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
+				statement, args, err := mysql.ToSql(query)
+				require.NoError(t, err)
+				assert.Equal(t, "SELECT `id` FROM `orders` ORDER BY `id` ASC LIMIT 0 OFFSET 7", statement)
+				assert.Empty(t, args)
+				return &interfaces.ResourceDataQueryResult{}, nil
+			},
+		)
 		query := sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{SourceIdentifier: "`orders`"}).OrderBy(sb.Order{Expr: &sb.Column{Name: "id"}}).Limit(5).Offset(2)
-		_, err := svc.executeSQLBuilder(compileTestContext(), &interfaces.Catalog{ConnectorType: "mysql"}, query, &rawSQLBuildOptions{offset: 5, limit: 2}, 0)
+		_, err := executeSQLBuilder(compileTestContext(), &interfaces.PreparedSQLQuery{
+			Conn: connector, Query: query,
+		}, &rawSQLBuildOptions{offset: 5, limit: 2}, 0)
 		require.NoError(t, err)
 		assert.EqualValues(t, 5, *query.LimitPart)
 		assert.EqualValues(t, 2, query.OffsetPart)
@@ -2090,12 +2203,12 @@ func TestRawQueryServiceExecuteSQLBuilder(t *testing.T) {
 	t.Run("Rows read failure terminates cursor without returning a partial page", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
-		mysqlRawMetadata(rs, cs, resource, true)
+		mysqlRawMetadata(rs, cs, resource)
 		mysqlRawCursorRows(t, cf, "SELECT `id` FROM `sales.eu`.`order.items`", sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3).AddRow(4).RowError(3, errors.New("private read failure")), nil, nil)
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}}", Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 2}})
 		require.NoError(t, err)
 		token := *result.Paging.NextCursor
-		mysqlRawMetadata(rs, cs, resource, true)
+		expectPhysicalSQLCursorReady(rs, cs, cf, "mysql", resource)
 		result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 		assert.Nil(t, result)
 		assertHTTPError(t, err, http.StatusInternalServerError)
@@ -2109,7 +2222,7 @@ func TestRawQueryServiceExecuteSQLBuilder(t *testing.T) {
 func TestRawQueryServiceOpenSQLCursor(t *testing.T) {
 	t.Run("requires table read session support", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		connector := vmock.NewMockTableConnector(gomock.NewController(t))
 		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(connector, nil)
 		connector.EXPECT().Close(gomock.Any()).Return(nil)
@@ -2138,7 +2251,7 @@ func TestRawQueryServiceOpenSQLCursor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, rs, cs, cf := mysqlRawServices(t)
 			resource := builderTestResource()
-			mysqlRawMetadata(rs, cs, resource, true)
+			mysqlRawMetadata(rs, cs, resource)
 			source := sqlmock.NewRows([]string{"id"})
 			for _, value := range tc.values {
 				source.AddRow(value)
@@ -2150,7 +2263,7 @@ func TestRawQueryServiceOpenSQLCursor(t *testing.T) {
 			assert.Len(t, result.Entries, min(2, len(tc.values)))
 			if len(tc.values) > 2 {
 				token := *result.Paging.NextCursor
-				mysqlRawMetadata(rs, cs, resource, true)
+				expectPhysicalSQLCursorReady(rs, cs, cf, "mysql", resource)
 				result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 				require.NoError(t, err)
 				assert.Equal(t, []map[string]any{{"id": int64(6)}}, result.Entries)
@@ -2165,7 +2278,7 @@ func TestRawQueryServiceOpenSQLCursor(t *testing.T) {
 	}
 	t.Run("an ended request still supplies context values when opening the cursor", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mysqlRawMetadata(rs, cs, builderTestResource())
 		openedContexts := mysqlRawCursorRows(t, cf, "SELECT `id` FROM `sales.eu`.`order.items`", sqlmock.NewRows([]string{"id"}).AddRow(1), nil, nil)
 		requestCtx, cancel := context.WithCancel(compileTestContext())
 		cancel()
@@ -2198,44 +2311,33 @@ func TestRawQueryServiceSQLStatementTimeout(t *testing.T) {
 			t.Run(string(mode)+"/"+tc.name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					svc, rs, cs, cf := mysqlRawServices(t)
-					mysqlRawMetadata(rs, cs, builderTestResource(), true)
+					mysqlRawMetadata(rs, cs, builderTestResource())
 					const statement = "SELECT `id` FROM `sales.eu`.`order.items`"
 					const count = "SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + statement + ") AS `_raw_query_total`"
 					isCursor := mode == interfaces.PagingModeCursor
-					connections := 1
-					if !isCursor && tc.dataDelay != 0 {
-						connections = 2
-					}
-					drivers := nativeSQLConnectorMocks(t, cf, "mysql", connections)
+					driver := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
 					elapsed := tc.elapsed
 					if isCursor {
-						begin := drivers[0].ExpectBegin()
+						begin := driver.ExpectBegin()
 						if !tc.wantError {
 							begin.WillDelayFor(750 * time.Millisecond)
 							elapsed += 750 * time.Millisecond
 						}
 					}
-					drivers[0].ExpectQuery(count).WillDelayFor(tc.countDelay).
+					driver.ExpectQuery(count).WillDelayFor(tc.countDelay).
 						WillReturnRows(sqlmock.NewRows([]string{rawQueryTotalCountColumn}).AddRow(1))
-					if !isCursor {
-						drivers[0].ExpectClose()
-					}
 					if tc.dataDelay != 0 {
 						dataStatement := statement
 						if !isCursor {
 							dataStatement += " LIMIT 2"
 						}
-						dataDriver := drivers[connections-1]
-						dataDriver.ExpectQuery(dataStatement).WillDelayFor(tc.dataDelay).
+						driver.ExpectQuery(dataStatement).WillDelayFor(tc.dataDelay).
 							WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("id").OfType("BIGINT", int64(0))).AddRow(1))
-						if !isCursor {
-							dataDriver.ExpectClose()
-						}
 					}
 					if isCursor {
-						drivers[0].ExpectRollback()
-						drivers[0].ExpectClose()
+						driver.ExpectRollback()
 					}
+					driver.ExpectClose()
 
 					started := time.Now()
 					result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
@@ -2262,7 +2364,7 @@ func TestRawQueryServiceSQLStatementTimeout(t *testing.T) {
 	t.Run("cursor times out while opening the read transaction", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			svc, rs, cs, cf := mysqlRawServices(t)
-			mysqlRawMetadata(rs, cs, builderTestResource(), true)
+			mysqlRawMetadata(rs, cs, builderTestResource())
 			driver := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
 			driver.ExpectBegin().WillDelayFor(3 * time.Second)
 			driver.ExpectClose()
@@ -2284,7 +2386,7 @@ func TestRawQueryServiceSQLStatementTimeout(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			svc, rs, cs, cf := mysqlRawServices(t)
 			resource := builderTestResource()
-			mysqlRawMetadata(rs, cs, resource, true)
+			mysqlRawMetadata(rs, cs, resource)
 			db, driver, err := sqlmock.New()
 			require.NoError(t, err)
 			const statement = "SELECT id"
@@ -2337,7 +2439,7 @@ func TestRawQueryServiceSQLStatementTimeout(t *testing.T) {
 			default:
 			}
 
-			mysqlRawMetadata(rs, cs, resource, true)
+			expectPhysicalSQLCursorReady(rs, cs, cf, "mysql", resource)
 			started := time.Now()
 			result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 				Paging: interfaces.PagingRequest{Cursor: *first.Paging.NextCursor},
@@ -2357,7 +2459,7 @@ func TestRawQueryServiceSQLRowsCursorContinuation(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.SchemaDefinition = append(resource.SchemaDefinition, &interfaces.Property{Name: "amount", Type: interfaces.DataType_Decimal})
-		mysqlRawMetadata(rs, cs, resource, true)
+		mysqlRawMetadata(rs, cs, resource)
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
@@ -2387,7 +2489,7 @@ func TestRawQueryServiceSQLRowsCursorContinuation(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{{"amount": json.Number("12.5000")}}, first.Entries)
 		require.NotNil(t, first.Paging.NextCursor)
-		mysqlRawMetadata(rs, cs, resource, true)
+		expectPhysicalSQLCursorReady(rs, cs, cf, "mysql", resource)
 		second, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: *first.Paging.NextCursor}})
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{{"amount": nil}}, second.Entries)
@@ -2399,10 +2501,10 @@ func TestRawQueryServiceSQLRowsCursorContinuation(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("foreign owner does not close Rows and transient metadata failure can retry", func(t *testing.T) {
+	t.Run("foreign owner and retryable preparation failures do not close Rows", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
-		mysqlRawMetadata(rs, cs, resource, true)
+		mysqlRawMetadata(rs, cs, resource)
 		openedContexts := mysqlRawCursorRows(t, cf, "SELECT `id` FROM `sales.eu`.`order.items`", sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3), nil, nil)
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}}", Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 2}})
 		require.NoError(t, err)
@@ -2414,14 +2516,26 @@ func TestRawQueryServiceSQLRowsCursorContinuation(t *testing.T) {
 		assert.Empty(t, RawQueryErrorResourceIDs(err))
 		assert.NoError(t, opened.ctx.Err())
 		failure := httperrors.NewHTTPError(compileTestContext(), http.StatusInternalServerError, httperrors.PublicError_InternalServerError)
-		rs.EXPECT().CheckResourcePermission(gomock.Any(), "orders", interfaces.OPERATION_TYPE_QUERY_DATA).Return(failure)
+		rs.EXPECT().GetAuthorizedResources(gomock.Any(), []string{"orders"}, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, failure)
 		_, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 		assert.ErrorIs(t, err, failure)
 		assert.NoError(t, opened.ctx.Err())
 		var prefetchedID int64
 		require.NoError(t, opened.rows.Scan(&prefetchedID))
 		assert.EqualValues(t, 3, prefetchedID)
-		mysqlRawMetadata(rs, cs, resource, true)
+		credentialErr := httperrors.NewHTTPError(compileTestContext(), http.StatusBadRequest, verrors.VegaBackend_Catalog_InvalidParameter_SensitiveFieldNotEncrypted)
+		catalog := mysqlSQLExecutionTestCatalog(resource.CatalogID)
+		catalog.UpdateTime = 7
+		expectRawQueryResources(rs, []string{resource.ID}, resource)
+		gomock.InOrder(
+			cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, false).Return(catalog, nil),
+			cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
+			cs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(nil, credentialErr),
+		)
+		_, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
+		assert.ErrorIs(t, err, credentialErr)
+		assert.NoError(t, opened.ctx.Err())
+		expectPhysicalSQLCursorReady(rs, cs, cf, "mysql", resource)
 		result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{{"id": int64(3)}}, result.Entries)
@@ -2484,7 +2598,7 @@ func TestReadSourceCursorPage(t *testing.T) {
 func TestRawQueryServiceMariaDBSQLBuilder(t *testing.T) {
 	t.Run("MariaDB uses the native builder for the mariadb input alias", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
-		mysqlRawMetadata(rs, cs, builderTestResource(), true, "mariadb")
+		mysqlRawMetadata(rs, cs, builderTestResource(), "mariadb")
 		mysqlRawRead(t, cf, "SELECT `id` FROM `sales.eu`.`order.items` LIMIT 2", nil, []map[string]any{{"id": 1}}, nil, "mariadb")
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}}", Paging: interfaces.PagingRequest{Limit: 2}})
 		require.NoError(t, err)
@@ -2493,12 +2607,12 @@ func TestRawQueryServiceMariaDBSQLBuilder(t *testing.T) {
 	t.Run("MariaDB cursor retains Rows on the same native path", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
-		mysqlRawMetadata(rs, cs, resource, true, "mariadb")
+		mysqlRawMetadata(rs, cs, resource, "mariadb")
 		mysqlRawCursorRows(t, cf, "SELECT `id` FROM `sales.eu`.`order.items`", sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2), nil, nil, "mariadb")
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}}", Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}})
 		require.NoError(t, err)
 		token := *result.Paging.NextCursor
-		mysqlRawMetadata(rs, cs, resource, true, "mariadb")
+		expectPhysicalSQLCursorReady(rs, cs, cf, "mariadb", resource)
 		result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{{"id": int64(2)}}, result.Entries)
@@ -2517,7 +2631,7 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 				svc, rs, cs, cf := mysqlRawServices(t)
 				resource := builderTestResource()
 				resource.SourceIdentifier = `"public"."orders"`
-				mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+				mysqlRawMetadata(rs, cs, resource, "postgresql")
 				at := time.Date(2024, 2, 1, 5, 0, 0, 123456789, time.UTC)
 				rows := sqlmock.NewRowsWithColumnDefinition(
 					sqlmock.NewColumn("wall").OfType("TIMESTAMP", time.Time{}),
@@ -2548,7 +2662,7 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 				assert.JSONEq(t, `[{"wall":"2024-02-01T05:00:00.123+08:00","instant":"2024-02-01T13:00:00.123+08:00"}]`, string(raw))
 				if mode == interfaces.PagingModeCursor {
 					require.NotNil(t, result.Paging.NextCursor)
-					mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+					expectPhysicalSQLCursorReady(rs, cs, cf, "postgresql", resource)
 					next, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 						Paging: interfaces.PagingRequest{Cursor: *result.Paging.NextCursor},
 					})
@@ -2577,21 +2691,14 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 				svc, rs, cs, cf := mysqlRawServices(t)
 				resource := builderTestResource()
 				resource.SourceIdentifier = `"public"."orders"`
-				mysqlRawMetadata(rs, cs, resource, true, "postgresql")
-				connections := 2
+				mysqlRawMetadata(rs, cs, resource, "postgresql")
+				mock := nativeSQLConnectorMocks(t, cf, "postgresql", 1)[0]
 				if mode == interfaces.PagingModeCursor {
-					connections = 1
-				}
-				mocks := nativeSQLConnectorMocks(t, cf, "postgresql", connections)
-				if mode == interfaces.PagingModeCursor {
-					mocks[0].ExpectBegin()
+					mock.ExpectBegin()
 				}
 				base := fmt.Sprintf(`SELECT DISTINCT "id", %s AS "n" FROM "public"."orders" ORDER BY 2 ASC NULLS FIRST`, test.expression)
-				mocks[0].ExpectQuery(`SELECT COUNT(*) AS "_raw_query_total_count" FROM (` + base + `) AS "_raw_query_total"`).WithoutArgs().WillReturnRows(
+				mock.ExpectQuery(`SELECT COUNT(*) AS "_raw_query_total_count" FROM (` + base + `) AS "_raw_query_total"`).WithoutArgs().WillReturnRows(
 					sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn(rawQueryTotalCountColumn).OfType("INT8", int64(0))).AddRow(2)).RowsWillBeClosed()
-				if mode != interfaces.PagingModeCursor {
-					mocks[0].ExpectClose()
-				}
 				rows := sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("id").OfType("INT8", int64(0)), sqlmock.NewColumn("n").OfType(test.nativeType, ""))
 				paging := interfaces.PagingRequest{Limit: 1, Offset: 1}
 				statement, firstID := base+" LIMIT 1 OFFSET 1", int64(2)
@@ -2601,12 +2708,11 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 					rows.AddRow(1, test.value)
 				}
 				rows.AddRow(2, test.value)
-				dataMock := mocks[connections-1]
-				dataMock.ExpectQuery(statement).WithoutArgs().WillReturnRows(rows).RowsWillBeClosed()
+				mock.ExpectQuery(statement).WithoutArgs().WillReturnRows(rows).RowsWillBeClosed()
 				if mode == interfaces.PagingModeCursor {
-					dataMock.ExpectRollback()
+					mock.ExpectRollback()
 				}
-				dataMock.ExpectClose()
+				mock.ExpectClose()
 				result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 					QueryFormat: interfaces.QueryFormatSQL,
 					Query:       fmt.Sprintf("SELECT DISTINCT id,%s AS n FROM {{orders}} ORDER BY n", test.input), NeedTotal: true, Paging: paging,
@@ -2617,7 +2723,7 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 				assert.EqualValues(t, 2, *result.TotalCount)
 				if mode == interfaces.PagingModeCursor {
 					require.NotNil(t, result.Paging.NextCursor)
-					mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+					expectPhysicalSQLCursorReady(rs, cs, cf, "postgresql", resource)
 					result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: *result.Paging.NextCursor}})
 					require.NoError(t, err)
 					assert.Equal(t, []map[string]any{{"id": int64(2), "n": test.value}}, result.Entries)
@@ -2647,8 +2753,8 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 					svc, rs, cs, cf := mysqlRawServices(t)
 					resource := builderTestResource()
 					resource.SourceIdentifier = `"public"."orders"`
-					mysqlRawMetadata(rs, cs, resource, true, "postgresql")
-					mocks := nativeSQLConnectorMocks(t, cf, "postgresql", 2)
+					mysqlRawMetadata(rs, cs, resource, "postgresql")
+					mock := nativeSQLConnectorMocks(t, cf, "postgresql", 1)[0]
 					left, right := "NULL", "1"
 					leftSQL, rightSQL := "NULL", "CAST(1 AS BIGINT)"
 					if reversed {
@@ -2659,8 +2765,8 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 						quantifier = " UNION ALL "
 					}
 					base := `SELECT * FROM ((SELECT ` + leftSQL + ` AS "v" FROM "public"."orders" LIMIT 1)` + quantifier + `(SELECT ` + rightSQL + ` AS "v" FROM "public"."orders" LIMIT 1)) AS "_union_result" ORDER BY "v" ASC NULLS FIRST`
-					mocks[0].ExpectQuery(`SELECT COUNT(*) AS "_raw_query_total_count" FROM (` + base + window.logical + `) AS "_raw_query_total"`).WithoutArgs().WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn(rawQueryTotalCountColumn).OfType("INT8", int64(0))).AddRow(window.total)).RowsWillBeClosed()
-					mocks[0].ExpectClose()
+					mock.ExpectQuery(`SELECT COUNT(*) AS "_raw_query_total_count" FROM (` + base + window.logical + `) AS "_raw_query_total"`).WithoutArgs().WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn(rawQueryTotalCountColumn).OfType("INT8", int64(0))).AddRow(window.total)).RowsWillBeClosed()
+
 					rows := sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("v").OfType("INT8", int64(0)))
 					want := []map[string]any{{"v": int64(1)}}
 					if window.full {
@@ -2668,8 +2774,8 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 						want = []map[string]any{{"v": nil}, {"v": int64(1)}}
 					}
 					rows.AddRow(1)
-					mocks[1].ExpectQuery(base + window.dataWindow).WithoutArgs().WillReturnRows(rows).RowsWillBeClosed()
-					mocks[1].ExpectClose()
+					mock.ExpectQuery(base + window.dataWindow).WithoutArgs().WillReturnRows(rows).RowsWillBeClosed()
+					mock.ExpectClose()
 					result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 						QueryFormat: interfaces.QueryFormatSQL,
 						Query:       "(SELECT " + left + " AS v FROM {{orders}} LIMIT 1) " + operator + " (SELECT " + right + " AS v FROM {{orders}} LIMIT 1) ORDER BY v" + window.logical,
@@ -2689,7 +2795,7 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.SourceIdentifier = `"public"."orders"`
-		mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+		mysqlRawMetadata(rs, cs, resource, "postgresql")
 		mocks := nativeSQLConnectorMocks(t, cf, "postgresql", 1)
 		base := `SELECT * FROM ((SELECT NULL AS "v" FROM "public"."orders" LIMIT 1) UNION ALL (SELECT CAST(1 AS BIGINT) AS "v" FROM "public"."orders" LIMIT 1)) AS "_union_result" ORDER BY "v" ASC NULLS FIRST LIMIT 2`
 		mocks[0].ExpectBegin()
@@ -2707,8 +2813,8 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 		require.NotNil(t, first.TotalCount)
 		assert.EqualValues(t, 2, *first.TotalCount)
 		require.NotNil(t, first.Paging.NextCursor)
-		mysqlRawMetadata(rs, cs, resource, true, "postgresql")
-		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "orders").Return(resource, nil)
+		expectPhysicalSQLCursorReady(rs, cs, cf, "postgresql", resource)
+
 		second, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: *first.Paging.NextCursor}})
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{{"v": int64(1)}}, second.Entries)
@@ -2718,13 +2824,12 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.SourceIdentifier = `"public"."orders"`
-		mysqlRawMetadata(rs, cs, resource, true, "postgresql")
-		mocks := nativeSQLConnectorMocks(t, cf, "postgresql", 2)
+		mysqlRawMetadata(rs, cs, resource, "postgresql")
+		mock := nativeSQLConnectorMocks(t, cf, "postgresql", 1)[0]
 		base := `SELECT "id" FROM "public"."orders" WHERE ("id" > CAST(1 AS BIGINT)) ORDER BY "id" ASC NULLS FIRST LIMIT 5`
-		mocks[0].ExpectQuery(`SELECT COUNT(*) AS "_raw_query_total_count" FROM (` + base + `) AS "_raw_query_total"`).WithoutArgs().WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn(rawQueryTotalCountColumn).OfType("INT8", int64(0))).AddRow(5)).RowsWillBeClosed()
-		mocks[0].ExpectClose()
-		mocks[1].ExpectQuery(`SELECT "id" FROM "public"."orders" WHERE ("id" > CAST(1 AS BIGINT)) ORDER BY "id" ASC NULLS FIRST LIMIT 2 OFFSET 1`).WithoutArgs().WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("id").OfType("INT8", int64(0))).AddRow(3).AddRow(4)).RowsWillBeClosed()
-		mocks[1].ExpectClose()
+		mock.ExpectQuery(`SELECT COUNT(*) AS "_raw_query_total_count" FROM (` + base + `) AS "_raw_query_total"`).WithoutArgs().WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn(rawQueryTotalCountColumn).OfType("INT8", int64(0))).AddRow(5)).RowsWillBeClosed()
+		mock.ExpectQuery(`SELECT "id" FROM "public"."orders" WHERE ("id" > CAST(1 AS BIGINT)) ORDER BY "id" ASC NULLS FIRST LIMIT 2 OFFSET 1`).WithoutArgs().WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("id").OfType("INT8", int64(0))).AddRow(3).AddRow(4)).RowsWillBeClosed()
+		mock.ExpectClose()
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}} WHERE id>1 ORDER BY id LIMIT 5", NeedTotal: true, Paging: interfaces.PagingRequest{Offset: 1, Limit: 2}})
 		require.NoError(t, err)
 		assert.True(t, result.IsSorted)
@@ -2737,7 +2842,7 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 		resource := builderTestResource()
 		resource.SourceIdentifier = `"public"."orders"`
 		resource.SchemaDefinition = append(resource.SchemaDefinition, &interfaces.Property{Name: "payload", Type: interfaces.DataType_Binary})
-		mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+		mysqlRawMetadata(rs, cs, resource, "postgresql")
 		mocks := nativeSQLConnectorMocks(t, cf, "postgresql", 1)
 		mocks[0].ExpectBegin()
 		mocks[0].ExpectQuery(`SELECT "id", "payload" FROM "public"."orders" ORDER BY "id" ASC NULLS FIRST`).WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("id").OfType("INT8", int64(0)), sqlmock.NewColumn("payload").OfType("BYTEA", []byte{})).AddRow(1, []byte{0, 255}).AddRow(2, []byte{}).AddRow(3, nil)).RowsWillBeClosed()
@@ -2758,7 +2863,7 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 			payload any
 		}{{2, []byte{}}, {3, nil}} {
 			token := *result.Paging.NextCursor
-			mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+			expectPhysicalSQLCursorReady(rs, cs, cf, "postgresql", resource)
 			result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 			require.NoError(t, err)
 			require.Len(t, result.Entries, 1)
@@ -2785,7 +2890,7 @@ func TestRawQueryServiceUnlimitedSourceCursor(t *testing.T) {
 			svc, rs, cs, cf := mysqlRawServices(t)
 			source := builderTestResource()
 			source.SourceIdentifier = `"APP"."ORDERS"`
-			mysqlRawMetadata(rs, cs, source, true, "test-table")
+			mysqlRawMetadata(rs, cs, source, "test-table")
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			defer func() { _ = db.Close() }()
@@ -2809,7 +2914,7 @@ func TestRawQueryServiceUnlimitedSourceCursor(t *testing.T) {
 			assert.Equal(t, tc.want, result.Entries)
 			if tc.next {
 				require.NotEmpty(t, result.Paging.NextCursor)
-				mysqlRawMetadata(rs, cs, source, true, "test-table")
+				expectPhysicalSQLCursorReady(rs, cs, cf, "test-table", source)
 				result, err = svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: *result.Paging.NextCursor}})
 				require.NoError(t, err)
 				assert.Equal(t, []map[string]any{{"id": int64(3)}}, result.Entries)
@@ -2830,7 +2935,7 @@ func TestRawQueryServiceCursorRetainsRowsAndMetadata(t *testing.T) {
 			svc, rs, cs, cf := mysqlRawServices(t)
 			resource := builderTestResource()
 			resource.SourceIdentifier = tc.sourceIdentifier
-			mysqlRawMetadata(rs, cs, resource, true, "test-table")
+			mysqlRawMetadata(rs, cs, resource, "test-table")
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			defer func() { _ = db.Close() }()
@@ -2850,7 +2955,7 @@ func TestRawQueryServiceCursorRetainsRowsAndMetadata(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, first.Paging.NextCursor)
 			assert.Equal(t, []map[string]any{{"id": int64(2)}}, first.Entries)
-			mysqlRawMetadata(rs, cs, resource, true, "test-table")
+			expectPhysicalSQLCursorReady(rs, cs, cf, "test-table", resource)
 			second, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: *first.Paging.NextCursor}})
 			require.NoError(t, err)
 			assert.Equal(t, []map[string]any{{"id": int64(3)}}, second.Entries)
@@ -2860,34 +2965,102 @@ func TestRawQueryServiceCursorRetainsRowsAndMetadata(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+	for _, tc := range []struct {
+		name         string
+		availability interfaces.ConnectorAvailability
+		status       int
+		code         string
+	}{
+		{"connector disabled", interfaces.ConnectorAvailability{Available: true}, http.StatusConflict, verrors.VegaBackend_Connector_Disabled},
+		{"connector entitlement denied", interfaces.ConnectorAvailability{Enabled: true, RequiredEdition: licverify.EditionProfessional}, http.StatusForbidden, verrors.VegaBackend_Connector_EntitlementDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, rs, cs, cf := mysqlRawServices(t)
+			resource := builderTestResource()
+			mysqlRawMetadata(rs, cs, resource)
+			openedContexts := mysqlRawCursorRows(t, cf, "SELECT `id` FROM `sales.eu`.`order.items`",
+				sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3).AddRow(4), nil, nil)
+			ctx := compileTestContext()
+			first, err := svc.Execute(ctx, &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
+				Query: "SELECT id FROM {{orders}}", Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}})
+			require.NoError(t, err)
+			require.NotNil(t, first.Paging.NextCursor)
+			opened := <-openedContexts
+			session := retainedCursor(t, ctx, *first.Paging.NextCursor)
+
+			expectRawQueryResources(rs, []string{resource.ID}, resource)
+			catalog := mysqlSQLExecutionTestCatalog(resource.CatalogID)
+			catalog.UpdateTime = 7
+			cs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, false).Return(catalog, nil)
+			cf.EXPECT().GetConnectorAvailability("mysql").Return(tc.availability)
+			request := &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: *first.Paging.NextCursor}}
+			result, err := svc.Execute(ctx, request)
+			assert.Nil(t, result)
+			var failure *httperrors.HTTPError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, tc.status, failure.HTTPCode)
+			assert.Equal(t, tc.code, failure.ErrorCode)
+			assert.Equal(t, 1, session.PageOffset)
+			assert.Zero(t, rawQueryCursorSessions.ActiveCount())
+			assert.ErrorIs(t, opened.ctx.Err(), context.Canceled)
+			assert.Error(t, opened.rows.Scan(new(any)))
+		})
+	}
 }
 
-func (p *sqlTestViewService) PrepareQuerySources(ctx context.Context, format interfaces.QueryFormat, query any,
-	direct []*interfaces.Resource, _ interfaces.PagingMode) (*interfaces.PreparedQuerySources, error) {
-	if format != interfaces.QueryFormatSQL {
-		return nil, fmt.Errorf("unexpected query format %q", format)
-	}
-	sqlQuery, ok := query.(*sb.SelectBuilder)
-	if !ok || sqlQuery == nil {
-		return nil, fmt.Errorf("expected a SQL select builder, got %T", query)
+func (p *sqlTestViewService) PrepareSQLQuery(ctx context.Context, query *sb.SelectBuilder,
+	direct []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
+	if query == nil {
+		return nil, errors.New("expected a SQL select builder")
 	}
 	if p.prepare == nil {
 		return nil, errors.New("unexpected SQL view preparation")
 	}
-	return p.prepare(ctx, sqlQuery, direct)
+	return p.prepare(ctx, query, direct)
 }
 
-func (p *sqlTestViewService) ValidateSQLCursor(ctx context.Context, direct []*interfaces.Resource, binding any) error {
+func (p *sqlTestViewService) ValidateSQLCursor(ctx context.Context, direct []*interfaces.Resource,
+	binding any) error {
 	if binding != sqlTestViewBinding {
 		return fmt.Errorf("unexpected SQL view binding: %v", binding)
 	}
-	if p.validate != nil {
-		return p.validate(ctx, direct)
+	if p.validateView != nil {
+		return p.validateView(ctx, direct)
 	}
 	return nil
 }
 
-func registerSQLTestViewService(t *testing.T, prepare func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error)) *sqlTestViewService {
+func (p *sqlTestViewService) ValidateSQLCursorSources(ctx context.Context, direct []*interfaces.Resource,
+	binding any, catalog *interfaces.Catalog) error {
+	if binding != sqlTestViewBinding {
+		return fmt.Errorf("unexpected SQL view binding: %v", binding)
+	}
+	if p.validateSources != nil {
+		return p.validateSources(ctx, direct, catalog)
+	}
+	return nil
+}
+
+func (p *sqlTestViewService) NormalizeSQLViewData(ctx context.Context, view *interfaces.Resource, result *interfaces.ResourceDataQueryResult) error {
+	if p.normalize != nil {
+		return p.normalize(ctx, view, result)
+	}
+	return nil
+}
+
+func (p *sqlTestViewService) ApplySQLViewProbe(_ context.Context, _ *interfaces.SQLViewDraft,
+	result *interfaces.ResourceDataQueryResult, queryErr error) (*interfaces.PreparedSQLQuery, error) {
+	if p.applyProbe != nil {
+		return nil, p.applyProbe(result, queryErr)
+	}
+	return nil, queryErr
+}
+
+func (*sqlTestViewService) FinishSQLViewDraft(context.Context, *interfaces.SQLViewDraft, *interfaces.ResourceDataQueryResult, error) error {
+	return errors.New("SQL view draft completion is not expected")
+}
+
+func registerSQLTestViewService(t *testing.T, prepare func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error)) *sqlTestViewService {
 	t.Helper()
 	previous := resourcelogic.GetLogicalViewService()
 	service := &sqlTestViewService{prepare: prepare}
@@ -2905,19 +3078,73 @@ func sqlExtensionTestResources() (*interfaces.Resource, *interfaces.Resource) {
 	return virtual, physical
 }
 
-// sqlTestPrepare 仅模拟来源改写；业务定义及字段策略由扩展自己的测试验证。
-func sqlTestPrepare(source *interfaces.Resource) func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
-	return func(_ context.Context, query *sb.SelectBuilder, _ []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+// sqlTestPrepare 模拟扩展交回改写后的查询和来源元数据。
+func sqlTestPrepare(source *interfaces.Resource, catalog *interfaces.Catalog) func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
+	return func(_ context.Context, query *sb.SelectBuilder, _ []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
 		for _, table := range sqlBuilderTables(query) {
 			if table.ResourceID == "virtual" {
 				table.ResourceID = source.ID
 			}
 		}
-		return &interfaces.PreparedQuerySources{Sources: []*interfaces.Resource{source}, SQLBinding: sqlTestViewBinding}, nil
+		return &interfaces.PreparedSQLQuery{Query: query, Sources: []*interfaces.Resource{source}, ViewBinding: sqlTestViewBinding, Catalog: catalog}, nil
 	}
 }
 
 func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
+	t.Run("requires a catalog from the SQL extension before creating a connector", func(t *testing.T) {
+		svc, rs, _, _ := mysqlRawServices(t)
+		virtual, physical := sqlExtensionTestResources()
+		expectRawQueryResources(rs, []string{virtual.ID}, virtual)
+		registerSQLTestViewService(t, sqlTestPrepare(physical, nil))
+		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+			QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{virtual}}",
+		})
+		assert.Nil(t, result)
+		assertHTTPError(t, err, http.StatusBadRequest)
+	})
+	t.Run("creates a connector and executes the expanded view against its source", func(t *testing.T) {
+		svc, rs, cs, cf := mysqlRawServices(t)
+		virtual, physical := sqlExtensionTestResources()
+		expectRawQueryResources(rs, []string{virtual.ID}, virtual)
+		conn := vmock.NewMockTableConnector(gomock.NewController(t))
+		catalog := &interfaces.Catalog{
+			EntityMetadata: interfaces.EntityMetadata{ID: physical.CatalogID},
+			Enabled:        true, Category: interfaces.ConnectorCategoryTable, ConnectorType: "mysql",
+		}
+		registerSQLTestViewService(t, sqlTestPrepare(physical, catalog))
+		expectSQLExecutionConnector(cs, cf, catalog, conn)
+		gomock.InOrder(
+			conn.EXPECT().ExecuteSQLBuilder(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, query *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
+					assert.Equal(t, physical.SourceIdentifier, query.FromPart.(*sb.Table).SourceIdentifier)
+					return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": int64(1)}}}, nil
+				}),
+			conn.EXPECT().Close(gomock.Any()).Return(nil),
+		)
+		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+			QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{virtual}}",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{{"id": int64(1)}}, result.Entries)
+	})
+	t.Run("closes a non-table connector", func(t *testing.T) {
+		svc, rs, catalogs, factory := mysqlRawServices(t)
+		physical := builderTestResource()
+		catalog := mysqlSQLExecutionTestCatalog(physical.CatalogID)
+		expectRawQueryResources(rs, []string{physical.ID}, physical)
+		catalogs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
+		conn := vmock.NewMockConnector(gomock.NewController(t))
+		factory.EXPECT().CreateConnectorInstance(gomock.Any(), catalog.ConnectorType, catalog.ConnectorCfg).Return(conn, nil)
+		conn.EXPECT().Close(gomock.Any()).Return(nil)
+		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+			QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}}",
+		})
+		assert.Nil(t, result)
+		assertHTTPError(t, err, http.StatusInternalServerError)
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, verrors.VegaBackend_Resource_InternalError, failure.ErrorCode)
+	})
 	t.Run("public preparation diagnostics survive the query response", func(t *testing.T) {
 		svc, rs, _, _ := mysqlRawServices(t)
 		virtual, _ := sqlExtensionTestResources()
@@ -2926,7 +3153,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		failure := httperrors.NewHTTPError(compileTestContext(), http.StatusBadRequest, verrors.VegaBackend_Resource_Duplicated_FieldFeatureType).
 			WithMetadata(metadata).
 			WithErrorDetails(map[string]any{"fields": []string{"customer_id"}, "reason": "source_field_mismatch"})
-		registerSQLTestViewService(t, func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+		registerSQLTestViewService(t, func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
 			return nil, failure
 		})
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
@@ -2952,19 +3179,20 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		{"UNION direct Table", "SELECT id FROM {{virtual}} UNION ALL SELECT id FROM {{orders}}", true, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, rs, cs, _ := mysqlRawServices(t)
+			svc, rs, cs, cf := mysqlRawServices(t)
 			virtual, hidden := sqlExtensionTestResources()
 			physical := builderTestResource()
+			virtual.CatalogID = physical.CatalogID
 			physical.SourceMetadata = map[string]any{"name": "orders"}
 			ids, resources := []string{virtual.ID}, []*interfaces.Resource{virtual}
 			if tc.directTable {
 				ids, resources = append(ids, physical.ID), append(resources, physical)
 			}
 			expectRawQueryResources(rs, ids, resources...)
-			cs.EXPECT().InternalGetByID(gomock.Any(), hidden.CatalogID, true).Return(&interfaces.Catalog{
-				EntityMetadata: interfaces.EntityMetadata{ID: hidden.CatalogID}, Enabled: true, ConnectorType: "mysql",
-			}, nil)
-			registerSQLTestViewService(t, func(ctx context.Context, query *sb.SelectBuilder, got []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+			catalog := mysqlSQLExecutionTestCatalog(hidden.CatalogID)
+			connector := vmock.NewMockTableConnector(gomock.NewController(t))
+			expectSQLExecutionConnector(cs, cf, catalog, connector)
+			registerSQLTestViewService(t, func(ctx context.Context, query *sb.SelectBuilder, got []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
 				assert.Equal(t, resources, got)
 				if tc.directTable {
 					for _, table := range sqlBuilderTables(query) {
@@ -2975,22 +3203,23 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 						}
 					}
 				}
-				return sqlTestPrepare(hidden)(ctx, query, got)
+				return sqlTestPrepare(hidden, catalog)(ctx, query, got)
 			})
 			prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: tc.input})
 			require.NoError(t, err)
-			assert.Equal(t, ids, prepared.resourceIDs)
-			assert.Equal(t, hidden.CatalogID, prepared.catalogID)
-			assert.Equal(t, hidden.CatalogID, prepared.catalog.ID)
-			assert.Equal(t, sqlTestViewBinding, prepared.viewBinding)
+			assert.Same(t, connector, prepared.Conn)
+			assert.Equal(t, ids, sqlResourceIDs(prepared.Resources))
+			assert.Equal(t, hidden.CatalogID, prepared.Catalog.ID)
+			assert.Equal(t, hidden.CatalogID, prepared.Catalog.ID)
+			assert.Equal(t, sqlTestViewBinding, prepared.ViewBinding)
 			states := map[string]interfaces.CursorResourceState{
 				hidden.ID: {UpdateTime: hidden.UpdateTime, Category: hidden.Category},
 			}
 			if tc.directTable {
 				states[physical.ID] = interfaces.CursorResourceState{UpdateTime: physical.UpdateTime, Category: physical.Category}
 			}
-			assert.Equal(t, states, prepared.resourceStates)
-			tables := sqlBuilderTables(prepared.builder)
+			assert.Equal(t, states, sqlResourceStates(prepared.Sources))
+			tables := sqlBuilderTables(prepared.Query)
 			require.Len(t, tables, tc.count)
 			for _, table := range tables {
 				assert.NotEmpty(t, table.SourceIdentifier)
@@ -3003,40 +3232,62 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		})
 	}
 	t.Run("extension can reuse a direct Table without declaring it as a hidden source", func(t *testing.T) {
-		svc, rs, cs, _ := mysqlRawServices(t)
+		svc, rs, cs, cf := mysqlRawServices(t)
 		virtual, _ := sqlExtensionTestResources()
 		physical := builderTestResource()
+		virtual.CatalogID = physical.CatalogID
 		expectRawQueryResources(rs, []string{virtual.ID, physical.ID}, virtual, physical)
-		registerSQLTestViewService(t, func(ctx context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
-			prepared, err := sqlTestPrepare(physical)(ctx, query, direct)
+		catalog := mysqlSQLExecutionTestCatalog(physical.CatalogID)
+		conn := vmock.NewMockTableConnector(gomock.NewController(t))
+		expectSQLExecutionConnector(cs, cf, catalog, conn)
+		registerSQLTestViewService(t, func(ctx context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
+			prepared, err := sqlTestPrepare(physical, catalog)(ctx, query, direct)
 			prepared.Sources = nil
 			return prepared, err
 		})
-		cs.EXPECT().InternalGetByID(gomock.Any(), physical.CatalogID, true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: physical.CatalogID}, Enabled: true, ConnectorType: "mysql"}, nil)
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
 			Query: "SELECT a.id,b.id FROM {{virtual}} a JOIN {{orders}} b ON a.id=b.id"})
 		require.NoError(t, err)
 		assert.Equal(t, map[string]interfaces.CursorResourceState{
 			physical.ID: {UpdateTime: physical.UpdateTime, Category: physical.Category},
-		}, prepared.resourceStates)
-		assert.Equal(t, sqlTestViewBinding, prepared.viewBinding)
-		assert.Len(t, sqlBuilderTables(prepared.builder), 2)
+		}, sqlResourceStates(prepared.Sources))
+		assert.Equal(t, sqlTestViewBinding, prepared.ViewBinding)
+		assert.Len(t, sqlBuilderTables(prepared.Query), 2)
 	})
 
-	t.Run("all direct permissions precede metadata and extension invocation", func(t *testing.T) {
+	t.Run("all direct permissions precede extension invocation", func(t *testing.T) {
 		svc, rs, _, _ := mysqlRawServices(t)
-		registerSQLTestViewService(t, func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+		registerSQLTestViewService(t, func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
 			t.Fatal("permission denial must stop before the extension")
 			return nil, errors.New("unexpected extension invocation")
 		})
-		rs.EXPECT().CheckResourcePermission(gomock.Any(), "orders", interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
 		denial := httperrors.NewHTTPError(compileTestContext(), http.StatusForbidden, httperrors.PublicError_Forbidden)
-		rs.EXPECT().CheckResourcePermission(gomock.Any(), "virtual", interfaces.OPERATION_TYPE_QUERY_DATA).Return(denial)
+		rs.EXPECT().GetAuthorizedResources(gomock.Any(), []string{"orders", "virtual"}, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, denial)
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
 			Query: "SELECT id FROM {{orders}} UNION SELECT id FROM {{virtual}}"})
 		assert.Nil(t, prepared)
 		assert.ErrorIs(t, err, denial)
 		assert.Equal(t, []string{"orders", "virtual"}, RawQueryErrorResourceIDs(err))
+	})
+	t.Run("rejects direct sources in different catalogs before invoking the extension", func(t *testing.T) {
+		svc, rs, _, _ := mysqlRawServices(t)
+		virtual, _ := sqlExtensionTestResources()
+		physical := builderTestResource()
+		physical.CatalogID = "other-catalog"
+		expectRawQueryResources(rs, []string{virtual.ID, physical.ID}, virtual, physical)
+		registerSQLTestViewService(t, func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
+			t.Fatal("cross-catalog query reached the extension")
+			return nil, errors.New("unexpected extension invocation")
+		})
+		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{
+			QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{virtual}} UNION SELECT id FROM {{orders}}",
+		})
+		assert.Nil(t, prepared)
+		assertHTTPError(t, err, http.StatusNotImplemented)
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, verrors.VegaBackend_Query_MultiCatalogNotSupported, failure.ErrorCode)
+		assert.Equal(t, "unsupported_view_sql_source", failure.Metadata["reason"])
 	})
 	t.Run("unsupported direct categories paired with views are terminal", func(t *testing.T) {
 		svc, rs, _, _ := mysqlRawServices(t)
@@ -3052,7 +3303,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
 		assert.Equal(t, "unsupported_view_sql_source", failure.Metadata["reason"])
 	})
-	for _, invalid := range []string{"nil result", "nil binding", "duplicate source", "undeclared source", "non Table", "disabled source", "built in source", "cross Catalog"} {
+	for _, invalid := range []string{"nil result", "nil binding", "duplicate source", "undeclared source", "non Table", "disabled source", "built in source", "cross Catalog", "non-Table Catalog"} {
 		t.Run("reject extension "+invalid, func(t *testing.T) {
 			svc, rs, _, _ := mysqlRawServices(t)
 			virtual, hidden := sqlExtensionTestResources()
@@ -3061,18 +3312,21 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 			status := http.StatusBadRequest
 			ids, resources := []string{virtual.ID}, []*interfaces.Resource{virtual}
 			if invalid == "cross Catalog" {
+				virtual.CatalogID = physical.CatalogID
 				hidden.CatalogID = "other"
 				input += " UNION SELECT id FROM {{orders}}"
 				ids, resources, status = append(ids, physical.ID), append(resources, physical), http.StatusNotImplemented
 			}
 			expectRawQueryResources(rs, ids, resources...)
-			registerSQLTestViewService(t, func(ctx context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
-				prepared, err := sqlTestPrepare(hidden)(ctx, query, direct)
-				switch invalid {
-				case "nil result":
+			registerSQLTestViewService(t, func(ctx context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
+				if invalid == "nil result" {
 					return nil, nil //nolint:nilnil // 模拟扩展违反非空结果契约，验证执行器拒绝。
+				}
+				catalog := mysqlSQLExecutionTestCatalog(hidden.CatalogID)
+				prepared, err := sqlTestPrepare(hidden, catalog)(ctx, query, direct)
+				switch invalid {
 				case "nil binding":
-					prepared.SQLBinding = nil
+					prepared.ViewBinding = nil
 				case "duplicate source":
 					prepared.Sources = append(prepared.Sources, hidden)
 				case "undeclared source":
@@ -3085,6 +3339,8 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 				case "built in source":
 					hidden.Builtin = true
 					status = http.StatusForbidden
+				case "non-Table Catalog":
+					prepared.Catalog.Category = interfaces.ConnectorCategoryIndex
 				}
 				return prepared, err
 			})
@@ -3102,17 +3358,18 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		virtual, hidden := sqlExtensionTestResources()
 		hidden.Name, hidden.Status = "private physical source", interfaces.ResourceStatusDeprecated
-		registerSQLTestViewService(t, sqlTestPrepare(hidden))
 		expectRawQueryResources(rs, []string{virtual.ID}, virtual)
-		cs.EXPECT().InternalGetByID(gomock.Any(), hidden.CatalogID, true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: hidden.CatalogID}, Enabled: true, ConnectorType: "mysql"}, nil)
 		base := vmock.NewMockTableConnector(gomock.NewController(t))
 		base.EXPECT().Close(gomock.Any()).Return(nil)
-		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(&builderConnector{
+		conn := &builderConnector{
 			TableConnector: base,
 			run: func(context.Context, *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
 				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": int64(1)}}}, nil
 			},
-		}, nil)
+		}
+		catalog := mysqlSQLExecutionTestCatalog(hidden.CatalogID)
+		registerSQLTestViewService(t, sqlTestPrepare(hidden, catalog))
+		expectSQLExecutionConnector(cs, cf, catalog, conn)
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{virtual}}"})
 		require.NoError(t, err)
 		assert.Equal(t, []string{virtual.ID}, result.ResourceIDs)
@@ -3125,17 +3382,23 @@ func newSQLExtensionCursorTest(t *testing.T) *sqlExtensionCursorTest {
 	state := &sqlExtensionCursorTest{}
 	state.svc, state.rs, state.cs, state.cf = mysqlRawServices(t)
 	state.virtual, state.physical = sqlExtensionTestResources()
-	state.catalog = &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: state.physical.CatalogID}, Enabled: true, ConnectorType: "mysql", UpdateTime: 7}
-	service := registerSQLTestViewService(t, sqlTestPrepare(state.physical))
-	service.validate = func(_ context.Context, direct []*interfaces.Resource) error {
+	state.catalog = mysqlSQLExecutionTestCatalog(state.physical.CatalogID)
+	state.catalog.UpdateTime = 7
+	conn, opened := newSQLTestCursorConnector(t, "mysql", "SELECT `id` FROM `hidden`", sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3), nil, nil)
+	service := registerSQLTestViewService(t, sqlTestPrepare(state.physical, state.catalog))
+	expectSQLExecutionConnector(state.cs, state.cf, state.catalog, conn)
+	service.validateView = func(_ context.Context, direct []*interfaces.Resource) error {
+		assert.Equal(t, []*interfaces.Resource{state.virtual}, direct)
+		return state.viewValidationErr
+	}
+	service.validateSources = func(_ context.Context, direct []*interfaces.Resource, catalog *interfaces.Catalog) error {
 		state.validatorCalls++
 		require.Len(t, direct, 1)
 		assert.Equal(t, state.virtual.ID, direct[0].ID)
+		assert.Same(t, state.catalog, catalog)
 		return state.validatorErr
 	}
 	expectRawQueryResources(state.rs, []string{state.virtual.ID}, state.virtual)
-	state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, true).Return(state.catalog, nil)
-	opened := mysqlRawCursorRows(t, state.cf, "SELECT `id` FROM `hidden`", sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3), nil, nil)
 	first, err := state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
 		Query: "SELECT id FROM {{virtual}}", Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 2}})
 	require.NoError(t, err)
@@ -3159,9 +3422,14 @@ func assertSQLExtensionCursorReleased(t *testing.T, state *sqlExtensionCursorTes
 
 func expectSQLExtensionRetry(state *sqlExtensionCursorTest) {
 	expectRawQueryResources(state.rs, []string{state.virtual.ID}, state.virtual)
-	state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, true).Return(state.catalog, nil)
-	state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true})
-	state.rs.EXPECT().InternalGetByID(gomock.Any(), nil, state.physical.ID).Return(state.physical, nil)
+	gomock.InOrder(
+		state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, false).Return(state.catalog, nil),
+		state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
+		state.rs.EXPECT().InternalGetByID(gomock.Any(), nil, state.physical.ID).Return(state.physical, nil),
+		state.cs.EXPECT().PrepareCatalogForExecution(gomock.Any(), gomock.Cond(func(catalog *interfaces.Catalog) bool {
+			return catalog == state.catalog
+		})).Return(state.catalog, nil),
+	)
 }
 
 func TestRawQueryServiceSQLViewCursorBinding(t *testing.T) {
@@ -3172,6 +3440,14 @@ func TestRawQueryServiceSQLViewCursorBinding(t *testing.T) {
 				WithErrorDetails("private extension source diagnostics").
 				WithMetadata(map[string]any{"source": "private hidden source"})
 			expectRawQueryResources(state.rs, []string{state.virtual.ID}, state.virtual)
+			state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, gomock.Any()).
+				DoAndReturn(func(ctx context.Context, _ string, decrypt bool) (*interfaces.Catalog, error) {
+					if decrypt {
+						return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Catalog_InvalidParameter_SensitiveFieldNotEncrypted)
+					}
+					return state.catalog, nil
+				})
+			state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true})
 			result, err := state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: state.token}})
 			assert.Nil(t, result)
 			assertHTTPError(t, err, status)
@@ -3195,12 +3471,40 @@ func TestRawQueryServiceSQLViewCursorBinding(t *testing.T) {
 	t.Run("direct permission revocation precedes validator and metadata", func(t *testing.T) {
 		state := newSQLExtensionCursorTest(t)
 		denial := httperrors.NewHTTPError(compileTestContext(), http.StatusForbidden, httperrors.PublicError_Forbidden)
-		state.rs.EXPECT().CheckResourcePermission(gomock.Any(), state.virtual.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(denial)
+		state.rs.EXPECT().GetAuthorizedResources(gomock.Any(), []string{state.virtual.ID}, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil, denial)
 		result, err := state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: state.token}})
 		assert.Nil(t, result)
 		assert.ErrorIs(t, err, denial)
 		assert.Equal(t, []string{state.virtual.ID}, RawQueryErrorResourceIDs(err))
 		assert.Equal(t, 0, state.validatorCalls)
+		assertSQLExtensionCursorReleased(t, state)
+	})
+	t.Run("view license revocation precedes a transient Catalog error", func(t *testing.T) {
+		state := newSQLExtensionCursorTest(t)
+		state.viewValidationErr = httperrors.NewHTTPError(compileTestContext(), http.StatusForbidden, httperrors.PublicError_Forbidden)
+		expectRawQueryResources(state.rs, []string{state.virtual.ID}, state.virtual)
+		catalogReads := 0
+		state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, false).
+			DoAndReturn(func(context.Context, string, bool) (*interfaces.Catalog, error) {
+				catalogReads++
+				return nil, errors.New("Catalog metadata temporarily unavailable")
+			}).AnyTimes()
+		result, err := state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: state.token}})
+		assert.Nil(t, result)
+		assertHTTPError(t, err, http.StatusForbidden)
+		assert.Zero(t, catalogReads)
+		assertSQLExtensionCursorReleased(t, state)
+	})
+	t.Run("connector disabled precedes a transient view dependency error", func(t *testing.T) {
+		state := newSQLExtensionCursorTest(t)
+		state.validatorErr = errors.New("physical Table metadata temporarily unavailable")
+		expectRawQueryResources(state.rs, []string{state.virtual.ID}, state.virtual)
+		state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, false).Return(state.catalog, nil)
+		state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true})
+		result, err := state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: state.token}})
+		assert.Nil(t, result)
+		assertHTTPError(t, err, http.StatusConflict)
+		assert.Zero(t, state.validatorCalls)
 		assertSQLExtensionCursorReleased(t, state)
 	})
 	t.Run("requires the view service on continuation", func(t *testing.T) {
@@ -3213,18 +3517,30 @@ func TestRawQueryServiceSQLViewCursorBinding(t *testing.T) {
 		assert.Equal(t, 0, state.validatorCalls)
 		assertSQLExtensionCursorReleased(t, state)
 	})
-	for _, phase := range []string{"Catalog", "physical Table"} {
+	for _, phase := range []string{"Catalog", "physical Table", "Catalog credentials"} {
 		t.Run(phase+" temporary read error is safe and retryable", func(t *testing.T) {
 			state := newSQLExtensionCursorTest(t)
 			expectRawQueryResources(state.rs, []string{state.virtual.ID}, state.virtual)
-			if phase == "Catalog" {
+			switch phase {
+			case "Catalog":
 				failure := httperrors.NewHTTPError(compileTestContext(), http.StatusInternalServerError, verrors.VegaBackend_Catalog_InternalError_GetFailed).
 					WithErrorDetails("private physical catalog database diagnostics")
-				state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, true).Return(nil, failure)
-			} else {
-				state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, true).Return(state.catalog, nil)
-				state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true})
-				state.rs.EXPECT().InternalGetByID(gomock.Any(), nil, state.physical.ID).Return(nil, errors.New("private physical Table metadata failure"))
+				state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, false).Return(nil, failure)
+			case "physical Table":
+				gomock.InOrder(
+					state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, false).Return(state.catalog, nil),
+					state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
+					state.rs.EXPECT().InternalGetByID(gomock.Any(), nil, state.physical.ID).Return(nil, errors.New("private physical Table metadata failure")),
+				)
+			case "Catalog credentials":
+				failure := httperrors.NewHTTPError(compileTestContext(), http.StatusBadRequest, verrors.VegaBackend_Catalog_InvalidParameter_SensitiveFieldNotEncrypted).
+					WithErrorDetails("private credential diagnostics")
+				gomock.InOrder(
+					state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, false).Return(state.catalog, nil),
+					state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
+					state.rs.EXPECT().InternalGetByID(gomock.Any(), nil, state.physical.ID).Return(state.physical, nil),
+					state.cs.EXPECT().PrepareCatalogForExecution(gomock.Any(), state.catalog).Return(nil, failure),
+				)
 			}
 			result, err := state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: state.token}})
 			assert.Nil(t, result)
@@ -3239,6 +3555,26 @@ func TestRawQueryServiceSQLViewCursorBinding(t *testing.T) {
 			assertSQLExtensionCursorReleased(t, state)
 		})
 	}
+	t.Run("unregistered Table connector is retryable", func(t *testing.T) {
+		state := newSQLExtensionCursorTest(t)
+		expectRawQueryResources(state.rs, []string{state.virtual.ID}, state.virtual)
+		state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, false).Return(state.catalog, nil)
+		state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(interfaces.ConnectorAvailability{})
+		result, err := state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: state.token}})
+		assert.Nil(t, result)
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, http.StatusServiceUnavailable, failure.HTTPCode)
+		assert.Equal(t, verrors.VegaBackend_Resource_InternalError, failure.ErrorCode)
+		_ = retainedCursor(t, compileTestContext(), state.token)
+		assert.NoError(t, state.opened.ctx.Err())
+
+		expectSQLExtensionRetry(state)
+		result, err = state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: state.token}})
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{{"id": int64(3)}}, result.Entries)
+		assertSQLExtensionCursorReleased(t, state)
+	})
 }
 
 func TestRawQueryServiceSQLSourceAvailability(t *testing.T) {
@@ -3252,6 +3588,7 @@ func TestRawQueryServiceSQLSourceAvailability(t *testing.T) {
 			case "unavailable", "unavailable and disabled":
 				availability.Available = false
 				availability.Enabled = change == "unavailable"
+				availability.RequiredEdition = licverify.EditionProfessional
 				status, code = http.StatusForbidden, verrors.VegaBackend_Connector_EntitlementDenied
 			case "disabled":
 				availability.Enabled = false
@@ -3266,16 +3603,27 @@ func TestRawQueryServiceSQLSourceAvailability(t *testing.T) {
 			case "Catalog version":
 				state.catalog.UpdateTime++
 			}
-			state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, true).Return(state.catalog, nil)
-			if change != "nil factory" {
-				state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(availability)
-			}
-			if change == "physical version" || change == "physical category" || change == "physical missing" {
+			state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, false).Return(state.catalog, nil)
+			physicalReads := 0
+			switch change {
+			case "unavailable", "unavailable and disabled", "disabled", "nil factory":
+				state.rs.EXPECT().InternalGetByID(gomock.Any(), nil, state.physical.ID).
+					DoAndReturn(func(context.Context, *sql.Tx, string) (*interfaces.Resource, error) {
+						physicalReads++
+						return nil, errors.New("physical Table metadata unavailable")
+					}).AnyTimes()
+				if change != "nil factory" {
+					state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(availability)
+				}
+			case "physical version", "physical category", "physical missing":
 				physical := state.physical
 				if change == "physical missing" {
 					physical = nil
 				}
-				state.rs.EXPECT().InternalGetByID(gomock.Any(), nil, state.physical.ID).Return(physical, nil)
+				gomock.InOrder(
+					state.cf.EXPECT().GetConnectorAvailability(state.catalog.ConnectorType).Return(availability),
+					state.rs.EXPECT().InternalGetByID(gomock.Any(), nil, state.physical.ID).Return(physical, nil),
+				)
 			}
 			result, err := state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: state.token}})
 			assert.Nil(t, result)
@@ -3283,6 +3631,7 @@ func TestRawQueryServiceSQLSourceAvailability(t *testing.T) {
 			require.ErrorAs(t, err, &failure)
 			assert.Equal(t, status, failure.HTTPCode)
 			assert.Equal(t, code, failure.ErrorCode)
+			assert.Zero(t, physicalReads)
 			assertSQLExtensionCursorReleased(t, state)
 		})
 	}
@@ -3293,45 +3642,45 @@ func TestRawQueryServiceSQLSourceCountAndLogicalLimits(t *testing.T) {
 	virtual, hidden := sqlExtensionTestResources()
 	hidden.SchemaDefinition = append(hidden.SchemaDefinition, &interfaces.Property{Name: "tenant", OriginalName: "tenant", Type: interfaces.DataType_String, OriginalType: "VARCHAR(32)"})
 	physical := builderTestResource()
+	virtual.CatalogID = physical.CatalogID
 	expectRawQueryResources(rs, []string{virtual.ID, physical.ID}, virtual, physical)
-	cs.EXPECT().InternalGetByID(gomock.Any(), hidden.CatalogID, true).Return(&interfaces.Catalog{
-		EntityMetadata: interfaces.EntityMetadata{ID: hidden.CatalogID}, ConnectorType: "mysql", Enabled: true,
-	}, nil)
-	registerSQLTestViewService(t, func(_ context.Context, query *sb.SelectBuilder, _ []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+	catalog := mysqlSQLExecutionTestCatalog(hidden.CatalogID)
+	conn := vmock.NewMockTableConnector(gomock.NewController(t))
+	expectSQLExecutionConnector(cs, cf, catalog, conn)
+	registerSQLTestViewService(t, func(_ context.Context, query *sb.SelectBuilder, _ []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
 		union := query.FromPart.(*sb.Union)
 		union.Left.FromPart = &sb.Subquery{Alias: "prepared", Query: sb.Select(
 			&sb.Alias{Expr: &sb.Column{Name: "order.id"}, Name: "id"},
 		).From(&sb.Table{ResourceID: hidden.ID}).Where(
 			&sb.Eq{Left: &sb.Column{Name: "tenant"}, Right: &sb.Param{Value: "bound"}},
 		)}
-		return &interfaces.PreparedQuerySources{Sources: []*interfaces.Resource{hidden}, SQLBinding: sqlTestViewBinding}, nil
+		return &interfaces.PreparedSQLQuery{
+			Query: query, Sources: []*interfaces.Resource{hidden}, ViewBinding: sqlTestViewBinding, Catalog: catalog,
+		}, nil
 	})
-	for _, count := range []bool{true, false} {
-		base := vmock.NewMockTableConnector(gomock.NewController(t))
-		base.EXPECT().Close(gomock.Any()).Return(nil)
-		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(&builderConnector{
-			TableConnector: base,
-			run: func(_ context.Context, query *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
-				text, args, err := mysql.ToSql(query)
-				require.NoError(t, err)
-				assert.Equal(t, []any{"bound"}, args)
-				assert.Contains(t, text, "UNION ALL")
-				assert.Contains(t, text, "WHERE (`tenant` = ?)")
-				if count {
-					assert.True(t, strings.HasPrefix(text, "SELECT COUNT(*)"), text)
-					inner := query.FromPart.(*sb.Subquery)
-					assert.Equal(t, "_raw_query_total", inner.Alias)
-					require.NotNil(t, inner.Query.LimitPart)
-					assert.EqualValues(t, 3, *inner.Query.LimitPart)
-					assert.Zero(t, inner.Query.OffsetPart)
-					assert.Contains(t, text, "LIMIT 3")
-					return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{rawQueryTotalCountColumn: int64(3)}}}, nil
-				}
-				assert.True(t, strings.HasSuffix(text, "LIMIT 1 OFFSET 1"), text)
-				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": int64(2)}}}, nil
-			},
-		}, nil)
-	}
+	conn.EXPECT().Close(gomock.Any()).Return(nil)
+	reads := 0
+	conn.EXPECT().ExecuteSQLBuilder(gomock.Any(), gomock.Any()).Times(2).
+		DoAndReturn(func(_ context.Context, query *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
+			reads++
+			text, args, err := mysql.ToSql(query)
+			require.NoError(t, err)
+			assert.Equal(t, []any{"bound"}, args)
+			assert.Contains(t, text, "UNION ALL")
+			assert.Contains(t, text, "WHERE (`tenant` = ?)")
+			if reads == 1 {
+				assert.True(t, strings.HasPrefix(text, "SELECT COUNT(*)"), text)
+				inner := query.FromPart.(*sb.Subquery)
+				assert.Equal(t, "_raw_query_total", inner.Alias)
+				require.NotNil(t, inner.Query.LimitPart)
+				assert.EqualValues(t, 3, *inner.Query.LimitPart)
+				assert.Zero(t, inner.Query.OffsetPart)
+				assert.Contains(t, text, "LIMIT 3")
+				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{rawQueryTotalCountColumn: int64(3)}}}, nil
+			}
+			assert.True(t, strings.HasSuffix(text, "LIMIT 1 OFFSET 1"), text)
+			return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": int64(2)}}}, nil
+		})
 	result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
 		Query:     "SELECT id FROM {{virtual}} UNION ALL SELECT `order.id` AS id FROM {{orders}} ORDER BY id LIMIT 3",
 		NeedTotal: true, Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeSingle, Limit: 1, Offset: 1}})

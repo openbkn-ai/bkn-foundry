@@ -90,10 +90,48 @@ paths:
             Controls how environment-local bindings in the archive are imported.
             preserve keeps resource identifiers, including indirect-relation backing resources, and subjects them to proxy permission checks.
             detach removes those identifiers while preserving the knowledge model topology so resources can be bound later through incremental APIs.
+
+            When an overwrite import updates an object type for which the archive gives no `Data Source`, preserve
+            also keeps the data binding stored on the platform: its data source, and the field mapping of every
+            property that is stored already. detach clears it. With `import_mode=replace` a missing `Data Source`
+            clears it as well, unless `new_datasets` is true.
           schema:
             type: string
             enum: [preserve, detach]
             default: preserve
+        - name: new_datasets
+          in: query
+          description: |
+            Whether to create a Dataset for each object type that has no data: the archive gives it no
+            `Data Source` ID, and it is not bound to data on the platform (see `binding_policy`). Object types with
+            a kind, such as event classes, are left out, because the platform keeps their data.
+
+            Each data property becomes a field of the same name and type and is mapped to it. The Dataset has the
+            name of the object type, or the `Name` of a `Data Source` row whose `ID` is empty. An object type
+            needs a primary key, and its property names must be usable as field names: a letter first, then
+            letters, digits and underscores, at most 255 characters. The types `keyword` (use `string`), `binary`
+            and `vector` are not supported. All object types are checked before anything is created, and the error
+            lists every problem.
+
+            Everything is created as the caller. When the import fails, the new Datasets and a new catalog are
+            removed again; the error names those that could not be removed. With `import_mode=ignore` nothing is
+            created for a network that exists.
+          schema:
+            type: boolean
+            default: false
+        - name: catalog_id
+          in: query
+          description: |
+            ID of the data catalog to create the new Datasets in: an enabled logical catalog that is not built in,
+            in which the caller has the resource_manage permission. Accepted only with `new_datasets=true`.
+
+            Without it the platform uses the catalog that holds the Datasets the network's object types are bound
+            to already, else the catalog named after the network, else it creates a catalog of that name. A
+            catalog the caller cannot use is passed over; when it has the network's name, the new
+            catalog is named `<network name>_<network ID>`. Creating a catalog needs the create permission for data
+            catalogs; without it the import is refused with 403.
+          schema:
+            type: string
         - name: confirm_clear_declarations
           in: query
           description: |
@@ -124,7 +162,7 @@ paths:
             branch ends up holding exactly the archive, in one transaction. Only archive uploads accept it. overwrite never deletes definitions the archive
             lacks, but it does reset the concept groups of the object types the archive holds: one
             leaves every group the archive does not list it in, so an archive without concept groups
-            takes its object types out of all of them.
+            takes its object types out of all of them. For the data an object type is bound to, see `binding_policy`.
           schema:
             type: string
             enum: [normal, overwrite, ignore, replace]
@@ -193,6 +231,30 @@ paths:
                             declared_box_id:
                               type: string
                               description: Toolbox ID written in the archive.
+                  datasets:
+                    type: array
+                    description: The Datasets this import has created. Present only with `new_datasets=true`; empty when none was needed.
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          description: Resource ID of the Dataset
+                        name:
+                          type: string
+                          description: Name of the Dataset
+                        catalog_id:
+                          type: string
+                          description: ID of the data catalog that holds the Dataset
+                        catalog_name:
+                          type: string
+                          description: Name of that data catalog
+                        object_type_id:
+                          type: string
+                          description: ID of the object type bound to the Dataset
+                        object_type_name:
+                          type: string
+                          description: Name of that object type
         '400':
           description: Invalid request parameters
         '401':

@@ -51,6 +51,11 @@ type ResourceService interface {
 	// task is authorized by the table it belongs to rather than by nothing at all.
 	CheckResourcePermission(ctx context.Context, resourceID string, op string) error
 
+	// GetAuthorizedResource checks all requested operations using the summary before loading the full Resource.
+	GetAuthorizedResource(ctx context.Context, resourceID string, ops ...string) (*Resource, error)
+	// GetAuthorizedResources checks access in ID order using summaries before loading the full batch.
+	GetAuthorizedResources(ctx context.Context, ids []string, op string) (map[string]*Resource, error)
+
 	// InternalGetByID retrieves a Resource for internal workers, using tx when provided.
 	InternalGetByID(ctx context.Context, tx *sql.Tx, id string) (*Resource, error)
 	// InternalList retrieves resource summaries for internal workers without permission filtering.

@@ -53,18 +53,18 @@ func logicalViewUpdateDraft(current *interfaces.Resource, req *interfaces.Update
 }
 
 // PrepareLogicalView prepares a view request with the registered service.
-func PrepareLogicalView(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.PreparedLogicalView, error) {
+func PrepareLogicalView(ctx context.Context, req *interfaces.CreateResourceRequest, catalog *interfaces.Catalog) (*interfaces.PreparedLogicalView, error) {
 	lvs := GetLogicalViewService()
 	if lvs == nil {
 		return nil, logicalViewServiceUnavailable(ctx)
 	}
-	return prepareLogicalView(ctx, lvs, req)
+	return prepareLogicalView(ctx, lvs, req, catalog)
 }
 
-func prepareLogicalView(ctx context.Context, lvs interfaces.LogicalViewService, req *interfaces.CreateResourceRequest) (*interfaces.PreparedLogicalView, error) {
+func prepareLogicalView(ctx context.Context, lvs interfaces.LogicalViewService, req *interfaces.CreateResourceRequest, catalog *interfaces.Catalog) (*interfaces.PreparedLogicalView, error) {
 	draft := *req
 	draft.SourceMetadata = nil
-	return lvs.Prepare(ctx, &draft)
+	return lvs.Prepare(ctx, &draft, catalog)
 }
 
 // QueryLogicalViewWithPaging queries a view with the registered service.
@@ -74,4 +74,12 @@ func QueryLogicalViewWithPaging(ctx context.Context, view *interfaces.Resource,
 		return lvs.QueryWithPaging(ctx, view, params)
 	}
 	return nil, logicalViewServiceUnavailable(ctx)
+}
+
+// NormalizeSQLViewData converts an executed page using the registered view service.
+func NormalizeSQLViewData(ctx context.Context, view *interfaces.Resource, result *interfaces.ResourceDataQueryResult) error {
+	if lvs := GetLogicalViewService(); lvs != nil {
+		return lvs.NormalizeSQLViewData(ctx, view, result)
+	}
+	return logicalViewServiceUnavailable(ctx)
 }

@@ -6,9 +6,11 @@
 3. 生命周期工具不暴露给模型
 """
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
-from langchain_core.tools import StructuredTool
+from langchain_core.tools import StructuredTool, ToolException
+from langchain_mcp_adapters.interceptors import MCPToolCallRequest
 
 from app import auth
 from app.core import context_loader
@@ -372,7 +374,7 @@ def test_setup_failure_still_finishes_interaction(monkeypatch):
         model = ""
 
     with pytest.raises(RuntimeError):
-        asyncio.run(graph.stream_chat(None, _Agent(), _Req(), "acct", "user"))
+        asyncio.run(graph.stream_chat(AsyncMock(), _Agent(), _Req(), "acct", "user"))
 
     assert closed, "setup 失败后必须调 close_session，否则交互永久 active"
     assert closed[0][1]["outcome"] == "failed"
@@ -677,7 +679,7 @@ def test_task_and_chat_propagate_session_owner_to_real_evidence(monkeypatch, mod
                 monkeypatch.setattr(graph, "load_tools", no_tools)
                 monkeypatch.setattr(graph, "build_chat_model", lambda *_a, **_k: object())
                 req = SimpleNamespace(thread_id="thread_owner",message="input",skills=[],prompt_override=None,prompt_vars={},response_format=None)
-                stream = await graph.stream_chat(None, agent, req, "acct", "user")
+                stream = await graph.stream_chat(AsyncMock(), agent, req, "acct", "user")
                 assert "event: meta" in await anext(stream)
                 await stream.aclose()
                 assert "thread_owner" not in graph._busy_threads
@@ -759,6 +761,30 @@ def test_client_sends_the_network_version_headers():
     assert not {"X-Kn-Version", "X-Kn-Draft-Revision"} & set(plain)
 
 
+def test_only_a_read_is_named_as_a_call_of_its_own():
+    """The same read twice in a run is two calls. A write stays unnamed: made again after a
+    timeout, it is still up to the server whether it is a replay of the first."""
+    sent = []
+
+    async def handler(request):
+        sent.append((request.headers or {}).get("X-OpenBKN-Client-Invocation-Id"))
+
+    (name_read,) = context_loader._client("Bearer t", reads={"get_kn_detail"}).tool_interceptors
+    for tool in ("get_kn_detail", "get_kn_detail", "execute_action"):
+        request = MCPToolCallRequest(name=tool, args={"kn_id": "kn1"}, server_name="context_loader")
+        asyncio.run(name_read(request, handler))
+    first, second, write = sent
+    assert first and second and first != second
+    assert write is None
+
+
+@pytest.mark.parametrize("authorization", [None, "Bearer expired"])
+def test_a_call_the_sign_in_cannot_make_is_said_not_to_have_run(monkeypatch, authorization):
+    monkeypatch.setattr(context_loader, "open_session", AsyncMock(return_value=None))
+    with pytest.raises(ToolException, match="it was not run"):
+        asyncio.run(context_loader.call_as(authorization, "execute_action", {}, question="q"))
+
+
 def test_open_session_passes_the_network_version_to_the_client(monkeypatch):
     received = []
 
@@ -777,3 +803,24 @@ def test_open_session_passes_the_network_version_to_the_client(monkeypatch):
     finally:
         auth._caller_token.reset(token)
     assert received[0][3:] == ("draft", 7)
+
+
+def test_open_session_takes_the_servers_word_for_which_tools_only_read(monkeypatch):
+    received = {}
+
+    def described(name, **hints):
+        return StructuredTool.from_function(coroutine=AsyncMock(), name=name, description=name, args_schema={}, metadata=hints)
+
+    class _Client:
+        async def get_tools(self):
+            return [
+                _start_tool(), described("get_kn_detail", readOnlyHint=True), described("execute_action", readOnlyHint=False),
+            ]
+
+    def client(*args, **kwargs):
+        received.update(kwargs)
+        return _Client()
+
+    monkeypatch.setattr(context_loader, "_client", client)
+    asyncio.run(context_loader.open_session(authorization="Bearer t"))
+    assert received["reads"] == {"get_kn_detail"}

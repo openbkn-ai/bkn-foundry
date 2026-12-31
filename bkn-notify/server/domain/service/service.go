@@ -9,6 +9,7 @@ package service
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -35,6 +36,15 @@ type Service struct {
 	Verifier       driven.TokenVerifier
 	CachedVerifier driven.TokenVerifier
 
+	// Channels are the configured outbound channels; none means nothing leaves
+	// the platform. Directory and StudioURL, the public address links start
+	// with, are needed once there is one.
+	Channels  []driven.Channel
+	Directory driven.Directory
+	StudioURL string
+	// DefaultLocale is their language for a user with none stored.
+	DefaultLocale string
+
 	// Retention is how long a notification is kept after it is created;
 	// TrashRetention how long after it is deleted.
 	Retention      time.Duration
@@ -50,6 +60,7 @@ var (
 	_ driver.Publishing = (*Service)(nil)
 	_ driver.Inbox      = (*Service)(nil)
 	_ driver.Cleaning   = (*Service)(nil)
+	_ driver.Delivering = (*Service)(nil)
 )
 
 // now is the current UTC time at the database's microsecond precision, so a
@@ -163,6 +174,17 @@ func (s *Service) Publish(ctx context.Context, publication entity.Publication) (
 		}
 		if err := tx.Supersede(ctx, replaced); err != nil {
 			return err
+		}
+		// A closed notification is read already, and a repeat that merged is
+		// not sent again.
+		if !closed {
+			unmerged := maps.Clone(ids)
+			for recipient := range previous {
+				delete(unmerged, recipient)
+			}
+			if err := s.enqueue(ctx, tx, publication, unmerged, now, expireAt); err != nil {
+				return err
+			}
 		}
 		result = entity.PublishResult{Created: len(ids), Duplicates: len(publication.Recipients) - len(ids)}
 		return nil
@@ -329,10 +351,12 @@ func (s *Service) CleanExpired(ctx context.Context) (entity.CleanResult, error) 
 		total.Notifications += result.Notifications
 		total.Keys += result.Keys
 		total.MergeLocks += result.MergeLocks
+		total.Deliveries += result.Deliveries
 		if err != nil {
 			return total, err
 		}
-		if result.Notifications < int64(batch) && result.Keys < int64(batch) && result.MergeLocks < int64(batch) {
+		if result.Notifications < int64(batch) && result.Keys < int64(batch) && result.MergeLocks < int64(batch) &&
+			result.Deliveries < int64(batch) {
 			return total, nil
 		}
 		select {

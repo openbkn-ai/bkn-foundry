@@ -6,6 +6,7 @@
 package boot
 
 import (
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,33 @@ func TestLoadConfigDatabaseType(t *testing.T) {
 		}
 		if !accepted && (err == nil || !strings.Contains(err.Error(), "MariaDB 10.10 or later")) {
 			t.Errorf("%q: %v", dbType, err)
+		}
+	}
+}
+
+func TestOutboundChannelsNeedTheirSettings(t *testing.T) {
+	email := map[string]string{"NOTIFY_SMTP_HOST": "mail", "NOTIFY_SMTP_FROM": "no-reply@example.com"}
+	studio := map[string]string{"NOTIFY_STUDIO_URL": "https://studio.example.com/"}
+	for name, tc := range map[string]struct {
+		settings []map[string]string
+		want     int
+	}{
+		"nothing":            {nil, 0},
+		"no Studio address":  {[]map[string]string{email}, 0},
+		"email":              {[]map[string]string{email, studio}, 1},
+		"Feishu half set up": {[]map[string]string{studio, {"NOTIFY_FEISHU_APP_ID": "a"}}, 0},
+	} {
+		values := map[string]string{"NOTIFY_DB_HOST": "db", "NOTIFY_DB_USER": "u"}
+		for _, settings := range tc.settings {
+			maps.Copy(values, settings)
+		}
+		cfg, err := loadConfig(env(values))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		channels, err := outboundChannels(cfg)
+		if err != nil || len(channels) != tc.want {
+			t.Errorf("%s: %d channels, %v", name, len(channels), err)
 		}
 	}
 }

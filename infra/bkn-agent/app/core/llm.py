@@ -76,6 +76,13 @@ def _usage_counts(usage: Any) -> Optional[tuple[int, int]]:
     return None
 
 
+def _cached_tokens(usage: dict) -> int:
+    """How many of a reply's input tokens the provider read from its cache."""
+    details = usage.get("input_token_details") or usage.get("prompt_tokens_details") or {}
+    cached = details.get("cache_read", details.get("cached_tokens")) if isinstance(details, dict) else None
+    return cached if isinstance(cached, int) and cached > 0 else 0
+
+
 def _record_task_tokens(*candidates: Any) -> None:
     """Add one model reply's tokens to the task, from the first candidate that
     carries them. A reply with no usage leaves the totals as they are and is
@@ -89,6 +96,8 @@ def _record_task_tokens(*candidates: Any) -> None:
             usage["input_tokens"] = usage.get("input_tokens", 0) + counts[0]
             usage["output_tokens"] = usage.get("output_tokens", 0) + counts[1]
             usage["model_calls"] = usage.get("model_calls", 0) + 1
+            if cached := _cached_tokens(candidate):
+                usage["cached_tokens"] = usage.get("cached_tokens", 0) + cached
             return
     usage["unmetered_calls"] = usage.get("unmetered_calls", 0) + 1
 

@@ -6,6 +6,7 @@
 package driveradapters
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,12 +35,14 @@ func TestObjectMetricRoutesFinishDirectWrites(t *testing.T) {
 
 	for _, tc := range []struct {
 		name          string
+		path          string
 		query         string
 		status        int
 		wantPublishes int
 		wantRevision  string
 	}{
 		{name: "direct", status: http.StatusCreated, wantPublishes: 1, wantRevision: "7"},
+		{name: "direct, internal", path: "/api/bkn-backend/in/v1", status: http.StatusCreated, wantPublishes: 1, wantRevision: "7"},
 		{name: "explicit draft", query: "?branch=draft", status: http.StatusCreated, wantRevision: "7"},
 		{name: "validation error", status: http.StatusBadRequest},
 	} {
@@ -66,7 +69,7 @@ func TestObjectMetricRoutesFinishDirectWrites(t *testing.T) {
 			})
 			response := httptest.NewRecorder()
 			engine.ServeHTTP(response, httptest.NewRequest(http.MethodPost,
-				"/api/bkn-backend/v1/knowledge-networks/kn1/object-metrics"+tc.query, nil))
+				cmp.Or(tc.path, "/api/bkn-backend/v1")+"/knowledge-networks/kn1/object-metrics"+tc.query, nil))
 
 			if response.Code != tc.status || response.Body.String() != fmt.Sprintf(`{"status":%d}`, tc.status) {
 				t.Errorf("response = %d %q, want status %d and JSON body", response.Code, response.Body.String(), tc.status)
@@ -467,5 +470,82 @@ func TestCheckObjectMetricVersionDeletionReadsTheSelectedNetworkVersion(t *testi
 				t.Fatalf("status=%d branch=%q want %q body=%s", recorder.Code, service.branch, want, recorder.Body.String())
 			}
 		})
+	}
+}
+
+type objectMetricAccountServiceStub struct {
+	interfaces.ObjectMetricServiceV1
+	accounts []interfaces.AccountInfo
+}
+
+func (s *objectMetricAccountServiceStub) record(ctx context.Context) (*interfaces.ObjectMetricRecordV1, error) {
+	account, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	s.accounts = append(s.accounts, account)
+	return &interfaces.ObjectMetricRecordV1{}, nil
+}
+
+func (s *objectMetricAccountServiceStub) CreateDraft(ctx context.Context, _, _ string, _ *interfaces.ObjectMetricDefinitionV1) (*interfaces.ObjectMetricRecordV1, error) {
+	return s.record(ctx)
+}
+
+func (s *objectMetricAccountServiceStub) UpdateDraft(ctx context.Context, _, _, _ string, _ *interfaces.ObjectMetricDefinitionV1) (*interfaces.ObjectMetricRecordV1, error) {
+	return s.record(ctx)
+}
+
+func (s *objectMetricAccountServiceStub) Get(ctx context.Context, _, _, _ string, _ int) (*interfaces.ObjectMetricRecordV1, error) {
+	return s.record(ctx)
+}
+
+func (s *objectMetricAccountServiceStub) ValidateVersion(ctx context.Context, _, _, _ string, _ int) (*interfaces.ObjectMetricRecordV1, []interfaces.ObjectMetricValidationIssueV1, error) {
+	record, err := s.record(ctx)
+	return record, nil, err
+}
+
+func (s *objectMetricAccountServiceStub) Publish(ctx context.Context, _, _, _ string, _ int) (*interfaces.ObjectMetricRecordV1, []interfaces.ObjectMetricValidationIssueV1, error) {
+	record, err := s.record(ctx)
+	return record, nil, err
+}
+
+func (s *objectMetricAccountServiceStub) Capabilities() interfaces.ObjectMetricCapabilitiesV1 {
+	return interfaces.ObjectMetricCapabilitiesV1{}
+}
+
+func TestInternalObjectMetricRoutesActForTheHeaderAccount(t *testing.T) {
+	restoreGin := setGinMode()
+	defer restoreGin()
+	original := logics.KNVS
+	logics.KNVS = &publishingVersions{}
+	t.Cleanup(func() { logics.KNVS = original })
+	service := &objectMetricAccountServiceStub{}
+	engine := gin.New()
+	RegisterObjectMetricRoutes(engine, &common.AppSetting{}, service, nil)
+
+	const metrics = "/api/bkn-backend/in/v1/knowledge-networks/kn1/object-metrics"
+	const definition = `{"id":"m-1","version":1}`
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{http.MethodGet, "/api/bkn-backend/in/v1/object-metrics/capabilities", "", http.StatusOK},
+		{http.MethodPost, metrics + "?branch=draft", definition, http.StatusCreated},
+		{http.MethodPut, metrics + "/m-1?branch=draft&version=1", definition, http.StatusOK},
+		{http.MethodGet, metrics + "/m-1?version=1", "", http.StatusOK},
+		{http.MethodPost, metrics + "/m-1/validate?branch=draft&version=1", "", http.StatusOK},
+		{http.MethodPost, metrics + "/m-1/publish?branch=draft&version=1", "", http.StatusOK},
+	} {
+		request := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, "u-1")
+		request.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_TYPE, "user")
+		request.Header.Set("If-Match", `"1"`) // the versioned network wants it on PUT
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		if response.Code != tc.status {
+			t.Errorf("%s %s = %d %s", tc.method, tc.path, response.Code, response.Body.String())
+		}
+	}
+	want := interfaces.AccountInfo{ID: "u-1", Type: "user"}
+	if !reflect.DeepEqual(service.accounts, []interfaces.AccountInfo{want, want, want, want, want}) {
+		t.Errorf("accounts = %#v", service.accounts)
 	}
 }

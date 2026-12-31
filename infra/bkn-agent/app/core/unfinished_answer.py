@@ -7,11 +7,14 @@
 A model reply without tool calls ends the run, so a reply cut short reaches the
 user as the answer: a sentence broken off mid-word, a tool call some models
 (DeepSeek V4) write into the text as DSML markup while reporting a normal stop, or
-a tool call whose arguments do not parse, which never runs.
+a tool call whose arguments do not parse, which never runs. A tool call the output limit
+stops does parse, for LangChain closes what is open: it would run with half of its arguments.
 Such a reply is sent back, up to twice, with a request to finish; each final reply's
 finish reason is logged, so a cut-off that matches no sign can be traced. A reply
 that still carries the markup or a call that does not parse after that is left empty
 for the closing call to answer: the text before either only announces the call.
+
+A reply whose stream the model service breaks off is asked for once more, whole.
 """
 
 import logging
@@ -37,6 +40,11 @@ CALL_AGAIN = (
     "The arguments of your tool call were not valid JSON, so it did not run. Call the tool"
     " again with valid JSON arguments, or give your complete answer: only your next reply is shown."
 )
+CUT_CALL = (
+    "Your reply reached the output limit while you were writing a tool call, so nothing of it ran."
+    " Put less into it: make several calls, one after the other, with a part each. If that cannot be"
+    " done, tell the user that it is too much for one call; no other limit was reached."
+)
 # A reply the output limit stopped would stop there again if written the same way.
 SHORTER = " It reached the output limit, so write it shorter, to fit."
 
@@ -58,10 +66,12 @@ def _text(content) -> str:
 
 def unfinished(message) -> str | None:
     """Why a final reply was cut short, or None for a finished one or a tool call."""
-    if not isinstance(message, AIMessage) or message.tool_calls:
+    if not isinstance(message, AIMessage):
         return None
     if (message.response_metadata or {}).get("finish_reason") == "length":
-        return "length"
+        return "cut_call" if message.tool_calls or message.invalid_tool_calls else "length"
+    if message.tool_calls:
+        return None
     if message.invalid_tool_calls:
         return "invalid_tool_call"
     if DSML_MARKER in _text(message.content):
@@ -94,12 +104,14 @@ def _without_markup(message: AIMessage) -> AIMessage:
 
 
 def _without_invalid_calls(message: AIMessage) -> AIMessage:
-    """The reply without calls that do not parse. They never run, and the provider refuses
-    a history holding a call without its result."""
-    if not message.invalid_tool_calls:
+    """The reply without calls that do not parse, or that were cut. They never run, and the
+    provider refuses a history holding a call without its result."""
+    cut = unfinished(message) == "cut_call"
+    if not message.invalid_tool_calls and not cut:
         return message
     extra = {k: v for k, v in message.additional_kwargs.items() if k != "tool_calls"}
-    return message.model_copy(update={"invalid_tool_calls": [], "additional_kwargs": extra})
+    kept = {} if not cut else {"tool_calls": []}
+    return message.model_copy(update={"invalid_tool_calls": [], "additional_kwargs": extra, **kept})
 
 
 # What may be the start of the markup, at the end of text still streaming.
@@ -147,6 +159,22 @@ def _counted(response, spent):
     return response
 
 
+async def _reply(request, handler):
+    """The model's reply. When its stream breaks off, everything the run did so far would be lost
+    with it, and streaming the same reply again may break at the same place: some services check a
+    call's arguments only once they are written. So it is asked for once more, not streamed."""
+    from app.core.public_chat import classify_failure
+
+    try:
+        return await handler(request)
+    except Exception as exc:
+        if classify_failure(exc)[0] != "BknAgent.Model.Unavailable":
+            raise
+        logger.warning("[BknAgent] the model service failed (%s); asking for the whole reply", type(exc).__name__)
+        whole = request.model.model_copy(update={"streaming": False, "disable_streaming": True})
+        return await handler(request.override(model=whole))
+
+
 class UnfinishedAnswer(AgentMiddleware):
     """Asks the model to finish a final reply that was cut short."""
 
@@ -155,7 +183,7 @@ class UnfinishedAnswer(AgentMiddleware):
         self.retries = retries
 
     async def awrap_model_call(self, request, handler):
-        response = await handler(request)
+        response = await _reply(request, handler)
         spent = None
         for attempt in range(self.retries + 1):
             if response.structured_response is not None or not response.result:
@@ -163,11 +191,11 @@ class UnfinishedAnswer(AgentMiddleware):
             last = response.result[-1]
             if not isinstance(last, AIMessage):
                 return _counted(response, spent)
-            if last.tool_calls:
+            reason = unfinished(last)
+            if last.tool_calls and reason is None:
                 # The calls that parse run; one beside them that does not would stay unanswered.
                 response.result[-1] = _without_invalid_calls(last)
                 return _counted(response, spent)
-            reason = unfinished(last)
             finish = (last.response_metadata or {}).get("finish_reason")
             text = _text(last.content).rstrip()
             # Logged to trace cut-offs that match no sign: an odd finish, or a short reply
@@ -182,19 +210,19 @@ class UnfinishedAnswer(AgentMiddleware):
             if reason is None or attempt == self.retries:
                 # Asked enough, and the call still never ran: what came before it
                 # ("let me check") is no answer, so the closing call gives one.
-                if last.invalid_tool_calls or DSML_MARKER in _text(last.content):
+                if reason == "cut_call" or last.invalid_tool_calls or DSML_MARKER in _text(last.content):
                     response.result[-1] = _without_invalid_calls(last).model_copy(update={"content": ""})
                 return _counted(response, spent)
             logger.warning("[BknAgent] final reply cut short (%s); asking the model to finish", reason)
             if last.usage_metadata:
                 spent = add_usage(spent, last.usage_metadata)
-            if reason == "invalid_tool_call":
-                ask = CALL_AGAIN
+            if reason in ("invalid_tool_call", "cut_call"):
+                ask = CALL_AGAIN if reason == "invalid_tool_call" else CUT_CALL
             else:
                 ask = CONTINUE + (SHORTER if reason == "length" else "")
             said = _without_markup(_without_invalid_calls(last))
             echo = [said] if _text(said.content) else []
-            response = await handler(
-                request.override(messages=[*request.messages, *echo, internal_instruction(ask)])
+            response = await _reply(
+                request.override(messages=[*request.messages, *echo, internal_instruction(ask)]), handler
             )
         return _counted(response, spent)

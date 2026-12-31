@@ -7,6 +7,7 @@ package driveradapters
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	"go.uber.org/mock/gomock"
@@ -162,6 +163,52 @@ func TestObjectTypeWritesUseKNProxyPublisher(t *testing.T) {
 			}
 		})
 	})
+}
+
+// The Dataset an object type asks for exists before the publisher checks the proxy's grants on it,
+// and the result of the publication decides whether it stays.
+func TestObjectTypeWritesMakeTheirDatasetsFirst(t *testing.T) {
+	saveErr := errors.New("save failed")
+	finished := errors.New("save failed, Dataset removed")
+	for name, write := range map[string]func(*restHandler, *interfaces.ObjectType) error{
+		"create": func(handler *restHandler, objectType *interfaces.ObjectType) error {
+			_, err := handler.createObjectTypes(t.Context(), "kn-1", interfaces.MAIN_BRANCH,
+				[]*interfaces.ObjectType{objectType}, interfaces.ImportMode_Overwrite, true)
+			return err
+		},
+		"update": func(handler *restHandler, objectType *interfaces.ObjectType) error {
+			return handler.updateObjectType(t.Context(), objectType, true)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objectType := &interfaces.ObjectType{
+				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+					OTID: "ot-1", DataSource: &interfaces.ResourceInfo{Type: "resource", CatalogID: "cat-1"},
+				},
+				KNID: "kn-1", Branch: interfaces.MAIN_BRANCH,
+			}
+			service := bmock.NewMockObjectTypeService(gomock.NewController(t))
+			publisher := &knProxyMutationPublisherStub{}
+			service.EXPECT().CreateNewDatasets(gomock.Any(), []*interfaces.ObjectType{objectType}, interfaces.ImportMode_Overwrite).
+				DoAndReturn(func(context.Context, []*interfaces.ObjectType, string) (func(error) error, error) {
+					if publisher.calls != 0 {
+						t.Error("the Dataset is made after the publication began")
+					}
+					return func(err error) error {
+						if !errors.Is(err, saveErr) {
+							t.Errorf("finish got %v, want the save's error", err)
+						}
+						return finished
+					}, nil
+				})
+			service.EXPECT().CreateObjectTypes(gomock.Any(), nil, gomock.Any(), gomock.Any(), true, true).Return(nil, saveErr).MaxTimes(1)
+			service.EXPECT().UpdateObjectType(gomock.Any(), nil, objectType, true).Return(saveErr).MaxTimes(1)
+
+			if err := write(&restHandler{ots: service, knProxyPublisher: publisher}, objectType); !errors.Is(err, finished) {
+				t.Errorf("err = %v, want what finish returned", err)
+			}
+		})
+	}
 }
 
 func TestRelationTypeWritesUseKNProxyPublisher(t *testing.T) {

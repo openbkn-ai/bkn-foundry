@@ -49,7 +49,7 @@ func RegisterObjectMetricRoutes(
 	public := engine.Group("/api/bkn-backend/v1")
 	internal := engine.Group("/api/bkn-backend/in/v1")
 	public.Use(rest.PrivateNoCacheMiddleware(), handler.finishDirectWrites())
-	internal.Use(rest.PrivateNoCacheMiddleware())
+	internal.Use(rest.PrivateNoCacheMiddleware(), handler.finishDirectWrites())
 	if entitlementMiddleware != nil {
 		public.Use(entitlementMiddleware)
 		internal.Use(entitlementMiddleware)
@@ -69,6 +69,14 @@ func RegisterObjectMetricRoutes(
 	public.POST("/knowledge-networks/:kn_id/object-metrics/:metric_id/validate", handler.ValidateObjectMetricVersionByEx)
 	public.POST("/knowledge-networks/:kn_id/object-metrics/:metric_id/publish", handler.PublishObjectMetricByEx)
 	public.POST("/knowledge-networks/:kn_id/object-metrics/:metric_id/deprecate", handler.DeprecateObjectMetricByEx)
+	// The internal routes below are for an in-cluster caller building metrics for a user, named by
+	// the account headers: the public handlers and permission checks.
+	internal.GET("/object-metrics/capabilities", handler.GetObjectMetricCapabilitiesByIn)
+	internal.POST("/knowledge-networks/:kn_id/object-metrics", handler.verifyJsonContentType(), handler.CreateObjectMetricDraftByIn)
+	internal.GET("/knowledge-networks/:kn_id/object-metrics/:metric_id", handler.GetObjectMetricByIn)
+	internal.PUT("/knowledge-networks/:kn_id/object-metrics/:metric_id", handler.verifyJsonContentType(), handler.UpdateObjectMetricDraftByIn)
+	internal.POST("/knowledge-networks/:kn_id/object-metrics/:metric_id/validate", handler.ValidateObjectMetricVersionByIn)
+	internal.POST("/knowledge-networks/:kn_id/object-metrics/:metric_id/publish", handler.PublishObjectMetricByIn)
 	internal.GET("/knowledge-networks/:kn_id/object-metrics", handler.ListObjectMetricsByIn)
 	internal.GET("/knowledge-networks/:kn_id/object-metrics/:metric_id/provenance", handler.GetObjectMetricProvenanceByIn)
 	internal.GET("/knowledge-networks/:kn_id/object-metrics/:metric_id/execution-context", handler.GetObjectMetricExecutionContextByIn)
@@ -353,6 +361,30 @@ func (r *restHandler) listObjectMetrics(c *gin.Context, vis hydra.Visitor, inclu
 		return
 	}
 	rest.ReplyOK(c, http.StatusOK, result)
+}
+
+func (r *restHandler) GetObjectMetricCapabilitiesByIn(c *gin.Context) {
+	rest.ReplyOK(c, http.StatusOK, r.oms.Capabilities())
+}
+
+func (r *restHandler) CreateObjectMetricDraftByIn(c *gin.Context) {
+	r.createObjectMetricDraft(c, visitor.GenerateVisitor(c))
+}
+
+func (r *restHandler) GetObjectMetricByIn(c *gin.Context) {
+	r.getObjectMetric(c, visitor.GenerateVisitor(c))
+}
+
+func (r *restHandler) UpdateObjectMetricDraftByIn(c *gin.Context) {
+	r.updateObjectMetricDraft(c, visitor.GenerateVisitor(c))
+}
+
+func (r *restHandler) ValidateObjectMetricVersionByIn(c *gin.Context) {
+	r.validateObjectMetricVersion(c, visitor.GenerateVisitor(c))
+}
+
+func (r *restHandler) PublishObjectMetricByIn(c *gin.Context) {
+	r.publishObjectMetric(c, visitor.GenerateVisitor(c))
 }
 
 func (r *restHandler) CheckObjectMetricVersionDeletionByEx(c *gin.Context) {

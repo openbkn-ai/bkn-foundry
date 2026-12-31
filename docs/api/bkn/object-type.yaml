@@ -1773,7 +1773,19 @@ components:
           description: vega resource ID
           type: string
         name:
-          description: Name. Returned when retrieving details.
+          description: >-
+            Name. Returned when retrieving details. In a request with `catalog_id`, the name of the
+            Dataset to create, at most 128 characters; the object type's name when left out.
+          type: string
+        catalog_id:
+          description: >-
+            Create a Dataset in this data catalog and bind the object type to it. Accepted, instead of
+            `id`, when creating or updating an object type that has no data source, and never returned:
+            the saved data source has the new Dataset's `id`. The catalog must be enabled and hold
+            Datasets, and must not have a data resource with this name. The object type needs a primary
+            key; each property becomes a field of the same name, so property names must start with a
+            letter and have only letters, digits and underscores. If the object type cannot be saved,
+            the Dataset is removed again; when that fails too, the error names it.
           type: string
     DataProperty:
       description: Data properties

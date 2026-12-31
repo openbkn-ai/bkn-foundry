@@ -81,6 +81,15 @@ type VegaBackendAccess interface {
 	// CreateCatalog creates a new catalog
 	CreateCatalog(ctx context.Context, req *CatalogRequest) (*Catalog, error)
 
+	// ListLogicalCatalogs lists the logical catalogs the caller may see, with what the caller may do in each.
+	ListLogicalCatalogs(ctx context.Context) ([]*Catalog, error)
+
+	// DeleteCatalog deletes a catalog by ID. Vega refuses it with a conflict while the catalog holds Datasets.
+	DeleteCatalog(ctx context.Context, id string) error
+
+	// ListDatasets lists the Datasets the caller may see, without their fields.
+	ListDatasets(ctx context.Context) ([]*VegaResource, error)
+
 	// GetResourceByID gets resource by ID
 	GetResourceByID(ctx context.Context, id string) (*VegaResource, error)
 
@@ -89,6 +98,9 @@ type VegaBackendAccess interface {
 
 	// GetResourceSchema gets the minimal schema view after checking the exact operation.
 	GetResourceSchema(ctx context.Context, id, operation string, isProxyReq bool) (*VegaResource, error)
+
+	// HasResourceNamed reports whether a catalog has a resource of exactly this name that the caller may see.
+	HasResourceNamed(ctx context.Context, catalogID, name string) (bool, error)
 
 	// CreateResource creates a new resource
 	CreateResource(ctx context.Context, req *VegaResource) error

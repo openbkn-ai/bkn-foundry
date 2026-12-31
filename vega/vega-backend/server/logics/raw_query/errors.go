@@ -121,6 +121,10 @@ func sqlBuilderExecutionError(ctx context.Context, err error) error {
 func sqlSourceReadError(ctx context.Context, err error) error {
 	var failure *httperrors.HTTPError
 	if errors.As(err, &failure) {
+		if failure.ErrorCode == verrors.VegaBackend_Catalog_InvalidParameter_SensitiveFieldNotEncrypted {
+			return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
+				WithErrorDetails("SQL query source is unavailable")
+		}
 		return httperrors.NewHTTPError(ctx, failure.HTTPCode, failure.ErrorCode).
 			WithErrorDetails("SQL query source is unavailable")
 	}

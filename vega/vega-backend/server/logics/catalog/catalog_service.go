@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -435,6 +436,47 @@ func (cs *catalogService) CheckCatalogPermission(ctx context.Context, catalogID 
 	return true, catalog, nil
 }
 
+func (cs *catalogService) GetAuthorizedCatalog(ctx context.Context, catalogID string, ops []string,
+	decryptSensitiveFields bool) (*interfaces.Catalog, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "CatalogService.GetAuthorizedCatalog")
+	defer span.End()
+
+	if len(ops) == 0 || slices.Contains(ops, "") {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
+			WithErrorDetails("catalog operations are required")
+	}
+	allowed, _, err := cs.CheckCatalogPermission(ctx, catalogID, ops, false)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden)
+	}
+	catalog, err := cs.InternalGetByID(ctx, catalogID, false)
+	if err != nil {
+		return nil, err
+	}
+	if catalog.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
+			WithErrorDetails("built-in catalogs are restricted to the built-in administrator")
+	}
+	if decryptSensitiveFields {
+		return cs.PrepareCatalogForExecution(ctx, catalog)
+	}
+	return catalog, nil
+}
+
+func (cs *catalogService) PrepareCatalogForExecution(ctx context.Context, catalog *interfaces.Catalog) (*interfaces.Catalog, error) {
+	if catalog == nil {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Catalog_NotFound)
+	}
+	prepared := *catalog
+	if err := cs.decryptCatalogConfig(ctx, &prepared); err != nil {
+		return nil, err
+	}
+	return &prepared, nil
+}
+
 func (cs *catalogService) GetByID(ctx context.Context, id string, withSensitiveFields bool) (*interfaces.Catalog, error) {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Get catalog")
 	defer span.End()
@@ -516,25 +558,35 @@ func (cs *catalogService) InternalGetByID(ctx context.Context, id string, decryp
 		return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Catalog_NotFound)
 	}
 
-	if !decryptSensitiveFields || catalog.ConnectorType == "" {
-		span.SetStatus(codes.Ok, "")
-		return catalog, nil
+	if decryptSensitiveFields {
+		if err := cs.decryptCatalogConfig(ctx, catalog); err != nil {
+			return nil, err
+		}
 	}
+	span.SetStatus(codes.Ok, "")
+	return catalog, nil
+}
 
+func (cs *catalogService) decryptCatalogConfig(ctx context.Context, catalog *interfaces.Catalog) error {
+	if catalog.ConnectorType == "" {
+		return nil
+	}
 	sensitiveFields, metadataErr := cs.cf.GetSensitiveFields(catalog.ConnectorType, catalog.ConnectorCfg)
 	if metadataErr != nil {
-		return nil, connectorInitializationError(ctx, metadataErr)
+		if catalog.Category == interfaces.ConnectorCategoryTable && errors.Is(metadataErr, factory.ErrConnectorUnavailable) {
+			return httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, verrors.VegaBackend_Resource_InternalError).
+				WithErrorDetails("source connector is unavailable")
+		}
+		return connectorInitializationError(ctx, metadataErr)
 	}
 	decryptedConfig, err := cs.decryptSensitiveFields(sensitiveFields, catalog.ConnectorCfg)
 	if err != nil {
 		otellog.LogError(ctx, "Failed to validate sensitive fields", err)
-		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest,
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest,
 			verrors.VegaBackend_Catalog_InvalidParameter_SensitiveFieldNotEncrypted).WithErrorDetails(err.Error())
 	}
 	catalog.ConnectorCfg = decryptedConfig
-
-	span.SetStatus(codes.Ok, "")
-	return catalog, nil
+	return nil
 }
 
 // InternalGetByIDs is used for the server to batch read directory information internally without performing permission filtering or loading extended fields.

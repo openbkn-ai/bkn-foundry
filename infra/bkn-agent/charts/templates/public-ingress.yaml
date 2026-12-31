@@ -33,6 +33,13 @@ spec:
                 name: {{ .Values.image.name }}
                 port:
                   number: {{ .Values.service.ports.port }}
+          - path: /api/bkn-agent/v1/app-builder/executions
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Values.image.name }}
+                port:
+                  number: {{ .Values.service.ports.port }}
           - path: /api/bkn-agent/v1/executions
             pathType: Prefix
             backend:
@@ -41,6 +48,13 @@ spec:
                 port:
                   number: {{ .Values.service.ports.port }}
           - path: /api/bkn-agent/v1/me/agents
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Values.image.name }}
+                port:
+                  number: {{ .Values.service.ports.port }}
+          - path: /api/bkn-agent/v1/me/assistant
             pathType: Prefix
             backend:
               service:

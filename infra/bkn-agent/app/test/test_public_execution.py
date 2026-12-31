@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 from fastapi import HTTPException
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool, ToolException
 from sqlalchemy import select
@@ -22,6 +23,7 @@ from app import dao, observability, public_auth
 from app.auth import Account
 from app.core.context_loader import _MCP_RECEIPT_TRUST_TOKEN
 from app.core.public_chat import PublicChat, project
+from app.core.turn_messages import attached_files
 from app.db import get_session
 from app.main import app
 from app.model_manager import ResolvedModel
@@ -551,6 +553,8 @@ def test_tool_scope_keeps_calls_on_the_run_network_and_drops_unscoped_code(monke
         # network all the same: the call never leaves it.
         assert await guarded[0].ainvoke({"kn_id": "network-2"}) == "ok"
         assert calls == [{"kn_id": "network-1"}, {"kn_id": "network-1"}]
+        # A run without a network has nothing to hold the tool to: it is not offered.
+        assert PublicChat("run", None).guard_tools([scoped]) == []
 
     asyncio.run(run())
 
@@ -2319,6 +2323,40 @@ def test_closing_answer_joins_the_run_copy_when_the_thread_is_unreadable():
     assert copy[-1].content == "Closing answer"
 
 
+@pytest.mark.parametrize("out_of_steps", [True, False])
+def test_the_closing_call_is_told_why_it_is_made(out_of_steps):
+    """The user is told the reason: "out of calls" must not be said when a reply was too long."""
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessageChunk, HumanMessage
+
+    from app.core.agent_settings import shared_limits
+
+    asked = []
+
+    class Graph:
+        async def aget_state(self, cfg):
+            return SimpleNamespace(values={"messages": [HumanMessage("Question")]})
+
+        async def aupdate_state(self, cfg, values):
+            pass
+
+    class Model:
+        async def astream(self, request):
+            asked.append(request[0].content)
+            yield AIMessageChunk("Closing answer")
+
+    public = PublicChat("run-1", "network-1")
+    public.out_of_steps = out_of_steps
+
+    async def run():
+        return [text async for text in public.finalize(Graph(), {}, Model(), "System", shared_limits(SimpleNamespace(limits=None)))]
+
+    assert asyncio.run(run()) == ["Closing answer"]
+    assert ("are used up" in asked[0]) is out_of_steps
+    assert ("No limit on the number of calls was reached" in asked[0]) is not out_of_steps
+
+
 @pytest.fixture
 def reviewing_provider():
     """A built-in provider whose check calls any answer saying 8 cases wrong:
@@ -2938,16 +2976,12 @@ def test_repeated_read_cache_answers_without_calling_the_tool():
     assert reply.tool_call_id == "again" and reply.content == "r" * 10
 
 
-def _summarizer():
-    from langchain_core.language_models.fake_chat_models import (
-        FakeMessagesListChatModel,
-    )
-
+def _summarizer(model=None):
     from app.core.context_budget import TurnSummarization
 
-    model = FakeMessagesListChatModel(responses=[AIMessage(content="summary")])
     return TurnSummarization(
-        model, trigger=("tokens", 10), keep=("messages", 2), trim_tokens_to_summarize=4000
+        model or FakeMessagesListChatModel(responses=[AIMessage(content="summary")]),
+        trigger=("tokens", 10), keep=("messages", 2), trim_tokens_to_summarize=4000
     )
 
 
@@ -2967,6 +3001,11 @@ def test_summarization_never_folds_the_current_question_away():
     summary = summarizer._build_new_messages("summary")[0]
     assert summarizer._determine_cutoff_index([summary] + _turn(*[100] * 10)) == 0
 
+    # The files and the page that came with the question stay with it.
+    files = attached_files([{"name": "a.txt", "text": "What the question is about"}])
+    assert summarizer._determine_cutoff_index([files] + _turn(*[100] * 10)) == 0
+    assert summarizer._determine_cutoff_index(earlier + [files] + _turn(*[100] * 10)) == len(earlier)
+
 
 def test_summary_input_keeps_the_question_despite_large_tool_results():
     summarizer = _summarizer()
@@ -2977,6 +3016,74 @@ def test_summary_input_keeps_the_question_despite_large_tool_results():
     )
     assert trimmed and trimmed[0].content == "list every material"
     assert all(len(m.content) < 200 for m in trimmed if isinstance(m, ToolMessage))
+
+
+def test_a_failed_summary_leaves_the_conversation_as_it_is():
+    from langchain_core.messages import HumanMessage
+
+    class Away(FakeMessagesListChatModel):
+        async def _agenerate(self, *args, **kwargs):
+            asked.append(1)
+            raise RuntimeError("model unavailable")
+
+    asked = []
+    messages = [
+        HumanMessage(content="first"), AIMessage(content="First answer " * 20),
+        HumanMessage(content="now"),
+    ]
+    for model in (Away(responses=[]), FakeMessagesListChatModel(responses=[AIMessage(content=" ")])):
+        summarizer = _summarizer(model)
+        # LangChain made the error text the summary and dropped the messages for good.
+        assert asyncio.run(summarizer.abefore_model({"messages": messages}, None)) is None
+        # The next step of the same question does not ask again.
+        assert asyncio.run(summarizer.abefore_model({"messages": messages}, None)) is None
+    assert len(asked) == 1
+
+    update = asyncio.run(_summarizer().abefore_model({"messages": messages}, None))
+    assert "summary" in update["messages"][1].content and update["messages"][-1].content == "now"
+
+
+def _append_only(messages):
+    from app.core.context_budget import ToolResultCap
+
+    return ToolResultCap(60000, 60000, keep=3)._request(_Request(messages)).messages
+
+
+def test_an_append_only_question_keeps_its_results_under_the_total():
+    from app.core.context_budget import QUESTION_RESULT_CHARS
+
+    messages = _turn(*[30000] * 12)
+    shown = _append_only(messages)
+    results = [m for m in shown if isinstance(m, ToolMessage)]
+    full = [m for m in results if len(m.content) == 30000]
+    assert sum(len(m.content) for m in results) <= QUESTION_RESULT_CHARS
+    assert full and full == results[-len(full):], "the newest stay"
+    assert all("Earlier tool result omitted" in m.content for m in results[: -len(full)])
+    # What is saved keeps the full result.
+    assert all(len(m.content) == 30000 for m in messages if isinstance(m, ToolMessage))
+
+
+def test_an_append_only_question_rarely_changes_what_was_already_sent():
+    messages = _turn(*[10000] * 60)
+    steps = [i for i, m in enumerate(messages) if isinstance(m, AIMessage)]
+    sent = [[m.content for m in _append_only(messages[:i])] for i in steps]
+    changed = sum(later[: len(before)] != before for before, later in zip(sent, sent[1:]))
+    # 600,000 characters: cleared in blocks, not one result at every step.
+    assert 0 < changed <= 10
+
+
+def test_an_append_only_question_says_which_results_were_never_shown():
+    calls = [{"id": f"c{i}", "name": "run_cypher", "args": {"i": i}} for i in range(4)]
+    results = [ToolMessage(content="r" * 60000, tool_call_id=c["id"], name=c["name"]) for c in calls]
+    # A short result, such as what a step created, costs less than the note that would replace it.
+    results[0].content = "created m-1"
+    asked = [_turn()[0], AIMessage(content="", tool_calls=calls)]
+    shown = [m.content for m in _append_only(asked + results)[2:]]
+    assert shown[0] == "created m-1" and shown[-1] == "r" * 60000
+    assert "you have not seen it" in shown[1] and "you have not seen it" in shown[2]
+    # It stays one the model did not see, also after later steps.
+    later = _append_only(asked + results + [AIMessage(content="", tool_calls=[{**calls[0], "id": "c9"}])])
+    assert [m.content for m in later[2:6]] == shown
 
 
 def _status_error(status, body):
@@ -3109,6 +3216,10 @@ def test_terminal_names_the_real_failure(monkeypatch):
                 "code": "ModelFactory.Down",
                 "message": "数据库不可用",
             }
+            # Read again later it says the same.
+            run_id = parse_sse(response.text)[0][1]["run_id"]
+            kept = await client.get(f"{URL}/{run_id}", headers={**AUTH, "Accept-Language": "zh-CN"})
+            assert kept.json()["error"] == terminal["error"]
 
     asyncio.run(run())
 
@@ -4041,3 +4152,14 @@ def test_project_chat_scope_and_continuation(monkeypatch, professional_edition):
     finally:
         builtin_tools.unregister(provider.name)
         extension.reset()
+
+
+def test_steps_that_wait_are_told_in_the_order_they_were_called():
+    from langgraph.types import Interrupt
+
+    public = PublicChat("run", None)
+    called = [{"name": "save", "args": {}, "id": id_} for id_ in ("b", "a")]
+    list(public.updates({"model": {"messages": [AIMessage("", id="m", tool_calls=called)]}}))
+    for id_ in ("a", "b"):
+        list(public.updates({"__interrupt__": (Interrupt(value={"item_id": id_}, id=f"i-{id_}"),)}))
+    assert [item.value["item_id"] for item in public.interrupts] == ["b", "a"]

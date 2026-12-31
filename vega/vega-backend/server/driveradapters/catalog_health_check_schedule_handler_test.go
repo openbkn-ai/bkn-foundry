@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
@@ -34,7 +33,7 @@ func setupCatalogHealthCheckScheduleHandlerTest(t *testing.T) (*gin.Engine, *vmo
 	ctrl := gomock.NewController(t)
 	cs := vmock.NewMockCatalogService(ctrl)
 	hcss := vmock.NewMockCatalogHealthCheckScheduleService(ctrl)
-	handler := MockNewRestHandler(&common.AppSetting{}, nil, cs, nil, nil, nil, nil, nil, nil, nil)
+	handler := MockNewRestHandler(nil, cs, nil, nil, nil, nil, nil, nil, nil)
 	handler.hcss = hcss
 	handler.RegisterPublic(engine)
 	return engine, cs, hcss

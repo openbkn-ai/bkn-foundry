@@ -10,6 +10,7 @@ import (
 
 	"github.com/mohae/deepcopy"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
@@ -37,18 +38,15 @@ func (rs *resourceService) previewAPIResource(ctx context.Context, req *interfac
 		return nil, apiResourceServiceUnavailable(ctx)
 	}
 	if req.ID == "" {
-		allowed, catalog, err := rs.cs.CheckCatalogPermission(ctx, req.CatalogID,
+		catalog, err := rs.cs.GetAuthorizedCatalog(ctx, req.CatalogID,
 			[]string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true)
 		if err != nil {
 			return nil, err
 		}
-		if !allowed {
-			return nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden)
-		}
 		if catalog == nil || (req.Builtin != nil && *req.Builtin) != catalog.Builtin {
 			return nil, invalidAPIResourceError(ctx, "resource built_in must match its catalog built_in value")
 		}
-		return service.Preview(ctx, nil, req)
+		return service.Preview(ctx, nil, req, catalog)
 	}
 	if err := rs.ps.CheckPermission(ctx, interfaces.PermissionResource{
 		Type: interfaces.AUTH_RESOURCE_TYPE_RESOURCE, ID: req.ID,
@@ -69,7 +67,11 @@ func (rs *resourceService) previewAPIResource(ctx context.Context, req *interfac
 	if current.CatalogID != req.CatalogID || current.Category != interfaces.ResourceCategoryAPI {
 		return nil, invalidAPIResourceError(ctx, "preview requires the saved API resource in its catalog")
 	}
-	return service.Preview(ctx, current, req)
+	catalog, err := rs.cs.InternalGetByID(ctx, current.CatalogID, true)
+	if err != nil {
+		return nil, err
+	}
+	return service.Preview(ctx, current, req, catalog)
 }
 
 // PrepareAPIResourceCreate 将 API 保存准备委托给扩展。
@@ -90,6 +92,9 @@ func PrepareAPIResourceUpdate(ctx context.Context, current *interfaces.Resource,
 
 // QueryAPIResource 将一次无会话 API 查询委托给扩展。
 func QueryAPIResource(ctx context.Context, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Query data")
+	defer span.End()
+
 	if service := GetAPIResourceService(); service != nil {
 		return service.Query(ctx, res, params)
 	}

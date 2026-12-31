@@ -1269,7 +1269,11 @@ func (c *OpenSearchConnector) exactMatchName(originalName string, schemaDefiniti
 			return featurePhysicalFieldName(prop.OriginalName, feature.FeatureName, interfaces.LocalIndexKeywordSubfieldName), nil
 		}
 	}
-	return "", interfaces.NewConditionBuildError("text field %s has no keyword feature; re-save the resource configuration and rebuild the local index, or use match", originalName)
+	return "", missingKeywordFieldError(originalName)
+}
+
+func missingKeywordFieldError(originalName string) error {
+	return interfaces.NewConditionBuildError("text field %s has no keyword feature; re-save the resource configuration and rebuild the local index, or use match", originalName)
 }
 
 // validateKeywordValues 使用物理字段配置校验，超限错误保留调用方请求的字段名。

@@ -36,6 +36,9 @@ var (
 	// prevent the service from starting.
 	ErrConnectorUnavailable = errors.New("connector unavailable in this binary")
 
+	// ErrConnectorNotTable indicates that a registered connector cannot serve SQL.
+	ErrConnectorNotTable = errors.New("connector does not implement TableConnector")
+
 	// ErrConnectorEntitlementDenied indicates that the connector implementation
 	// exists in this binary but requires an edition unavailable to this process.
 	ErrConnectorEntitlementDenied = errors.New("connector entitlement denied")
@@ -317,9 +320,11 @@ func (cf *connectorFactory) ConvertSQLFilterCondition(tp string, condition inter
 		return nil, fmt.Errorf("connector %s is disabled: %w", tp, ErrConnectorDisabled)
 	}
 	converter, ok := connector.(interfaces.TableConnector)
-	if !ok || source == nil || (source.Category != interfaces.ResourceCategoryTable &&
-		source.Category != interfaces.ResourceCategoryLogicalView) {
-		return nil, interfaces.NewConditionBuildError("SQL filter conversion requires a table connector and a table or logical view source")
+	if !ok {
+		return nil, fmt.Errorf("connector %s: %w", tp, ErrConnectorNotTable)
+	}
+	if source == nil || (source.Category != interfaces.ResourceCategoryTable && source.Category != interfaces.ResourceCategoryLogicalView) {
+		return nil, interfaces.NewConditionBuildError("SQL filter conversion requires a table or logical view source")
 	}
 	// 视图的直接投影列以公开列名携带原生元数据，计算列可以没有对应的源列。
 	columns, err := table.ColumnMetadata(source)

@@ -21,15 +21,20 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/domain/service"
+	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/drivenadapter/feishu"
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/drivenadapter/mariadb"
+	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/drivenadapter/safe"
+	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/drivenadapter/smtp"
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/drivenadapter/token"
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/driveradapter/api"
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/driveradapter/job"
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/driveradapter/metrics"
+	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/port/driven"
 )
 
 const (
 	firstCleanDelay = time.Minute
+	sendInterval    = 5 * time.Second
 	shutdownTimeout = 10 * time.Second
 )
 
@@ -45,6 +50,7 @@ type App struct {
 	db      *sql.DB
 	server  *http.Server
 	cleaner *job.Cleaner
+	sender  *job.Sender // nil when no channel is configured
 	cancel  context.CancelFunc
 }
 
@@ -75,12 +81,25 @@ func Boot(opts Options) (*App, error) {
 		TrashRetention: cfg.TrashRetention,
 		CleanBatch:     cfg.CleanBatch,
 	}
+	channels, err := outboundChannels(cfg)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("configuration: %w", err)
+	}
+	svc.Channels, svc.StudioURL = channels, cfg.StudioURL
+	svc.DefaultLocale = cfg.DefaultLocale
+	svc.Directory = safe.New(cfg.BknSafeURL, cfg.IntrospectTimeout)
 	registry := metrics.New(cfg.MetricSources)
 	gin.SetMode(gin.ReleaseMode)
 	handler := api.New(api.Options{Inbox: svc, Publishing: svc, Metrics: registry, Ready: store.Ping})
+	var sender *job.Sender
+	if len(channels) > 0 {
+		sender = &job.Sender{Delivering: svc, Metrics: registry, Interval: sendInterval}
+	}
 	return &App{
-		cfg: cfg,
-		db:  db,
+		sender: sender,
+		cfg:    cfg,
+		db:     db,
 		server: &http.Server{
 			Addr:              cfg.HTTPAddr,
 			Handler:           handler,
@@ -91,6 +110,25 @@ func Boot(opts Options) (*App, error) {
 		},
 		cleaner: &job.Cleaner{Cleaning: svc, Metrics: registry, Interval: cfg.CleanInterval, FirstDelay: firstCleanDelay},
 	}, nil
+}
+
+// outboundChannels are the channels the configuration completes.
+func outboundChannels(cfg Config) ([]driven.Channel, error) {
+	var channels []driven.Channel
+	if cfg.StudioURL == "" {
+		return channels, nil
+	}
+	if cfg.SMTP.Host != "" && cfg.SMTP.From != "" {
+		email, err := smtp.New(cfg.SMTP)
+		if err != nil {
+			return nil, fmt.Errorf("NOTIFY_SMTP_FROM: %w", err)
+		}
+		channels = append(channels, email)
+	}
+	if cfg.FeishuAppID != "" && cfg.FeishuAppSecret != "" {
+		channels = append(channels, feishu.New(cfg.FeishuBaseURL, cfg.FeishuAppID, cfg.FeishuAppSecret))
+	}
+	return channels, nil
 }
 
 // Addr is the configured listen address.
@@ -105,6 +143,9 @@ func (a *App) Run() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	go a.cleaner.Run(ctx)
+	if a.sender != nil {
+		go a.sender.Run(ctx)
+	}
 	slog.Info("bkn-notify listening", "addr", listener.Addr().String())
 	err = a.server.Serve(listener)
 	cancel()

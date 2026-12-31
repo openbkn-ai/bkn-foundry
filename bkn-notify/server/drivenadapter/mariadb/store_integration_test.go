@@ -51,7 +51,8 @@ func openTestDB(t *testing.T) *sql.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	createTables(t, db)
-	for _, table := range []string{"bkn_notify_notification", "bkn_notify_key", "bkn_notify_merge_lock"} {
+	for _, table := range []string{"bkn_notify_notification", "bkn_notify_key", "bkn_notify_merge_lock",
+		"bkn_notify_outbound", "bkn_notify_channel_setting"} {
 		if _, err := db.Exec("TRUNCATE TABLE " + table); err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +63,7 @@ func openTestDB(t *testing.T) *sql.DB {
 func createTables(t *testing.T, db *sql.DB) {
 	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
-	path := filepath.Join(filepath.Dir(file), "../../../../migrations/bkn-notify/mariadb/0.3.0/init.sql")
+	path := filepath.Join(filepath.Dir(file), "../../../../migrations/bkn-notify/mariadb/0.3.1/init.sql")
 	script, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -645,3 +646,80 @@ func TestListSearch(t *testing.T) {
 		t.Fatalf("search with filters: inbox %q, trash %q", keysOf(inbox.Entries), keysOf(trash.Entries))
 	}
 }
+
+// The outbound statements: queueing in the publishing transaction, moving a
+// pending send to the repeat that replaces its notification, and one claim
+// per due send.
+func TestOutboundSends(t *testing.T) {
+	svc, store, _, c := newService(t)
+	ctx := context.Background()
+	if err := store.SaveChannelMode(ctx, "u1", entity.ChannelEmail, entity.ModeAll, "en-US", c.Now()); err != nil {
+		t.Fatal(err)
+	}
+	modes, err := store.ChannelModes(ctx, "u1")
+	if err != nil || modes[entity.ChannelEmail] != entity.ModeAll {
+		t.Fatalf("modes %v, %v", modes, err)
+	}
+	// A save without a language keeps the stored one.
+	if err := store.SaveChannelMode(ctx, "u1", entity.ChannelEmail, entity.ModeAll, "", c.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for user, want := range map[string]string{"u1": "en-US", "u2": ""} {
+		if locale, err := store.ChannelLocale(ctx, user, entity.ChannelEmail); err != nil || locale != want {
+			t.Fatalf("locale of %s: %q, %v", user, locale, err)
+		}
+	}
+	svc.Channels = []driven.Channel{emailStub{}}
+	p := publication("1", "u1", "u2")
+	p.TodoReminder = false
+	mustPublish(t, svc, p)
+	p.DedupKey = "2"
+	mustPublish(t, svc, p)
+
+	due, err := store.DueDeliveries(ctx, c.Now(), 10)
+	if err != nil || len(due) != 1 || due[0].RecipientID != "u1" {
+		t.Fatalf("due %+v, %v", due, err)
+	}
+	n, found, err := store.FindNotification(ctx, due[0].NotificationID)
+	if err != nil || !found || n.DedupKey != "2" {
+		t.Fatalf("the pending send points at %+v, %v, %v", n, found, err)
+	}
+	for _, want := range []bool{true, false} {
+		claimed, err := store.ClaimDelivery(ctx, due[0].ID, c.Now(), c.Now().Add(time.Minute))
+		if err != nil || claimed != want {
+			t.Fatalf("claimed %v, %v; want %v", claimed, err, want)
+		}
+	}
+	if err := store.HoldDelivery(ctx, due[0].ID, c.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RetryDelivery(ctx, due[0].ID, 2, c.Now()); err != nil {
+		t.Fatal(err)
+	}
+	due, err = store.DueDeliveries(ctx, c.Now(), 10)
+	if err != nil || len(due) != 1 || !due[0].Digest || due[0].Attempts != 2 {
+		t.Fatalf("held and retried %+v, %v", due, err)
+	}
+	sentAt := c.Now()
+	if err := store.FinishDelivery(ctx, due[0].ID, entity.DeliverySent, &sentAt); err != nil {
+		t.Fatal(err)
+	}
+	count, oldest, err := store.SentSince(ctx, "u1", entity.ChannelEmail, sentAt.Add(-time.Hour))
+	if err != nil || count != 1 || !oldest.Equal(sentAt) {
+		t.Fatalf("sent since: %d at %v, %v", count, oldest, err)
+	}
+	if count, _, err = store.SentSince(ctx, "u2", entity.ChannelEmail, sentAt.Add(-time.Hour)); err != nil || count != 0 {
+		t.Fatalf("nothing sent: %d, %v", count, err)
+	}
+	c.add(200 * 24 * time.Hour)
+	cleaned, err := svc.CleanExpired(ctx)
+	if err != nil || cleaned.Deliveries != 1 {
+		t.Fatalf("cleaned %+v, %v", cleaned, err)
+	}
+}
+
+type emailStub struct{}
+
+func (emailStub) Name() entity.Channel                               { return entity.ChannelEmail }
+func (emailStub) Address(entity.Contact) string                      { return "" }
+func (emailStub) Send(context.Context, string, entity.Message) error { return nil }

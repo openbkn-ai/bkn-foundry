@@ -57,6 +57,7 @@ func TestResourceServicePreviewAPI(t *testing.T) {
 				extension := vmock.NewMockAPIResourceService(ctrl)
 				SetAPIResourceService(extension)
 				var current *interfaces.Resource
+				catalog := &interfaces.Catalog{ID: draft.CatalogID, Enabled: true, Category: interfaces.ConnectorCategoryAPI}
 				if tc.edit {
 					draft.ID = "api-resource"
 					var permissionErr error
@@ -76,11 +77,19 @@ func TestResourceServicePreviewAPI(t *testing.T) {
 						ra.EXPECT().GetByID(gomock.Any(), nil, draft.ID).Return(current, nil)
 					}
 				} else {
-					cs.EXPECT().CheckCatalogPermission(ctx, draft.CatalogID, []string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true).
-						Return(tc.permission, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: draft.CatalogID}}, nil)
+					expected := cs.EXPECT().GetAuthorizedCatalog(ctx, draft.CatalogID, []string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true)
+					if tc.permission {
+						expected.Return(catalog, nil)
+					} else {
+						expected.Return(nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden))
+					}
 				}
 				if tc.status == http.StatusOK {
-					extension.EXPECT().Preview(ctx, current, draft).DoAndReturn(func(_ context.Context, saved *interfaces.Resource, _ *interfaces.CreateResourceRequest) (*interfaces.ResourcePreview, error) {
+					if tc.edit {
+						cs.EXPECT().InternalGetByID(ctx, draft.CatalogID, true).Return(catalog, nil)
+					}
+					extension.EXPECT().Preview(ctx, current, draft, catalog).DoAndReturn(func(_ context.Context, saved *interfaces.Resource, _ *interfaces.CreateResourceRequest, executionCatalog *interfaces.Catalog) (*interfaces.ResourcePreview, error) {
+						assert.Same(t, catalog, executionCatalog)
 						if tc.edit {
 							require.NotNil(t, saved.APIDefinition)
 							require.NotNil(t, saved.APIDefinition.Request)

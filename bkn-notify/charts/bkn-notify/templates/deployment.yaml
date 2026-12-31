@@ -31,9 +31,33 @@ spec:
                 name: {{ .Release.Name }}-config
             - secretRef:
                 name: {{ .Release.Name }}-secrets
-          {{- with .Values.extraEnv }}
+          {{- /* nil-safe: helm upgrade --reuse-values from a release without outbound */}}
+          {{- $outbound := .Values.outbound | default dict }}
+          {{- $email := ($outbound.email | default dict).passwordSecret | default dict }}
+          {{- $feishu := ($outbound.feishu | default dict).appSecret | default dict }}
+          {{- if or $email.name $feishu.name .Values.extraEnv }}
           env:
+            {{- with $email }}
+            {{- if .name }}
+            - name: NOTIFY_SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .name }}
+                  key: {{ .key }}
+            {{- end }}
+            {{- end }}
+            {{- with $feishu }}
+            {{- if .name }}
+            - name: NOTIFY_FEISHU_APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .name }}
+                  key: {{ .key }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
           ports:
             - name: http

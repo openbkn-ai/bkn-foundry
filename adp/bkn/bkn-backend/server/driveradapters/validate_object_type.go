@@ -102,6 +102,11 @@ func ValidateObjectType(ctx context.Context, objectType *interfaces.ObjectType, 
 		return err
 	}
 
+	// Validate the Dataset the save is asked to make.
+	if err := object_type.ValidateNewDataset(ctx, objectType); err != nil {
+		return err
+	}
+
 	// Validate logic properties.
 	if err := validateObjectTypeLogicProperties(ctx, objectType, strictMode); err != nil {
 		return err
@@ -135,7 +140,7 @@ func validateObjectTypeBasicInfo(ctx context.Context, objectType *interfaces.Obj
 
 // validateObjectTypeDataSource validates an object type data source; only resource is supported.
 func validateObjectTypeDataSource(ctx context.Context, objectType *interfaces.ObjectType) error {
-	if objectType.DataSource == nil || objectType.DataSource.Type == "" {
+	if objectType.DataSource == nil || objectType.DataSource.Type == "" && !object_type.WantsNewDataset(objectType) {
 		return nil
 	}
 	if objectType.DataSource.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE {
@@ -288,6 +293,10 @@ func validateObjectTypeLogicProperties(ctx context.Context, objectType *interfac
 	}
 
 	for _, prop := range objectType.LogicProperties {
+		if prop.DataSource != nil {
+			// Only the object type's own data source asks for a Dataset; it is never stored.
+			prop.DataSource.CatalogID = ""
+		}
 		// Validate the property name. Its rule differs from ID validation and permits uppercase letters.
 		if err := ValidatePropertyName(ctx, prop.Name); err != nil {
 			return err

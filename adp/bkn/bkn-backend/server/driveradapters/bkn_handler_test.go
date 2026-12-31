@@ -556,6 +556,70 @@ func Test_BKNRestHandler_UploadBKN(t *testing.T) {
 			So(w.Result().StatusCode, ShouldEqual, http.StatusBadRequest)
 		})
 
+		Convey("An upload asks to keep stored bindings and to create Datasets\n", func() {
+			for query, want := range map[string]struct {
+				keep   bool
+				create *interfaces.KNNewDatasets
+			}{
+				"":                                         {keep: true},
+				"?import_mode=replace":                     {},
+				"?binding_policy=detach":                   {},
+				"?new_datasets=true":                       {keep: true, create: &interfaces.KNNewDatasets{}},
+				"?new_datasets=true&catalog_id=cat1":       {keep: true, create: &interfaces.KNNewDatasets{CatalogID: "cat1"}},
+				"?new_datasets=true&import_mode=replace":   {keep: true, create: &interfaces.KNNewDatasets{}},
+				"?new_datasets=true&binding_policy=detach": {create: &interfaces.KNNewDatasets{}},
+				"?new_datasets=false":                      {keep: true},
+			} {
+				var got *interfaces.KN
+				kns.EXPECT().CreateKN(gomock.Any(), gomock.Any(), interfaces.ImportMode_Overwrite, false).
+					DoAndReturn(func(_ context.Context, kn *interfaces.KN, _ string, _ bool) (string, error) {
+						got = kn
+						return "kn1", nil
+					})
+				cbs.EXPECT().BindingIDs(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().Return(nil, nil)
+				cbs.EXPECT().ReplaceCapabilitiesTx(gomock.Any(), nil, "kn1", gomock.Any(), gomock.Any()).AnyTimes().
+					Return(&interfaces.CapabilityImportReport{}, nil, nil)
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, newMultipartRequest(t, url+query, "test.tar", newDraftBKNTar(t)))
+
+				So(w.Code, ShouldEqual, http.StatusOK)
+				So(got.KeepDataBindings, ShouldEqual, want.keep)
+				So(got.NewDatasets, ShouldResemble, want.create)
+				var body map[string]any
+				So(json.Unmarshal(w.Body.Bytes(), &body), ShouldBeNil)
+				_, listed := body["datasets"]
+				So(listed, ShouldEqual, want.create != nil)
+			}
+		})
+
+		Convey("Lists the Datasets an upload created\n", func() {
+			kns.EXPECT().CreateKN(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, kn *interfaces.KN, _ string, _ bool) (string, error) {
+					kn.NewDatasets.Created = []*interfaces.NewDataset{{ID: "ds1", Name: "采购单", CatalogID: "cat1",
+						CatalogName: "采购", ObjectTypeID: "draft-object", ObjectTypeName: "Draft Object"}}
+					return "kn1", nil
+				})
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, newMultipartRequest(t, url+"?new_datasets=true", "test.tar", newDraftBKNTar(t)))
+
+			So(w.Code, ShouldEqual, http.StatusOK)
+			So(w.Body.String(), ShouldContainSubstring, `"datasets":[{"id":"ds1","name":"采购单","catalog_id":"cat1",`+
+				`"catalog_name":"采购","object_type_id":"draft-object","object_type_name":"Draft Object"}]`)
+		})
+
+		Convey("Refuses unclear requests for new Datasets\n", func() {
+			for query, want := range map[string]string{
+				"?new_datasets=maybe":                 "new_datasets",
+				"?catalog_id=cat1":                    "new_datasets=true",
+				"?new_datasets=false&catalog_id=cat1": "new_datasets=true",
+			} {
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, newMultipartRequest(t, url+query, "test.tar", newValidBKNTar(t)))
+				So(w.Code, ShouldEqual, http.StatusBadRequest)
+				So(w.Body.String(), ShouldContainSubstring, want)
+			}
+		})
+
 		Convey("Failed when binding_policy is invalid\n", func() {
 			req := newMultipartRequest(t, url+"?binding_policy=copy", "test.tar", newValidBKNTar(t))
 			w := httptest.NewRecorder()

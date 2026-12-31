@@ -29,7 +29,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/mock/gomock"
 
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
@@ -60,7 +59,7 @@ func setupResourceDataHandlerTest(
 		}).AnyTimes()
 	ds := vmock.NewMockDatasetService(mockCtrl)
 	rds := vmock.NewMockResourceDataService(mockCtrl)
-	handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, ds, nil, nil, nil, rds)
+	handler := MockNewRestHandler(nil, nil, rs, nil, ds, nil, nil, nil, rds)
 	handler.RegisterPublic(engine)
 	return engine, rs, ds, rds
 }
@@ -495,7 +494,7 @@ func TestResourceDataOperationsDoNotRequireViewDetail(t *testing.T) {
 				result = &interfaces.ResourceDataQueryResult{Entries: []map[string]any{}}
 			}
 			rds.EXPECT().QueryByID(gomock.Any(), "res-1", gomock.Any()).Return(result, "", queryErr)
-			handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, nil, nil, nil, nil, rds)
+			handler := MockNewRestHandler(nil, nil, rs, nil, nil, nil, nil, nil, rds)
 			handler.RegisterPublic(engine)
 
 			req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data", strings.NewReader(`{"paging":{"mode":"single","offset":0,"limit":2},"need_total":true}`))
@@ -525,7 +524,7 @@ func TestResourceDataOperationsDoNotRequireViewDetail(t *testing.T) {
 		rs.EXPECT().CheckResourcePermission(gomock.Any(), "res-1", interfaces.OPERATION_TYPE_DATA_WRITE).Return(nil)
 		rs.EXPECT().InternalGetByID(gomock.Any(), gomock.Nil(), "res-1").Return(resource, nil)
 		ds.EXPECT().CreateDocument(gomock.Any(), resource, gomock.Any()).Return("doc-1", nil)
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, ds, nil, nil, nil, nil)
+		handler := MockNewRestHandler(nil, nil, rs, nil, ds, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data", strings.NewReader(`{"name":"row"}`))
@@ -968,7 +967,7 @@ func TestResourceDataRestHandlerPutResourceData(t *testing.T) {
 		rs := vmock.NewMockResourceService(ctrl)
 		ds := vmock.NewMockDatasetService(ctrl)
 		engine := gin.New()
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, ds, nil, nil, nil, nil)
+		handler := MockNewRestHandler(nil, nil, rs, nil, ds, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 		resource := sampleDatasetResource()
 		gomock.InOrder(
@@ -1066,7 +1065,7 @@ func TestResourceDataRestHandlerPutResourceData(t *testing.T) {
 		rs := vmock.NewMockResourceService(ctrl)
 		ds := vmock.NewMockDatasetService(ctrl)
 		engine := gin.New()
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, ds, nil, nil, nil, nil)
+		handler := MockNewRestHandler(nil, nil, rs, nil, ds, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 		rs.EXPECT().CheckResourcePermission(gomock.Any(), "res-1", interfaces.OPERATION_TYPE_DATA_WRITE).Return(httperrors.NewHTTPError(context.Background(), 403, httperrors.PublicError_Forbidden))
 		req := httptest.NewRequest(http.MethodPut, "/api/vega-backend/in/v1/resources/res-1/data", strings.NewReader(`{"entries":`))

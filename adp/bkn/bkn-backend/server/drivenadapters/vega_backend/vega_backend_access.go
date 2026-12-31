@@ -138,8 +138,50 @@ func (vba *vegaBackendAccess) CreateCatalog(ctx context.Context, req *interfaces
 	return &catalog, nil
 }
 
+func (vba *vegaBackendAccess) ListLogicalCatalogs(ctx context.Context) ([]*interfaces.Catalog, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: List logical catalogs")
+	defer span.End()
+	httpURL := vba.baseUrl + "/catalogs"
+	traceRequest(span, http.MethodGet, httpURL)
+	var found struct {
+		Entries []*interfaces.Catalog `json:"entries"`
+	}
+	_, err := vba.call(ctx, span, "ListLogicalCatalogs", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, url.Values{
+			"type": []string{interfaces.CatalogTypeLogical}, "limit": []string{"-1"},
+		}, headers)
+	}, &found, http.StatusOK)
+	return found.Entries, err
+}
+
+func (vba *vegaBackendAccess) DeleteCatalog(ctx context.Context, id string) error {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Delete catalog")
+	defer span.End()
+	span.SetAttributes(attr.Key("catalog_id").String(id))
+	httpURL := vba.baseUrl + "/catalogs/" + url.PathEscape(id)
+	traceRequest(span, http.MethodDelete, httpURL)
+	_, err := vba.call(ctx, span, "DeleteCatalog", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.DeleteNoUnmarshal(ctx, httpURL, headers)
+	}, nil, http.StatusNoContent, http.StatusOK)
+	return err
+}
+
 type resourceEntries struct {
 	Entries []*interfaces.VegaResource `json:"entries"`
+}
+
+func (vba *vegaBackendAccess) ListDatasets(ctx context.Context) ([]*interfaces.VegaResource, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: List Datasets")
+	defer span.End()
+	httpURL := vba.resourceBaseURL(false)
+	traceRequest(span, http.MethodGet, httpURL)
+	var found resourceEntries
+	_, err := vba.call(ctx, span, "ListDatasets", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, url.Values{
+			"category": []string{interfaces.ResourceCategoryDataset}, "limit": []string{"-1"},
+		}, headers)
+	}, &found, http.StatusOK)
+	return found.Entries, err
 }
 
 func (vba *vegaBackendAccess) GetResourceByID(ctx context.Context, id string) (*interfaces.VegaResource, error) {
@@ -285,7 +327,7 @@ func (vba *vegaBackendAccess) call(ctx context.Context, span trace.Span, name st
 	case *transportFailure:
 		return status, errors.New("vega dependency request failed")
 	case *interfaces.VegaRefusal:
-		return status, &interfaces.VegaStatusError{Operation: name, HTTPStatus: status}
+		return status, &interfaces.VegaStatusError{Operation: name, HTTPStatus: status, Details: refusalDetails(body)}
 	default:
 		return status, err
 	}
@@ -298,6 +340,21 @@ func (vba *vegaBackendAccess) call(ctx context.Context, span trace.Span, name st
 	}
 	oteltrace.AddHttpAttrs4Ok(span, status)
 	return status, nil
+}
+
+// refusalDetails is the reason in Vega's error answer, or empty when it gives none.
+func refusalDetails(body []byte) string {
+	var answer struct {
+		Details json.RawMessage `json:"error_details"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(answer.Details, &text) != nil {
+		return string(answer.Details)
+	}
+	return text
 }
 
 // read sends a resource read as `as` and decodes Vega's answer into out when
@@ -444,6 +501,30 @@ func dependencyKindForStatus(status int) interfaces.DependencyErrorKind {
 	default:
 		return interfaces.DependencyDownstreamError
 	}
+}
+
+// HasResourceNamed looks a name up in a catalog. Vega's name filter finds every name that contains
+// the given one, so the names are compared here.
+func (vba *vegaBackendAccess) HasResourceNamed(ctx context.Context, catalogID, name string) (bool, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Find resource by name")
+	defer span.End()
+	span.SetAttributes(attr.Key("catalog_id").String(catalogID))
+	httpURL := vba.resourceBaseURL(false)
+	traceRequest(span, http.MethodGet, httpURL)
+	var found resourceEntries
+	if _, err := vba.call(ctx, span, "HasResourceNamed", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, url.Values{
+			"catalog_id": []string{catalogID}, "name": []string{name}, "limit": []string{"-1"},
+		}, headers)
+	}, &found, http.StatusOK); err != nil {
+		return false, err
+	}
+	for _, resource := range found.Entries {
+		if resource.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (vba *vegaBackendAccess) CreateResource(ctx context.Context, req *interfaces.VegaResource) error {

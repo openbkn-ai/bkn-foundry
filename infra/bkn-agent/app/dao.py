@@ -411,7 +411,7 @@ async def update_shared_agent(
     if not row:
         return None
     if "model" in changes:
-        row.f_model = changes["model"]
+        row.f_model = changes["model"] or ""  # null: the platform default, too
     if "limits" in changes:
         row.f_limits = changes["limits"]
     if "status" in changes:
@@ -1182,6 +1182,64 @@ async def begin_execution(session: AsyncSession, run_id: str) -> bool:
     )
     await session.commit()
     return result.rowcount == 1
+
+
+async def pause_execution(session: AsyncSession, run_id: str, paused: dict) -> None:
+    """Keep a run that waits for its user, with what it needs to continue.
+    recover_stale_tasks leaves it alone: its state is in the checkpointer."""
+    row = await session.get(TaskRow, run_id, with_for_update=True)
+    if row and row.f_status in ("pending", "running"):
+        row.f_input = {**(row.f_input or {}), "paused": paused}
+        row.f_status = "paused"
+        row.f_update_time = _now_ms()
+    await session.commit()
+
+
+async def continue_execution(session: AsyncSession, run_id: str) -> bool:
+    """Take a paused run back into running; False when it no longer waits."""
+    result = await session.execute(
+        update(TaskRow)
+        .where(TaskRow.f_task_id == run_id, TaskRow.f_status == "paused")
+        .values(f_status="running", f_update_time=_now_ms())
+    )
+    await session.commit()
+    return result.rowcount == 1
+
+
+async def paused_execution(session: AsyncSession, thread_id: str) -> Optional[TaskRow]:
+    """The run of a thread that waits for its user; a thread has at most one."""
+    return (
+        await session.execute(
+            select(TaskRow)
+            .where(TaskRow.f_parent_thread_id == thread_id, TaskRow.f_status == "paused")
+            .order_by(TaskRow.f_create_time.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def drop_paused_executions(
+    session: AsyncSession, thread_id: str, run_id: Optional[str] = None
+) -> None:
+    """End the runs of a thread that wait for a user who moved on (one run, or
+    all of them). The caller commits."""
+    # Read first and update by key: an update over a thread without any locks the gap in
+    # the index, and two threads that start at once then wait for each other's insert.
+    waiting = (
+        await session.execute(
+            select(TaskRow.f_task_id).where(
+                TaskRow.f_parent_thread_id == thread_id,
+                TaskRow.f_status == "paused",
+                *([TaskRow.f_task_id == run_id] if run_id else []),
+            )
+        )
+    ).scalars().all()
+    if waiting:
+        await session.execute(
+            update(TaskRow)
+            .where(TaskRow.f_task_id.in_(waiting), TaskRow.f_status == "paused")
+            .values(f_status="failed", f_failure_detail="cancelled", f_update_time=_now_ms())
+        )
 
 
 async def put_prompt_translation(

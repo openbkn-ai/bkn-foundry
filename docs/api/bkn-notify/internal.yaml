@@ -191,6 +191,22 @@ components:
           type: boolean
           default: false
           description: Set only when the item is already in the todo count of the top bar.
+        channels:
+          type: array
+          maxItems: 2
+          items:
+            type: string
+            enum: [email, feishu]
+          description: |
+            Channels the recipient asked to be reminded on. A channel a
+            recipient set to `todo` also gets this notification; one they left
+            off gets nothing. Set it only on a notification to the user who
+            asked, never on one to someone else. Without the field, each
+            recipient's own settings apply.
+
+            What leaves the platform is `fallback_title` and `link` only,
+            never `params`. A repeat that merged into an earlier notification
+            is not sent again.
     Closing:
       type: object
       required: [source, dedup_key]

@@ -548,9 +548,9 @@ class ExecutionOut(BaseModel):
     run_id: str
     agent_id: str
     thread_id: str
-    status: Literal["pending", "running", "succeeded", "failed", "cancelled"]
+    status: Literal["pending", "running", "paused", "succeeded", "failed", "cancelled"]
     result: Optional[dict[str, Any]] = None
-    error: Optional[dict[str, str]] = None
+    error: Optional[dict[str, Any]] = None
 
 
 class ChatRequest(BaseModel):
@@ -745,6 +745,15 @@ class ThreadMessage(BaseModel):
     role: Literal["user", "assistant", "tool"]
     content: str
     tool_calls: list[str] = Field(default_factory=list)
+    tool_call_ids: list[str] = Field(
+        default_factory=list,
+        description="The ids of `tool_calls`, in their order; on a tool message, the one call it answers.",
+    )
+    is_error: bool = Field(default=False, description="On a tool message: the call failed or was turned down.")
+    run_id: Optional[str] = Field(
+        default=None, description="On a user message: the run it started, when that was kept."
+    )
+    files: list[str] = Field(default_factory=list, description="On a user message: the names of the attached files.")
 
 
 class ThreadOut(BaseModel):
@@ -784,7 +793,8 @@ class TaskOut(BaseModel):
     model_calls: Optional[int] = None
     unmetered_calls: Optional[int] = None
     model_requests: Optional[list[ModelRequestReceipt]] = None
-    status: Literal["pending", "running", "succeeded", "failed"]
+    # paused: an assistant run that waits for its user.
+    status: Literal["pending", "running", "paused", "succeeded", "failed"]
     input: Optional[dict] = None
     output: Optional[str] = None
     failure_detail: Optional[str] = None

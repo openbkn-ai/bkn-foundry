@@ -20,6 +20,8 @@ class ResolvedModel:
     model_id: str
     model_type: str
     model_name: str
+    # What it can read at once, in tokens; None when the catalog does not say.
+    context_tokens: int | None = None
 
 
 async def resolve_authorized_model(model_id: str) -> ResolvedModel:
@@ -61,8 +63,10 @@ async def resolve_authorized_model(model_id: str) -> ResolvedModel:
         or model_name != model_name.strip()
     ):
         raise err(400, "BknAgent.Execution.Unsupported")
+    thousands = data.get("max_model_len")
     return ResolvedModel(
         model_id=model_id,
         model_type=model_type,
         model_name=model_name,
+        context_tokens=thousands * 1000 if isinstance(thousands, int) and thousands > 0 else None,
     )

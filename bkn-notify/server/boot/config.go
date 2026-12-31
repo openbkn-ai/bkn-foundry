@@ -8,12 +8,15 @@ package boot
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/drivenadapter/feishu"
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/drivenadapter/mariadb"
+	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/drivenadapter/smtp"
 )
 
 // DefaultSources are the publishers of the first release. Metrics keep these
@@ -41,6 +44,17 @@ type Config struct {
 	CleanBatch           int
 	MetricSources        []string
 	LogLevel             string
+	// StudioURL is the public address of Studio, which links in outbound
+	// messages start with. Without it, or without a channel's own settings,
+	// that channel is not available.
+	StudioURL string
+	// DefaultLocale is the language of outbound messages for a user with none
+	// stored.
+	DefaultLocale   string
+	SMTP            smtp.Config
+	FeishuAppID     string
+	FeishuAppSecret string
+	FeishuBaseURL   string
 }
 
 // LoadConfig reads the configuration from the environment.
@@ -68,6 +82,22 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		CleanBatch:           r.integer("NOTIFY_CLEAN_BATCH", 1000),
 		MetricSources:        r.list("NOTIFY_METRIC_SOURCES", DefaultSources),
 		LogLevel:             r.str("NOTIFY_LOG_LEVEL", "info"),
+		StudioURL:            strings.TrimRight(r.str("NOTIFY_STUDIO_URL", ""), "/"),
+		DefaultLocale:        r.str("NOTIFY_DEFAULT_LOCALE", "zh-CN"),
+		SMTP: smtp.Config{
+			Host:     r.str("NOTIFY_SMTP_HOST", ""),
+			Port:     r.integer("NOTIFY_SMTP_PORT", 587),
+			User:     r.str("NOTIFY_SMTP_USER", ""),
+			Password: getenv("NOTIFY_SMTP_PASSWORD"),
+			From:     r.str("NOTIFY_SMTP_FROM", ""),
+		},
+		FeishuAppID:     r.str("NOTIFY_FEISHU_APP_ID", ""),
+		FeishuAppSecret: r.str("NOTIFY_FEISHU_APP_SECRET", ""),
+		FeishuBaseURL:   r.str("NOTIFY_FEISHU_BASE_URL", feishu.DefaultBaseURL),
+	}
+	if u, err := url.Parse(cfg.StudioURL); cfg.StudioURL != "" &&
+		(err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
+		r.errs = append(r.errs, fmt.Errorf("NOTIFY_STUDIO_URL %q: an http or https address is needed", cfg.StudioURL))
 	}
 	// The store needs MariaDB 10.10 or later: the search lowers text by a
 	// uca1400 collation, as the platform's bkn-agent migrations already

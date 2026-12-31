@@ -1699,6 +1699,154 @@ func TestOpenSearchRawQueryPreservesCallerOptions(t *testing.T) {
 	}
 }
 
+func TestOpenSearchConnectorExecuteQueryDocValues(t *testing.T) {
+	sortBy := func(field string) []*interfaces.SortField {
+		return []*interfaces.SortField{{Field: field, Direction: "asc"}}
+	}
+	groupBy := func(field string) []*interfaces.GroupByItem {
+		return []*interfaces.GroupByItem{{Property: field}}
+	}
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryIndex,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "search_code", OriginalName: "private_code", Type: interfaces.DataType_String, OriginalType: "keyword",
+				Attributes: map[string]any{"index": true, "doc_values": false}, Filterable: new(true)},
+			{Name: "sort_code", OriginalName: "sort_code", Type: interfaces.DataType_String, OriginalType: "keyword",
+				Attributes: map[string]any{"index": false, "doc_values": true}, Filterable: new(true)},
+			{Name: "title", OriginalName: "title", Type: interfaces.DataType_Text, OriginalType: "text",
+				Attributes: map[string]any{"doc_values": false}, Filterable: new(true),
+				Features: []interfaces.PropertyFeature{
+					{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"doc_values": false}},
+					{FeatureName: "lookup", FeatureType: interfaces.PropertyFeatureType_Keyword},
+				}},
+			{Name: "subtitle", OriginalName: "private_subtitle", Type: interfaces.DataType_Text, OriginalType: "text",
+				Features: []interfaces.PropertyFeature{
+					{FeatureName: "lookup", FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"doc_values": true}},
+				}},
+			{Name: "caption", OriginalName: "private_caption", Type: interfaces.DataType_Text, OriginalType: "text",
+				Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword}}},
+			{Name: "caption.raw", OriginalName: "private_caption.raw", Type: interfaces.DataType_String, OriginalType: "keyword",
+				Attributes: map[string]any{"doc_values": false}},
+			{Name: "title_lookup", OriginalName: "private_alias", Type: interfaces.DataType_String, OriginalType: "alias",
+				Attributes: map[string]any{"path": "title.lookup"}},
+			{Name: "title_raw", OriginalName: "private_raw_alias", Type: interfaces.DataType_String, OriginalType: "alias",
+				Attributes: map[string]any{"path": "title.raw"}},
+			{Name: "code_alias", OriginalName: "private_code_alias", Type: interfaces.DataType_String, OriginalType: "alias",
+				Attributes: map[string]any{"path": "private_code"}},
+		},
+	}
+	resource.SourceMetadata = map[string]any{"mapping": map[string]any{
+		"title": map[string]any{"type": "text", "sub_fields": []any{
+			map[string]any{"name": "raw", "type": "keyword", "attributes": map[string]any{"doc_values": true}},
+			map[string]any{"name": "lookup", "type": "keyword", "attributes": map[string]any{"doc_values": false}},
+		}},
+		"private_subtitle": map[string]any{"type": "text", "sub_fields": []any{
+			map[string]any{"name": "lookup", "type": "keyword", "attributes": map[string]any{"doc_values": false}},
+		}},
+	}}
+	for _, tc := range []struct {
+		name    string
+		params  interfaces.ResourceDataQueryParams
+		cursor  bool
+		invalid string
+		dsl     string
+		mapping any
+	}{
+		{name: "sort indexed keyword", params: interfaces.ResourceDataQueryParams{Sort: sortBy("search_code")}, invalid: "search_code"},
+		{name: "cursor sort indexed keyword", params: interfaces.ResourceDataQueryParams{Sort: sortBy("search_code")}, cursor: true, invalid: "search_code"},
+		{name: "group by indexed keyword", params: interfaces.ResourceDataQueryParams{GroupBy: groupBy("search_code")}, invalid: "search_code"},
+		{name: "count indexed keyword", params: interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "search_code", Aggr: "count"}}, invalid: "search_code"},
+		{name: "group with count on indexed keyword", params: interfaces.ResourceDataQueryParams{GroupBy: groupBy("sort_code"), Aggregation: &interfaces.Aggregation{Property: "search_code", Aggr: "count"}}, invalid: "search_code"},
+		{name: "exact distinct grouped by indexed keyword", params: interfaces.ResourceDataQueryParams{GroupBy: groupBy("search_code"), Aggregation: &interfaces.Aggregation{Property: "sort_code", Aggr: "count_distinct", AllowApproximate: new(false)}}, invalid: "search_code"},
+		{name: "disabled native keyword subfield", params: interfaces.ResourceDataQueryParams{Sort: sortBy("subtitle")}, invalid: "subtitle"},
+		{name: "group by alias to a disabled keyword subfield", params: interfaces.ResourceDataQueryParams{GroupBy: groupBy("title_lookup")}, invalid: "title_lookup"},
+		{name: "cursor sort by alias to a disabled keyword subfield", params: interfaces.ResourceDataQueryParams{Sort: sortBy("title_lookup")}, cursor: true, invalid: "title_lookup"},
+		{name: "disabled projected keyword field", params: interfaces.ResourceDataQueryParams{Sort: sortBy("caption")}, invalid: "caption", mapping: "invalid mapping"},
+		{name: "alias to disabled keyword property", params: interfaces.ResourceDataQueryParams{Sort: sortBy("code_alias")}, invalid: "code_alias"},
+		{name: "sort doc values only keyword using schema", params: interfaces.ResourceDataQueryParams{Sort: sortBy("sort_code")}, dsl: `"sort":[{"sort_code":{"order":"asc"}}]`, mapping: "invalid mapping"},
+		{name: "group by doc values only keyword", params: interfaces.ResourceDataQueryParams{GroupBy: groupBy("sort_code")}, dsl: `"field":"sort_code"`},
+		{name: "sort title by enabled keyword subfield", params: interfaces.ResourceDataQueryParams{Sort: sortBy("title")}, dsl: `"sort":[{"title.raw":{"order":"asc"}}]`},
+		{name: "sort using alias to enabled keyword", params: interfaces.ResourceDataQueryParams{Sort: sortBy("title_raw")}, dsl: `"sort":[{"private_raw_alias":{"order":"asc"}}]`},
+		{name: "group title by enabled keyword subfield", params: interfaces.ResourceDataQueryParams{GroupBy: groupBy("title")}, dsl: `"field":"title.raw"`},
+		{name: "filter title by its first saved keyword subfield", params: interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{Field: "title"}}, dsl: `"term":{"title.raw":"primary"}`},
+		{name: "filter keyword with disabled doc values", params: interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{Field: "search_code"}}, dsl: `"term":{"private_code":"primary"}`},
+		{name: "filter doc values only keyword", params: interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{Field: "sort_code"}}, dsl: `"term":{"sort_code":"primary"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			client, err := newTestOpenSearchClient(t, osclient.Config{
+				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+					requests++
+					status := http.StatusOK
+					var body string
+					switch {
+					case request.Method == http.MethodDelete:
+						body = `{"succeeded":true,"num_freed":1}`
+					case strings.HasSuffix(request.URL.Path, "/point_in_time"):
+						body = `{"pit_id":"snapshot","_shards":{"total":1,"successful":1,"failed":0}}`
+					case tc.invalid != "":
+						status = http.StatusBadRequest
+						body = `{"status":400,"error":{"type":"search_phase_execution_exception","reason":"private source diagnostic"}}`
+					default:
+						query, err := io.ReadAll(request.Body)
+						require.NoError(t, err)
+						assert.Contains(t, string(query), tc.dsl)
+						body = `{` + completeSearchMetadata + `,"hits":{"hits":[{"_id":"doc","_source":{"sort_code":"primary"}}]}}`
+						if len(tc.params.GroupBy) > 0 {
+							body = groupedPage(`[{"key":{"0":"primary"},"doc_count":1}]`, `{"0":"primary"}`)
+							if requests > 2 {
+								body = groupedPage("[]", "")
+							}
+						}
+					}
+					return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				}),
+			})
+			require.NoError(t, err)
+			connector := &OpenSearchConnector{client: client}
+			queryResource := *resource
+			if tc.mapping != nil {
+				queryResource.SourceMetadata = map[string]any{"mapping": tc.mapping}
+			}
+			if cfg := tc.params.FilterCondCfg; cfg != nil {
+				cfg.Operation, cfg.ValueFrom, cfg.Value = filter_condition.OperationEqual, interfaces.ValueFrom_Const, "primary"
+				tc.params.ActualFilterCond, err = filter_condition.NewFilterCondition(t.Context(), cfg,
+					map[string]*interfaces.Property{cfg.Field: findPropertyByName(cfg.Field, resource.SchemaDefinition)})
+				require.NoError(t, err)
+			}
+			var result *interfaces.ResourceDataQueryResult
+			if tc.cursor {
+				var session interfaces.QueryPageSession
+				session, err = connector.OpenIndexRead(t.Context(), "private-index", &queryResource, &tc.params, time.Minute)
+				assert.Nil(t, session)
+				if session != nil {
+					t.Cleanup(func() { assert.NoError(t, session.Close()) })
+				}
+			} else {
+				result, err = connector.ExecuteQuery(t.Context(), "private-index", &queryResource, &tc.params)
+			}
+			if tc.invalid != "" {
+				assert.Nil(t, result)
+				assert.Zero(t, requests, "reject before search or PIT creation")
+				var condition *interfaces.ConditionBuildError
+				require.ErrorAs(t, err, &condition)
+				assert.Equal(t, fmt.Sprintf("field %q has doc values disabled", tc.invalid), condition.Error())
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, result.Entries, 1)
+			if len(tc.params.GroupBy) > 0 {
+				assert.Equal(t, "primary", result.Entries[0][tc.params.GroupBy[0].Property])
+				assert.Equal(t, 4, requests)
+			} else {
+				assert.Equal(t, "primary", result.Entries[0]["sort_code"])
+				assert.Equal(t, 1, requests)
+			}
+		})
+	}
+}
+
 func TestOpenSearchConnectorExecuteQueryPreservesBackendErrors(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {

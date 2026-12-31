@@ -70,6 +70,34 @@ config:
     - workshop
   logLevel: info
 
+# Reminders outside the platform (email, Feishu). Only a title and a link leave
+# it. Everything is empty by default, which leaves the channels unavailable;
+# users turn a configured channel on for themselves.
+outbound:
+  # Public address of Studio, such as https://openbkn.example.com; required by
+  # both channels, as links start with it.
+  studioUrl: ""
+  # Language of the messages, zh-CN or en-US, for a user whose settings were
+  # saved without one.
+  defaultLocale: zh-CN
+  email:
+    # SMTP server; port 465 speaks TLS at once, others use STARTTLS when offered.
+    host: ""
+    port: 587
+    user: ""
+    from: ""
+    # Existing Secret holding the password; empty name for a server without one.
+    passwordSecret:
+      name: ""
+      key: password
+  feishu:
+    # Self-built app with a bot and the permission to read user ids.
+    appId: ""
+    appSecret:
+      name: ""
+      key: appSecret
+    baseUrl: https://open.feishu.cn
+
 extraEnv: []
 
 resources:

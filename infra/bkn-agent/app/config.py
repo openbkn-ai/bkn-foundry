@@ -81,6 +81,44 @@ class Config:
     # An execution stream quiet this long gets an SSE comment line, so a proxy that closes idle
     # connections (60 or 180 seconds) does not cut a run that is still thinking or calling a tool.
     SSE_HEARTBEAT_S = float(_env("BKN_AGENT_SSE_HEARTBEAT_S", "15"))
+    # The time zone the assistant's days begin in: daily usage and daily limits.
+    ASSISTANT_TIMEZONE = _env("BKN_AGENT_ASSISTANT_TIMEZONE", "Asia/Shanghai")
+    # Tokens the assistant may use for one user on one day; 0 sets no limit.
+    ASSISTANT_DAILY_TOKENS = int(_env("BKN_AGENT_ASSISTANT_DAILY_TOKENS", "0"))
+    # Background runs the assistant sends out: at a time for one user and in all, for one
+    # user in a day, in one request, and the limits of one run, not counting the time it waits.
+    ASSISTANT_RUNS_PER_USER = int(_env("BKN_AGENT_ASSISTANT_RUNS_PER_USER", "3"))
+    ASSISTANT_RUNS_TOTAL = int(_env("BKN_AGENT_ASSISTANT_RUNS_TOTAL", "6"))
+    ASSISTANT_RUNS_PER_DAY = int(_env("BKN_AGENT_ASSISTANT_RUNS_PER_DAY", "50"))
+    ASSISTANT_RUNS_PER_REQUEST = int(_env("BKN_AGENT_ASSISTANT_RUNS_PER_REQUEST", "5"))
+    ASSISTANT_RUN_TIMEOUT_S = int(_env("BKN_AGENT_ASSISTANT_RUN_TIMEOUT_S", "300"))
+    ASSISTANT_RUN_TOOL_CALLS = int(_env("BKN_AGENT_ASSISTANT_RUN_TOOL_CALLS", "40"))
+    ASSISTANT_RUN_TOKENS = int(_env("BKN_AGENT_ASSISTANT_RUN_TOKENS", "500000"))
+    # How long an answer waits for the runs it sent out before it leaves them in the background.
+    ASSISTANT_DISPATCH_WAIT_S = float(_env("BKN_AGENT_ASSISTANT_DISPATCH_WAIT_S", "45"))
+    # Schedules a user can have on, how often one looks for due ones, and how often a
+    # condition is looked at.
+    ASSISTANT_SCHEDULES_PER_USER = int(_env("BKN_AGENT_ASSISTANT_SCHEDULES_PER_USER", "10"))
+    ASSISTANT_SCHEDULER_TICK_S = float(_env("BKN_AGENT_ASSISTANT_SCHEDULER_TICK_S", "30"))
+    ASSISTANT_CONDITION_CHECK_S = int(_env("BKN_AGENT_ASSISTANT_CONDITION_CHECK_S", "900"))
+    # The closest two runs of one schedule may follow each other: of a sub-agent, and of improving a network.
+    ASSISTANT_SUBAGENT_MIN_INTERVAL_S = int(_env("BKN_AGENT_ASSISTANT_SUBAGENT_MIN_INTERVAL_S", "3600"))
+    ASSISTANT_OPTIMIZE_MIN_INTERVAL_S = int(_env("BKN_AGENT_ASSISTANT_OPTIMIZE_MIN_INTERVAL_S", "86400"))
+    # Off only when something is wrong with them: watching events and goals, improving networks.
+    ASSISTANT_EVENTS_ENABLED = _env("BKN_AGENT_ASSISTANT_EVENTS_ENABLED", "true").lower() == "true"
+    ASSISTANT_OPTIMIZER_ENABLED = _env("BKN_AGENT_ASSISTANT_OPTIMIZER_ENABLED", "true").lower() == "true"
+    # The model that takes memories out of a conversation; empty for the assistant's own.
+    ASSISTANT_MEMORY_MODEL = _env("BKN_AGENT_ASSISTANT_MEMORY_MODEL", "")
+    ASSISTANT_MESSAGES_PER_DAY = int(_env("BKN_AGENT_ASSISTANT_MESSAGES_PER_DAY", "50"))
+    # Days finished work, confirmations, messages and conversations are kept, and daily usage.
+    ASSISTANT_RETENTION_DAYS = int(_env("BKN_AGENT_ASSISTANT_RETENTION_DAYS", "365"))
+    ASSISTANT_USAGE_RETENTION_DAYS = int(_env("BKN_AGENT_ASSISTANT_USAGE_RETENTION_DAYS", "400"))
+
+    # bkn-notify, for the assistant's notifications; empty turns them off.
+    BKN_NOTIFY_URL = _env("BKN_NOTIFY_URL", "")
+    # The public routes of bkn-backend and Vega, called with the user's own credential.
+    BKN_BACKEND_BASE = _env("BKN_BACKEND_BASE", "http://bkn-backend-svc:13014/api/bkn-backend/v1")
+    VEGA_BACKEND_BASE = _env("VEGA_BACKEND_BASE", "http://vega-backend-svc:13014/api/vega-backend/v1")
 
     # agent-retrieval's internal routes, called as the account that started a
     # run: a background run (a what-if stage) reads its data through the
