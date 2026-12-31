@@ -37,8 +37,11 @@ func seedCatalogOps(t *testing.T, db *gorm.DB, resourceType string, ops ...strin
 }
 
 type ogEntry struct {
-	AccessorID string `json:"accessor_id"`
-	Resource   struct {
+	AccessorType       string `json:"accessor_type"`
+	AccessorName       string `json:"accessor_name"`
+	IncludeDescendants bool   `json:"include_descendants"`
+	AccessorID         string `json:"accessor_id"`
+	Resource           struct {
 		Type string `json:"type"`
 		ID   string `json:"id"`
 	} `json:"resource"`
@@ -50,6 +53,7 @@ type ogEntry struct {
 		PolicySource    string `json:"policy_source"`
 		AuthoritySource string `json:"authority_source"`
 		CreatedBy       string `json:"created_by"`
+		CreatedAt       string `json:"created_at"`
 		Active          bool   `json:"active"`
 		Inherited       bool   `json:"inherited"`
 	} `json:"grants"`
@@ -1951,4 +1955,133 @@ func TestObjectGrantsResolveCreatorsIndependentlyOfGrantees(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDepartmentGrantObjectTypeLifecycle(t *testing.T) {
+	r, e, db := ownerGrantFixtureWithDB(t)
+	const ref = "kn-mine/order"
+	const path = "/api/safe/v1/me/object-grants"
+	for _, row := range []any{
+		&model.ResourceType{ID: "object_type", Name: "object_type", ParentTypeID: "knowledge_network"},
+		&model.ResourceParent{ResourceTypeID: "object_type", ResourceID: ref, ParentTypeID: "knowledge_network", ParentID: "kn-mine"},
+		&model.Department{ID: "warehouse", Name: "Warehouse"},
+		&model.Department{ID: "packing", ParentID: "warehouse", Name: "Packing", Type: "dept"},
+		&model.Department{ID: "org", Type: "org", Name: "Organization"},
+		&model.UserDepartment{UserID: "u-mate", DepartmentID: "warehouse"},
+		&model.UserDepartment{UserID: "u-stranger", DepartmentID: "packing"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedCatalogOps(t, db, "object_type", "view_detail", "query_data", "modify", "authorize")
+	for _, operation := range []string{"view_detail", "query_data", "modify"} {
+		if err := e.GrantObjectPermission("u-owner", "object_type", ref, operation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(id string, descendants bool, effect string, operations []string, want int) {
+		t.Helper()
+		w := tokReq(t, r, http.MethodPost, path, map[string]any{
+			"accessor_id": id, "accessor_type": "department", "include_descendants": descendants,
+			"resource": map[string]any{"type": "object_type", "id": ref}, "operations": operations, "effect": effect,
+		}, "u-owner")
+		if w.Code != want {
+			t.Fatalf("grant %s/%t: %d %s", id, descendants, w.Code, w.Body.String())
+		}
+	}
+	check := func(user, op string, want bool) {
+		t.Helper()
+		if allowed, err := e.Check(user, "object_type", ref, op); err != nil || allowed != want {
+			t.Fatalf("%s %s: allowed=%v err=%v, want %v", user, op, allowed, err, want)
+		}
+	}
+	picker := "/api/safe/v1/me/grantable-departments?resource_type=object_type&resource_id=" + ref
+	for _, tc := range []struct {
+		user   string
+		status int
+	}{{"u-owner", http.StatusOK}, {"u-stranger", http.StatusForbidden}} {
+		w := tokReq(t, r, http.MethodGet, picker, nil, tc.user)
+		if w.Code != tc.status || (w.Code == http.StatusOK && (!strings.Contains(w.Body.String(), `"type":"dept"`) || strings.Contains(w.Body.String(), "member_count"))) {
+			t.Fatalf("picker for %s: %d %s", tc.user, w.Code, w.Body.String())
+		}
+	}
+	write("org", false, "allow", []string{"query_data"}, http.StatusBadRequest)
+	write("packing", false, "allow", []string{"modify"}, http.StatusNoContent)
+	check("u-stranger", "modify", true)
+	packingID := oneGrantID(t, e, authz.PolicyFilter{AccessorID: authz.DepartmentAccessorID("packing", false), Object: "object_type:" + ref, Operation: "modify"})
+	if w := tokReq(t, r, http.MethodDelete, path, map[string]any{"grant_id": packingID}, "u-owner"); w.Code != http.StatusNoContent {
+		t.Fatalf("revoke packing: %d", w.Code)
+	}
+	if err := db.Create(&model.UserDepartment{UserID: "u-owner", DepartmentID: "packing"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	write("warehouse", true, "deny", []string{"view_detail"}, http.StatusForbidden)
+	write("warehouse", false, "allow", []string{"modify"}, http.StatusNoContent)
+	write("warehouse", true, "allow", []string{"query_data", "view_detail"}, http.StatusNoContent)
+	check("u-mate", "modify", true)
+	check("u-stranger", "modify", false)
+	check("u-mate", "query_data", true)
+	check("u-stranger", "query_data", true)
+	trace, err := e.ExplainOperation(t.Context(), "u-stranger", "object_type", ref, "query_data")
+	if err != nil || len(trace.Steps) == 0 || len(trace.Steps[0].MatchedGrants) != 1 {
+		t.Fatalf("department trace: %+v %v", trace, err)
+	}
+	source := trace.Steps[0].MatchedGrants[0]
+	if source.SubjectKind != "department" || source.SubjectID != "warehouse" || !source.IncludeDescendants {
+		t.Fatalf("department provenance: %+v", source)
+	}
+	if ids, err := e.AccessibleResources("u-stranger", "object_type", "query_data"); err != nil || len(ids) != 1 || ids[0] != ref {
+		t.Fatalf("accessible objects: %v %v", ids, err)
+	}
+	w := tokReq(t, r, http.MethodGet, path+"?resource_type=object_type&resource_id="+ref, nil, "u-owner")
+	var body struct {
+		Entries []ogEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("read: %s", w.Body.String())
+	}
+	var revokeID string
+	scopes := map[bool]bool{}
+	for _, entry := range body.Entries {
+		if entry.AccessorID == "u-mate" || entry.AccessorID == "u-stranger" {
+			t.Fatal("department rules copied to members")
+		}
+		if entry.AccessorType != "department" {
+			continue
+		}
+		if entry.AccessorID != "warehouse" || entry.AccessorName != "Warehouse" {
+			t.Fatalf("department identity: %+v", entry)
+		}
+		scopes[entry.IncludeDescendants] = true
+		for _, source := range entry.Grants {
+			if source.CreatedBy != "u-owner" || source.CreatedAt == "" || source.GrantID == "" || source.PolicySource != "professional_rule" {
+				t.Fatalf("source: %+v", source)
+			}
+			if entry.IncludeDescendants && source.Operation == "query_data" {
+				revokeID = source.GrantID
+			}
+		}
+	}
+	if len(scopes) != 2 || revokeID == "" {
+		t.Fatalf("missing scopes or grant: %s", w.Body.String())
+	}
+	write("warehouse", false, "deny", []string{"query_data"}, http.StatusNoContent)
+	check("u-mate", "query_data", false)
+	check("u-stranger", "query_data", true)
+	if err := db.Where("user_id = ?", "u-stranger").Delete(&model.UserDepartment{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("u-stranger", "query_data", false)
+	if err := db.Create(&model.UserDepartment{UserID: "u-stranger", DepartmentID: "packing"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("u-stranger", "query_data", true)
+	w = tokReq(t, r, http.MethodDelete, path, map[string]any{"grant_id": revokeID}, "u-owner")
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("revoke: %d %s", w.Code, w.Body.String())
+	}
+	check("u-stranger", "query_data", false)
+	check("u-stranger", "view_detail", true)
+	check("u-mate", "modify", true)
 }

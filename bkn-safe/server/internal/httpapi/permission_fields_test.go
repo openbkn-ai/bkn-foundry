@@ -61,6 +61,15 @@ func TestEffectiveFieldPermissionsIncludesUnconfiguredFieldsAndBaseClamp(t *test
 			}
 		}
 	}
+	if err := db.Model(&model.ControlledObject{}).Where("object_type_ref = ?", "kn/orders").Update("deleted", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := adminReq(t, r, http.MethodGet, "/api/safe/v1/admin/permission-projection/fields?accessor_type=user&accessor_id="+adminSub+"&object_type_ref=kn/orders", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("deleted object returned %d", w.Code)
+	}
+	if err := db.Model(&model.ControlledObject{}).Where("object_type_ref = ?", "kn/orders").Update("deleted", false).Error; err != nil {
+		t.Fatal(err)
+	}
 	bad := gin.New()
 	registerEffectiveFieldPermissions(bad.Group("/api/safe/v1/admin", func(c *gin.Context) { c.Set(ctxAccessorID, adminSub) }), e, db, permissionFieldSchema{fail: true})
 	if w := adminReq(t, bad, http.MethodGet, "/api/safe/v1/admin/permission-projection/fields?accessor_type=user&accessor_id="+adminSub+"&object_type_ref=kn/orders", nil); w.Code == 200 {

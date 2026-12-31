@@ -101,21 +101,28 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 			ID: req.ID, Account: req.Account, Name: req.Name, Email: req.Email,
 			Telephone: req.Telephone, Enabled: true, AccountType: at,
 		}
-		create := func() error {
-			if deadline == nil {
-				return users.CreateLocalUser(ctx, u, req.Password)
-			}
-			if u.ID == seed.AdminUserID || u.AccountType == model.AccountTypeApp {
+		err := users.InTransaction(ctx, func(store *auth.UserStore, tx *gorm.DB) error {
+			if deadline != nil && (u.ID == seed.AdminUserID || u.AccountType == model.AccountTypeApp) {
 				return identity.ErrExternalIdentity
 			}
-			return users.InTransaction(ctx, func(store *auth.UserStore, tx *gorm.DB) error {
-				if err := store.CreateLocalUser(ctx, u, req.Password); err != nil {
+			if err := store.CreateLocalUser(ctx, u, req.Password); err != nil {
+				return err
+			}
+			if len(req.DepartmentIDs) > 0 {
+				if err := directory.New(tx).SetUserDepartments(ctx, u.ID, req.DepartmentIDs); err != nil {
 					return err
 				}
+			}
+			if deadline != nil {
 				return policy.SetDeadline(tx, u.ID, deadline)
-			})
-		}
-		if err := create(); err != nil {
+			}
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, directory.ErrUnknownDepartment) {
+				replyPublicError(c, http.StatusBadRequest)
+				return
+			}
 			if errors.Is(err, identity.ErrExternalIdentity) {
 				replyPublicError(c, http.StatusForbidden)
 				return
@@ -126,12 +133,6 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 			}
 			serverError(c, err)
 			return
-		}
-		if len(req.DepartmentIDs) > 0 {
-			if err := dir.SetUserDepartments(ctx, u.ID, req.DepartmentIDs); err != nil {
-				serverError(c, err)
-				return
-			}
 		}
 		setAuditOperation(c, "create", u.ID, targetName)
 		resp := gin.H{"id": u.ID}
@@ -257,49 +258,57 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 				return
 			}
 		}
-		if len(fields) > 0 || changeDeadline {
-			update := func() error {
-				if !changeDeadline {
-					return users.UpdateUser(ctx, id, fields)
+		err := users.InTransaction(ctx, func(store *auth.UserStore, tx *gorm.DB) error {
+			if changeDeadline {
+				var current model.User
+				// Serialize renewal with the expiry worker on this user row.
+				// Both paths lock users first, then read the expiry and revoke
+				// sessions. Holding the lock until commit prevents a worker
+				// with a stale expiry from revoking a newly renewed session.
+				// Hydra calls have bounded timeouts in RevokeUserSessions.
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; err != nil {
+					return err
 				}
-				return users.InTransaction(ctx, func(store *auth.UserStore, tx *gorm.DB) error {
-					var current model.User
-					// Serialize renewal with the expiry worker on this user row.
-					// Both paths lock users first, then read the expiry and revoke
-					// sessions. Holding the lock until commit prevents a worker
-					// with a stale expiry from revoking a newly renewed session.
-					// Hydra calls have bounded timeouts in RevokeUserSessions.
-					if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; err != nil {
-						return err
+				if id == seed.AdminUserID || current.Source != model.SourceLocal || current.AccountType == model.AccountTypeApp || (req.AccountType != nil && *req.AccountType == string(model.AccountTypeApp)) {
+					return identity.ErrExternalIdentity
+				}
+				managed, err := managedproxy.IsManaged(ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				if managed {
+					return managedproxy.ErrManagedAccount
+				}
+				old, err := policy.Deadline(tx, id)
+				if err != nil {
+					return err
+				}
+				if old != nil && !time.Now().Before(*old) {
+					if sessions == nil || sessions.RevokeUserSessions(ctx, id) != nil {
+						return errExpirySessionRevocation
 					}
-					if id == seed.AdminUserID || current.Source != model.SourceLocal || current.AccountType == model.AccountTypeApp || (req.AccountType != nil && *req.AccountType == string(model.AccountTypeApp)) {
-						return identity.ErrExternalIdentity
-					}
-					managed, err := managedproxy.IsManaged(ctx, tx, id)
-					if err != nil {
-						return err
-					}
-					if managed {
-						return managedproxy.ErrManagedAccount
-					}
-					old, err := policy.Deadline(tx, id)
-					if err != nil {
-						return err
-					}
-					if old != nil && !time.Now().Before(*old) {
-						if sessions == nil || sessions.RevokeUserSessions(ctx, id) != nil {
-							return errExpirySessionRevocation
-						}
-					}
-					if len(fields) > 0 {
-						if err := store.UpdateUser(ctx, id, fields); err != nil {
-							return err
-						}
-					}
-					return policy.SetDeadline(tx, id, deadline)
-				})
+				}
 			}
-			err := update()
+			if len(fields) > 0 {
+				if err := store.UpdateUser(ctx, id, fields); err != nil {
+					return err
+				}
+			}
+			if req.DepartmentIDs != nil {
+				if err := directory.New(tx).SetUserDepartments(ctx, id, *req.DepartmentIDs); err != nil {
+					return err
+				}
+			}
+			if changeDeadline {
+				return policy.SetDeadline(tx, id, deadline)
+			}
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, directory.ErrUnknownDepartment) {
+				replyPublicError(c, http.StatusBadRequest)
+				return
+			}
 			if errors.Is(err, errExpirySessionRevocation) {
 				replyPublicError(c, http.StatusServiceUnavailable)
 				return
@@ -312,21 +321,8 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 				replyPublicError(c, http.StatusNotFound)
 				return
 			}
-			if err != nil {
-				serverError(c, err)
-				return
-			}
-		}
-		if req.DepartmentIDs != nil {
-			err := dir.SetUserDepartments(ctx, id, *req.DepartmentIDs)
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				replyPublicError(c, http.StatusNotFound)
-				return
-			}
-			if err != nil {
-				serverError(c, err)
-				return
-			}
+			serverError(c, err)
+			return
 		}
 		if req.Enabled != nil && !*req.Enabled {
 			// The directory change is committed even if upstream cleanup fails.

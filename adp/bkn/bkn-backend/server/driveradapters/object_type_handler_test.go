@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -25,6 +26,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/maskrule"
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	bmock "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces/mock"
@@ -467,6 +469,41 @@ func Test_ObjectTypeRestHandler_DeleteObjectTypes(t *testing.T) {
 			So(w.Body.String(), ShouldContainSubstring, berrors.BknBackend_ObjectType_InternalError)
 		})
 	})
+}
+
+func TestDataPropertyMaskRule(t *testing.T) {
+	handler, ctrl, engine, ots, _, _, _ := newObjectTypeTestHandler(t)
+	defer ctrl.Finish()
+	handler.as.(*bmock.MockAuthService).EXPECT().VerifyToken(gomock.Any(), gomock.Any()).AnyTimes().Return(hydra.Visitor{ID: "editor", Type: hydra.VisitorType_User}, nil)
+	field := &interfaces.DataProperty{Name: "code", DisplayName: "Code", Type: "string", MappedField: &interfaces.Field{Name: "source_code"}, MaskRule: &maskrule.Rule{Kind: maskrule.KindFixed, Replacement: "*"}}
+	object := &interfaces.ObjectType{KNID: "kn1", OTID: "ot1", DataProperties: []*interfaces.DataProperty{field}}
+	ots.EXPECT().GetObjectTypesByIDs(gomock.Any(), nil, "kn1", gomock.Any(), []string{"ot1"}).AnyTimes().Return([]*interfaces.ObjectType{object}, nil)
+	request := func(method, body string, status int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/api/bkn-backend/v1/knowledge-networks/kn1/object-types/ot1/data_properties/code/mask-rule", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		engine.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s: got %d, want %d: %s", method, w.Code, status, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	request(http.MethodGet, "", http.StatusForbidden)
+	request(http.MethodPut, `{"type":"string","mask_rule":null}`, http.StatusForbidden)
+	object.Operations = []string{interfaces.OPERATION_TYPE_MODIFY}
+	response := request(http.MethodGet, "", http.StatusOK)
+	if !strings.Contains(response, `"mask_rule"`) || strings.Contains(response, "source_code") {
+		t.Fatal(response)
+	}
+	ots.EXPECT().GetObjectTypeByID(gomock.Any(), nil, "kn1", gomock.Any(), "ot1").AnyTimes().Return(object, nil)
+	request(http.MethodPut, `{"type":"string"}`, http.StatusBadRequest)
+	request(http.MethodPut, `{"type":"integer","mask_rule":null}`, http.StatusBadRequest)
+	request(http.MethodPut, `{"type":"string","mask_rule":{"kind":"round","step":1}}`, http.StatusBadRequest)
+	updated := *field
+	updated.MaskRule = nil
+	ots.EXPECT().UpdateDataProperties(gomock.Any(), object, []*interfaces.DataProperty{&updated}, true).Return(nil)
+	request(http.MethodPut, `{"type":"string","mask_rule":null}`, http.StatusNoContent)
 }
 
 func Test_ObjectTypeRestHandler_UpdateDataProperties(t *testing.T) {

@@ -918,11 +918,16 @@ func registerRoles(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB) {
 			serverError(c, err)
 			return
 		}
-		out := make([]gin.H, 0, len(roles))
 		ids := make([]string, 0, len(roles))
 		for _, role := range roles {
 			ids = append(ids, role.ID)
 		}
+		sources, err := identity.RoleSources(db.WithContext(c.Request.Context()), ids)
+		if err != nil {
+			serverError(c, err)
+			return
+		}
+		out := make([]gin.H, 0, len(roles))
 		managed, err := identity.ManagedRoles(db.WithContext(c.Request.Context()), ids)
 		if err != nil {
 			serverError(c, err)
@@ -931,6 +936,10 @@ func registerRoles(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB) {
 		for _, r := range roles {
 			body := roleJSON(r)
 			body["identity_managed"] = managed[r.ID]
+			body["identity_source"] = "local"
+			if source := sources[r.ID]; source != "" {
+				body["identity_source"] = source
+			}
 			out = append(out, body)
 		}
 		c.JSON(http.StatusOK, gin.H{"roles": out})

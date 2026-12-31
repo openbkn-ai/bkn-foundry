@@ -622,6 +622,13 @@ func (en *Enforcer) EffectivePermissions(accessorID string, q PermQuery) (hasWil
 		return false, nil, err
 	}
 	rows = activePolicyRows(rows)
+	if q.ResourceType == "" || q.ResourceType == "object_type" {
+		departments, err := en.departmentPolicies(context.Background(), accessorID)
+		if err != nil {
+			return false, nil, err
+		}
+		rows = append(rows, departments...)
+	}
 	rows = slices.DeleteFunc(rows, func(row []string) bool {
 		if len(row) < 2 {
 			return false
@@ -1253,8 +1260,15 @@ func (en *Enforcer) accessibleResources(accessorID, resourceType, op string, vis
 		if err := en.loadAutomaticBase(context.Background(), accessorID, idx, nil); err != nil {
 			return nil, err
 		}
+		for _, grant := range idx.departmentGrants {
+			id := strings.TrimPrefix(grant.object, prefix)
+			if grant.effect == EffectAllow && grant.act == op && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
 		for _, grant := range idx.automaticGrants {
-			if grant.Operation == op && !seen[grant.ObjectTypeRef] {
+			if grant.Effect == EffectAllow && grant.Operation == op && !seen[grant.ObjectTypeRef] {
 				seen[grant.ObjectTypeRef] = true
 				out = append(out, grant.ObjectTypeRef)
 			}

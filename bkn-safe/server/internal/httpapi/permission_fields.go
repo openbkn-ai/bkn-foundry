@@ -33,7 +33,11 @@ func registerEffectiveFieldPermissions(g *gin.RouterGroup, e *authz.Enforcer, db
 			return
 		}
 		control := controls[ref]
-		combined := control.Deleted || control.RowManaged || control.ColumnManaged
+		if control.Deleted {
+			replyPublicError(c, http.StatusNotFound)
+			return
+		}
+		combined := control.RowManaged || control.ColumnManaged
 		if kind == "role" && combined {
 			unavailableError(c, datapolicy.ErrCombinedDecisionRequired)
 			return
@@ -111,7 +115,11 @@ func registerEffectiveFieldPermissions(g *gin.RouterGroup, e *authz.Enforcer, db
 			if property, found := schema.AllProperties[field.Name]; found {
 				displayName = property.DisplayName
 			}
-			decisions = append(decisions, gin.H{"name": field.Name, "display_name": displayName, "level": field.Level, "source": field.Source})
+			decision := gin.H{"name": field.Name, "display_name": displayName, "level": field.Level, "source": field.Source}
+			if len(field.Origins) > 0 {
+				decision["origins"] = field.Origins
+			}
+			decisions = append(decisions, decision)
 		}
 		c.JSON(http.StatusOK, gin.H{"accessor": gin.H{"id": id, "type": kind}, "object_type_ref": ref, "decisions": decisions, "entries": []any{}})
 	})

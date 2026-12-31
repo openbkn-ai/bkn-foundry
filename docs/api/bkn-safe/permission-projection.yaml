@@ -15,7 +15,7 @@ paths:
   /permission-projection:
     post:
       operationId: projectKnowledgeNetworkPermissions
-      summary: Project effective operations for the current resource page
+      summary: Read effective operations or direct department grants for the current resource page
       description: Includes direct, inherited, wildcard and parent-resource decisions. Creation is a type-level capability and is excluded. Source details require exactly one resource. Enterprise assemblies optionally add configuration_summary counts.
       requestBody:
         required: true
@@ -32,6 +32,10 @@ paths:
                 include_sources:
                   type: boolean
                   default: false
+                include_configuration:
+                  type: boolean
+                  default: false
+                  description: Return row conditions and column mappings for one object type. This reads configuration without querying business records.
                 resources:
                   type: array
                   minItems: 1
@@ -60,7 +64,8 @@ paths:
                     items:
                       type: object
                       additionalProperties: true
-                      required: [accessor_id, accessor_type, resource, operations, effective_decisions]
+                      required: [accessor_id, accessor_type, resource]
+                      description: Users and roles receive operations and effective_decisions. A department receives only its direct grants and configuration for object types, separated by membership scope.
                       properties:
                         accessor_id: {type: string}
                         accessor_type: {type: string}
@@ -70,6 +75,17 @@ paths:
                           properties:
                             type: {type: string}
                             id: {type: string}
+                        department_grants:
+                          type: array
+                          nullable: true
+                          description: Direct base grants only. A null or empty list indicates no direct base grant.
+                          items:
+                            type: object
+                            required: [include_descendants, operations, denied_operations]
+                            properties:
+                              include_descendants: {type: boolean}
+                              operations: {type: array, nullable: true, items: {type: string}}
+                              denied_operations: {type: array, nullable: true, items: {type: string}}
                         operations:
                           type: array
                           description: Operations the subject may perform.
@@ -100,7 +116,16 @@ paths:
                         configuration_summary:
                           type: object
                           additionalProperties: true
-                          description: Counts of the configured policies of an object type. Absent when the assembly does not provide them.
+                          description: Fixed policy counts and published automatic grants. Absent when the assembly does not provide them.
+                          properties:
+                            row_policies: {type: integer}
+                            row_conditions: {type: integer}
+                            field_rules: {type: integer}
+                            masked_rules: {type: integer}
+                            hidden_rules: {type: integer}
+                            automatic:
+                              type: array
+                              items: {$ref: '#/components/schemas/AutomaticGrant'}
                   subjects:
                     type: object
                     additionalProperties: true
@@ -150,7 +175,11 @@ paths:
                 required: [accessor, object_type_ref, entries, decisions]
                 properties:
                   accessor:
-                    $ref: '#/components/schemas/Subject'
+                    type: object
+                    required: [id, type]
+                    properties:
+                      id: {type: string}
+                      type: {type: string, enum: [user, role]}
                   object_type_ref:
                     type: string
                   entries:
@@ -174,6 +203,15 @@ paths:
                         source:
                           type: string
                           enum: [object_type, property]
+                        origins:
+                          type: array
+                          items:
+                            type: object
+                            required: [kind]
+                            properties:
+                              kind: {type: string}
+                              subject_id: {type: string}
+                              binding_id: {type: string}
         '400':
           description: Invalid subject or object reference.
         '401':
@@ -194,6 +232,39 @@ components:
       type: http
       scheme: bearer
   schemas:
+    AutomaticGrant:
+      type: object
+      required: [subject_type, subject_id, has_rows, field_count, masked_count, hidden_count]
+      properties:
+        subject_type: {type: string}
+        subject_id: {type: string}
+        include_descendants: {type: boolean, default: false}
+        base_operations: {type: array, items: {type: string}}
+        base_effect: {type: string, enum: [allow, deny]}
+        has_rows: {type: boolean}
+        all_data: {type: boolean}
+        row_scope: {type: string, description: Scope of a single identity condition}
+        field_count: {type: integer}
+        masked_count: {type: integer}
+        hidden_count: {type: integer}
+        groups:
+          type: array
+          description: Row conditions returned with include_configuration.
+          items:
+            type: array
+            items:
+              type: object
+              required: [scope, property, identity]
+              properties:
+                scope: {type: string}
+                property: {type: string}
+                identity: {type: string}
+                system_key: {type: string}
+                relation_path: {type: object}
+        columns:
+          type: object
+          description: Configured column levels returned with include_configuration.
+          additionalProperties: {type: string, enum: [none, schema, masked, full]}
     Subject:
       type: object
       required: [id, type]
@@ -202,4 +273,5 @@ components:
           type: string
         type:
           type: string
-          enum: [user, role]
+          enum: [user, role, department]
+          description: Department is limited to object_type resources and does not accept include_sources.

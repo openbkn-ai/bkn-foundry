@@ -266,3 +266,65 @@ func TestAutomaticBaseGrantUsesUnifiedDecisionAndDataPermissions(t *testing.T) {
 		t.Fatalf("stopped template still grants: %v %v", allowed, err)
 	}
 }
+
+func TestAutomaticBaseDenyOverridesManualAndTemplateAllows(t *testing.T) {
+	entitlement.SetGateForTest(entitlement.FixedGate(licverify.EditionEnterprise))
+	stub := &basePolicyResolverStub{grants: []datapolicy.BaseGrant{
+		{ObjectTypeRef: "kn-1/customer", Operation: "query_data", BindingID: "allow"},
+		{ObjectTypeRef: "kn-1/customer", Operation: "query_data", BindingID: "deny", Effect: datapolicy.BaseEffectDeny},
+	}}
+	datapolicy.Register(stub)
+	t.Cleanup(func() { datapolicy.ResetForTest(); entitlement.ResetForTest() })
+	_, en, db := newTestServer(t)
+	seedEnabledUser(t, db, "user-1")
+	seedCatalogOps(t, db, "object_type", "view_detail", "query_data")
+	control := datapolicy.ControlledObject{ObjectTypeRef: "kn-1/customer", Revision: "1", ModelVersion: "v1", BaseDenyManaged: true}
+	if err := db.Create(&control).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"kn-1/customer", "kn-1/other"} {
+		if err := en.GrantObjectPermission("user-1", "object_type", ref, "query_data"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(ref string, want bool) {
+		t.Helper()
+		if got, err := en.Check("user-1", "object_type", ref, "query_data"); err != nil || got != want {
+			t.Fatalf("check %s: got %v, want %v, err %v", ref, got, want, err)
+		}
+	}
+	check("kn-1/customer", false)
+	check("kn-1/other", true)
+	ids, err := en.AccessibleResources("user-1", "object_type", "query_data")
+	if err != nil || slices.Contains(ids, "kn-1/customer") || !slices.Contains(ids, "kn-1/other") {
+		t.Fatalf("deny-aware resources: %v %v", ids, err)
+	}
+	explanation, err := en.ExplainOperation(t.Context(), "user-1", "object_type", "kn-1/customer", "query_data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundDeny := false
+	for _, step := range explanation.Steps {
+		for _, grant := range step.MatchedGrants {
+			if grant.GrantID == "deny" && grant.Effect == datapolicy.BaseEffectDeny {
+				foundDeny = true
+			}
+		}
+	}
+	if !foundDeny {
+		t.Fatalf("automatic deny missing from explanation: %+v", explanation)
+	}
+	stub.grants = []datapolicy.BaseGrant{{ObjectTypeRef: "kn-1/customer", Operation: "query_data", BindingID: "deny", Effect: "invalid"}}
+	if allowed, err := en.Check("user-1", "object_type", "kn-1/customer", "query_data"); err == nil || allowed {
+		t.Fatalf("invalid automatic effect did not fail closed: %v %v", allowed, err)
+	}
+
+	// The published control persists independently of the extension.
+	datapolicy.ResetForTest()
+	check("kn-1/customer", false)
+	check("kn-1/other", true)
+	if err := db.Model(&control).Update("base_deny_managed", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("kn-1/customer", true)
+}

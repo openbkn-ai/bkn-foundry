@@ -210,8 +210,7 @@ func (s *Service) DepartmentMembers(ctx context.Context, deptID string) ([]UserS
 // either check fails.
 func (s *Service) AddDepartmentMembers(ctx context.Context, deptID string, userIDs []string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var department model.Department
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&department, "id = ?", deptID).Error; err != nil {
+		if err := lockEditableDepartment(tx, deptID); err != nil {
 			return err
 		}
 		ids := dedupeNonEmpty(userIDs)
@@ -233,31 +232,27 @@ func (s *Service) AddDepartmentMembers(ctx context.Context, deptID string, userI
 // Idempotent: a user not currently in the department is silently ignored. The
 // department must exist (else gorm.ErrRecordNotFound).
 func (s *Service) RemoveDepartmentMembers(ctx context.Context, deptID string, userIDs []string) error {
-	if err := s.requireDepartment(ctx, deptID); err != nil {
-		return err
-	}
-	ids := dedupeNonEmpty(userIDs)
-	if len(ids) == 0 {
-		return nil
-	}
-	if err := s.rejectManagedUserIDs(ctx, ids); err != nil {
-		return err
-	}
-	return s.db.WithContext(ctx).
-		Where("department_id = ? AND user_id IN ?", deptID, ids).
-		Delete(&model.UserDepartment{}).Error
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockEditableDepartment(tx, deptID); err != nil {
+			return err
+		}
+		ids := dedupeNonEmpty(userIDs)
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := New(tx).rejectManagedUserIDs(ctx, ids); err != nil {
+			return err
+		}
+		return tx.Where("department_id = ? AND user_id IN ?", deptID, ids).Delete(&model.UserDepartment{}).Error
+	})
 }
 
-// requireDepartment returns gorm.ErrRecordNotFound when no department has the id.
-func (s *Service) requireDepartment(ctx context.Context, id string) error {
-	var n int64
-	if err := s.db.WithContext(ctx).Model(&model.Department{}).Where("id = ?", id).Count(&n).Error; err != nil {
+func lockEditableDepartment(tx *gorm.DB, id string) error {
+	var department model.Department
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&department, "id = ?", id).Error; err != nil {
 		return err
 	}
-	if n == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	return requireLocalDepartments(tx, []string{id})
 }
 
 // requireUsersExist returns ErrUnknownUser (wrapping the missing ids) unless
@@ -322,17 +317,42 @@ func (s *Service) SetUserDepartments(ctx context.Context, userID string, deptIDs
 				return ErrUnknownDepartment
 			}
 		}
-		if err := tx.Where("user_id = ?", userID).Delete(&model.UserDepartment{}).Error; err != nil {
+		// Apply only the difference. A profile edit may include existing synced
+		// memberships, but must never delete and recreate those relationships.
+		var current []string
+		if err := tx.Model(&model.UserDepartment{}).Where("user_id = ?", userID).
+			Clauses(clause.Locking{Strength: "UPDATE"}).Pluck("department_id", &current).Error; err != nil {
 			return err
 		}
-		if len(ids) == 0 {
+		existing := make(map[string]bool, len(current))
+		for _, id := range current {
+			existing[id] = true
+		}
+		var added []model.UserDepartment
+		var changed []string
+		for _, id := range ids {
+			if !existing[id] {
+				added = append(added, model.UserDepartment{UserID: userID, DepartmentID: id})
+				changed = append(changed, id)
+			}
+			delete(existing, id)
+		}
+		var removed []string
+		for id := range existing {
+			removed = append(removed, id)
+		}
+		if err := requireLocalDepartments(tx, append(changed, removed...)); err != nil {
+			return err
+		}
+		if len(removed) > 0 {
+			if err := tx.Where("user_id = ? AND department_id IN ?", userID, removed).Delete(&model.UserDepartment{}).Error; err != nil {
+				return err
+			}
+		}
+		if len(added) == 0 {
 			return nil
 		}
-		rows := make([]model.UserDepartment, 0, len(ids))
-		for _, did := range ids {
-			rows = append(rows, model.UserDepartment{UserID: userID, DepartmentID: did})
-		}
-		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&added).Error
 	})
 }
 
@@ -390,6 +410,9 @@ func (s *Service) CreateDepartment(ctx context.Context, d *model.Department) err
 		if err := validateDepartmentParent(parents, d.ID, d.ParentID); err != nil {
 			return err
 		}
+		if err := requireLocalDepartments(tx, []string{d.ParentID}); err != nil {
+			return err
+		}
 		return tx.Create(d).Error
 	})
 }
@@ -407,7 +430,7 @@ func (s *Service) UpdateDepartment(ctx context.Context, id string, fields map[st
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; err != nil {
 				return err
 			}
-			if err := checkExternalDepartmentFields(tx, id, fields); err != nil {
+			if err := requireLocalDepartments(tx, []string{id}); err != nil {
 				return err
 			}
 			return tx.Model(&model.Department{}).Where("id = ?", id).Updates(fields).Error
@@ -428,7 +451,7 @@ func (s *Service) UpdateDepartment(ctx context.Context, id string, fields map[st
 				return nil
 			}
 			unchangedParent = true
-			if err := checkExternalDepartmentFields(tx, id, fields); err != nil {
+			if err := requireLocalDepartments(tx, []string{id}); err != nil {
 				return err
 			}
 			return tx.Model(&model.Department{}).Where("id = ?", id).Updates(fields).Error
@@ -451,8 +474,11 @@ func (s *Service) UpdateDepartment(ctx context.Context, id string, fields map[st
 			if err := validateDepartmentParent(parents, id, parentID); err != nil {
 				return err
 			}
+			if err := requireLocalDepartments(tx, []string{parentID}); err != nil {
+				return err
+			}
 		}
-		if err := checkExternalDepartmentFields(tx, id, fields); err != nil {
+		if err := requireLocalDepartments(tx, []string{id}); err != nil {
 			return err
 		}
 		return tx.Model(&model.Department{}).Where("id = ?", id).Updates(fields).Error
@@ -474,6 +500,9 @@ func (s *Service) DeleteDepartment(ctx context.Context, id string) error {
 		}
 		if _, ok := parents[id]; !ok {
 			return gorm.ErrRecordNotFound
+		}
+		if err := requireLocalDepartments(tx, []string{id}); err != nil {
+			return err
 		}
 		for _, parentID := range parents {
 			if parentID == id {
@@ -533,24 +562,21 @@ func (s *Service) SearchOrg(ctx context.Context, userIDs, scopeDeptIDs []string)
 	return out, nil
 }
 
-// Synced department names and parent links belong to the source; local metadata remains editable.
-func checkExternalDepartmentFields(tx *gorm.DB, id string, fields map[string]any) error {
-	sources, err := identity.DepartmentSources(tx, []string{id})
+// Manual writes apply only to local departments. Directory sync manages its
+// own records through the federation transaction and batch cleanup paths.
+func requireLocalDepartments(tx *gorm.DB, ids []string) error {
+	ids = dedupeNonEmpty(ids)
+	if len(ids) == 0 {
+		return nil
+	}
+	sources, err := identity.DepartmentSources(tx, ids)
 	if err != nil {
 		return err
 	}
-	if sources[id] == "" {
-		return nil
-	}
-	var current model.Department
-	if err := tx.First(&current, "id = ?", id).Error; err != nil {
-		return err
-	}
-	if name, ok := fields["name"]; ok && name != current.Name {
-		return identity.ErrExternalIdentity
-	}
-	if parent, ok := fields["parent_id"]; ok && parent != current.ParentID {
-		return identity.ErrExternalIdentity
+	for _, id := range ids {
+		if source := sources[id]; source != "" && source != "local" {
+			return identity.ErrExternalIdentity
+		}
 	}
 	return nil
 }

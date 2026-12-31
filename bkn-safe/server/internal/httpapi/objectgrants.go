@@ -36,10 +36,7 @@ import (
 // validated (known user, concrete resource, catalog-registered ops) so the UI
 // can't mint dead policies.
 //
-// Grantees are users or custom roles. Departments are intentionally
-// unsupported: casbin holds no user→department membership rules, so a
-// department grant would be a dead policy that never matches at enforce time
-// (see RolePermissions path for the role-based alternative).
+// Fine-grained object-type grants also support platform departments.
 // isConcreteResourceID reports whether an id names ONE instance.
 //
 // Rejecting only the literal "*" is not enough: the casbin matcher is keyMatch,
@@ -353,14 +350,14 @@ func registerObjectGrants(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB, di
 				serverError(c, err)
 				return
 			}
-			entries = append(entries, gin.H{
+			entries = append(entries, publicGrantSubject(gin.H{
 				"accessor_id":         p.AccessorID,
 				"resource":            gin.H{"type": resourceType, "id": resourceID},
 				"operations":          p.Operations,
 				"denied_operations":   p.DeniedOperations,
 				"grants":              grants,
 				"effective_decisions": decisions,
-			})
+			}))
 		}
 		c.JSON(http.StatusOK, gin.H{"entries": entries})
 	})
@@ -401,6 +398,9 @@ func registerObjectGrants(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB, di
 			rtypeExpr + " NOT IN (?, ?)", // model policies are platform defaults, never object grants
 		}
 		args := []any{authz.PublicAccessorID, "small_model", "large_model"}
+		if c.Query("accessor_type") == "department" && accessorID != "" {
+			accessorID = authz.DepartmentAccessorID(accessorID, c.Query("include_descendants") == "true")
+		}
 		if accessorID != "" {
 			where = append(where, "v0 = ?")
 			args = append(args, accessorID)
@@ -522,14 +522,14 @@ func registerObjectGrants(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB, di
 				serverError(c, err)
 				return
 			}
-			entries = append(entries, gin.H{
+			entries = append(entries, publicGrantSubject(gin.H{
 				"accessor_id":         row.Accessor,
 				"resource":            gin.H{"type": ref.Type, "id": ref.ID},
 				"operations":          ops,
 				"denied_operations":   deniedOps,
 				"grants":              grants,
 				"effective_decisions": decisions,
-			})
+			}))
 		}
 		resp["entries"] = entries
 
@@ -614,14 +614,27 @@ func previewObjectGrantHandler(e *authz.Enforcer) gin.HandlerFunc {
 	}
 }
 
+func publicGrantSubject(entry gin.H) gin.H {
+	if id, descendants, ok := authz.ParseDepartmentAccessorID(entry["accessor_id"].(string)); ok {
+		entry["accessor_type"] = "department"
+		entry["accessor_id"] = id
+		entry["include_descendants"] = descendants
+	}
+	return entry
+}
+
 func policyRecordJSON(record authz.PolicyRecord) gin.H {
-	return gin.H{
+	entry := gin.H{
 		"grant_id": record.GrantID, "accessor_id": record.AccessorID,
 		"operation": record.Operation, "effect": record.Effect,
 		"policy_source": record.PolicySource, "authority_source": record.AuthoritySource,
 		"created_by": record.CreatedBy,
 		"active":     record.Active, "inherited": false,
 	}
+	if !record.CreatedAt.IsZero() {
+		entry["created_at"] = record.CreatedAt
+	}
+	return publicGrantSubject(entry)
 }
 
 // listGroupedObjectGrants serves the grouped, paginated object-grant views the
@@ -696,12 +709,12 @@ func listGroupedObjectGrants(c *gin.Context, qdb *gorm.DB, groupBy, whereSQL str
 				"denied_operations": splitGrantOps(r.DeniedOps),
 			})
 		} else {
-			groups = append(groups, gin.H{
+			groups = append(groups, publicGrantSubject(gin.H{
 				"accessor_id":       r.K,
 				"object_count":      r.Cnt,
 				"operations":        ops,
 				"denied_operations": splitGrantOps(r.DeniedOps),
-			})
+			}))
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"groups": groups, "total": total})
@@ -857,7 +870,7 @@ func registerMeObjectGrants(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB, 
 			if identity.name != "" {
 				entry["accessor_name"] = identity.name
 			}
-			entries = append(entries, entry)
+			entries = append(entries, publicGrantSubject(entry))
 		}
 		if err := populateGrantCreators(c, db, entries); err != nil {
 			serverError(c, err)
@@ -907,9 +920,40 @@ func registerMeObjectGrants(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB, 
 		}
 		out := make([]gin.H, 0, len(users))
 		for _, user := range users {
-			out = append(out, gin.H{"id": user.ID, "account": user.Account, "name": user.Name})
+			out = append(out, gin.H{"id": user.ID, "account": user.Account, "name": user.Name, "account_type": user.AccountType})
 		}
 		c.JSON(http.StatusOK, gin.H{"users": out})
+	})
+	// Object delegates need the platform tree, without access to admin directory
+	// details such as member counts, managers or contact information.
+	g.GET("/grantable-departments", func(c *gin.Context) {
+		ref := resourceRef{
+			Type: objectGrantQueryParam(c, "resource_type", "obj_type"),
+			ID:   objectGrantQueryParam(c, "resource_id", "obj_id"),
+		}
+		if ref.Type != "object_type" || !isConcreteResourceID(ref.ID) {
+			replyPublicError(c, http.StatusBadRequest)
+			return
+		}
+		if _, ok := resolveGrantAuthority(c, e, db, "grant", ref); !ok {
+			return
+		}
+		var rows []model.Department
+		if err := db.WithContext(c.Request.Context()).Select("id", "name", "type", "parent_id").
+			Where("type IN ?", []string{"dept", "department", "org"}).
+			Order("name, id").Limit(10001).Find(&rows).Error; err != nil {
+			serverError(c, err)
+			return
+		}
+		if len(rows) > 10000 {
+			replyPublicError(c, http.StatusRequestEntityTooLarge)
+			return
+		}
+		departments := make([]gin.H, 0, len(rows))
+		for _, row := range rows {
+			departments = append(departments, gin.H{"id": row.ID, "name": row.Name, "type": row.Type, "parent_id": row.ParentID})
+		}
+		c.JSON(http.StatusOK, gin.H{"departments": departments})
 	})
 	// GET /grantable-roles?resource_type=&resource_id=&search= — custom roles
 	// that may receive a grant on ONE object. This deliberately exposes only
@@ -1020,12 +1064,32 @@ func grantAccessorIdentities(c *gin.Context, db *gorm.DB, ids []string) (map[str
 	if len(ids) == 0 {
 		return out, nil
 	}
+	var departments []string
 	for _, id := range ids {
+		if department, _, ok := authz.ParseDepartmentAccessorID(id); ok {
+			departments = append(departments, department)
+			out[id] = grantAccessorIdentity{kind: "department"}
+			continue
+		}
 		kind := "user"
 		if id == authz.PublicAccessorID {
 			kind = "public"
 		}
 		out[id] = grantAccessorIdentity{kind: kind}
+	}
+	if len(departments) != 0 {
+		var rows []model.Department
+		if err := db.WithContext(c.Request.Context()).Where("id IN ?", departments).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			for _, descendants := range []bool{false, true} {
+				key := authz.DepartmentAccessorID(row.ID, descendants)
+				if _, ok := out[key]; ok {
+					out[key] = grantAccessorIdentity{kind: "department", name: row.Name}
+				}
+			}
+		}
 	}
 	var users []model.User
 	if err := db.WithContext(c.Request.Context()).Model(&model.User{}).
@@ -1117,7 +1181,8 @@ func setObjectGrantHandler(e *authz.Enforcer, db *gorm.DB, dir *directory.Servic
 		// edited as individual operations, so expanding a bundle in the role editor
 		// would make a single displayed operation impossible to revoke faithfully.
 		// Roles therefore use only the fine-grained Professional shape.
-		if accessorType == "role" && communityShape {
+		_, _, reserved := authz.ParseDepartmentAccessorID(req.AccessorID)
+		if reserved || (req.IncludeDescendants && accessorType != "department") || (accessorType == "role" && communityShape) {
 			replyPublicError(c, http.StatusBadRequest)
 			return
 		}
@@ -1134,6 +1199,16 @@ func setObjectGrantHandler(e *authz.Enforcer, db *gorm.DB, dir *directory.Servic
 					return
 				}
 			}
+		case "department":
+			if !fineShape || req.Resource.Type != "object_type" || req.AccessorID == authz.PublicAccessorID ||
+				strings.TrimSpace(req.AccessorID) != req.AccessorID || len(authz.DepartmentAccessorID(req.AccessorID, true)) > 64 {
+				replyPublicError(c, http.StatusBadRequest)
+				return
+			}
+			var count int64
+			err = db.WithContext(c.Request.Context()).Model(&model.Department{}).
+				Where("id = ? AND type IN ?", req.AccessorID, []string{"department", "dept"}).Count(&count).Error
+			accessorExists = count == 1
 		case "role":
 			accessorExists, err = grantSubjectExists(c.Request.Context(), db, accessorType, req.AccessorID)
 		default:
@@ -1153,6 +1228,13 @@ func setObjectGrantHandler(e *authz.Enforcer, db *gorm.DB, dir *directory.Servic
 			authoritySource = authz.AuthoritySourceOwnerDelegate
 		}
 		outcome := map[string]any{"via": string(authority), "effect": effect}
+		accessorID := req.AccessorID
+		if accessorType == "department" {
+			accessorID = authz.DepartmentAccessorID(req.AccessorID, req.IncludeDescendants)
+			outcome["accessor_type"] = accessorType
+			outcome["accessor_id"] = req.AccessorID
+			outcome["include_descendants"] = req.IncludeDescendants
+		}
 		if communityShape {
 			// The Community compatibility bundle is a protected source. Unlike a
 			// Professional rule it cannot be created, replaced, or revoked by an
@@ -1237,6 +1319,14 @@ func setObjectGrantHandler(e *authz.Enforcer, db *gorm.DB, dir *directory.Servic
 					}
 					appliesToOperator = slices.Contains(roles, req.AccessorID)
 				}
+				if accessorType == "department" {
+					keys, err := e.DepartmentAccessors(c.Request.Context(), operatorID)
+					if err != nil {
+						serverError(c, err)
+						return
+					}
+					appliesToOperator = slices.Contains(keys, accessorID)
+				}
 				if appliesToOperator {
 					replyPublicErrorDetails(c, http.StatusForbidden, gin.H{"reason": "delegated_self_view_deny"})
 					return
@@ -1247,12 +1337,12 @@ func setObjectGrantHandler(e *authz.Enforcer, db *gorm.DB, dir *directory.Servic
 			outcome["required_operations"] = required
 		}
 		setAuditOutcome(c, outcome)
-		if err := e.SetProfessionalObjectPermissionsBy(req.AccessorID, req.Resource.Type, req.Resource.ID,
+		if err := e.SetProfessionalObjectPermissionsBy(accessorID, req.Resource.Type, req.Resource.ID,
 			ops, effect, authoritySource, c.GetString(ctxAccessorID)); err != nil {
 			serverError(c, err)
 			return
 		}
-		setObjectGrantAuditOperation(c, catalog, db, dir, "grant", req.AccessorID, req.Resource.Type, req.Resource.ID)
+		setObjectGrantAuditOperation(c, catalog, db, dir, "grant", accessorID, req.Resource.Type, req.Resource.ID)
 		if reviewerSync != nil && accessorType == "user" {
 			if err := reviewerSync.SyncReviewerInbox(c.Request.Context(), req.AccessorID); err != nil {
 				slog.Error("refresh permission-request reviewer inbox after object grant", "accessor_id", req.AccessorID, "error", err)
@@ -1263,9 +1353,10 @@ func setObjectGrantHandler(e *authz.Enforcer, db *gorm.DB, dir *directory.Servic
 }
 
 type objectGrantWriteRequest struct {
-	AccessorID   string      `json:"accessor_id" binding:"required"`
-	AccessorType string      `json:"accessor_type"`
-	Resource     resourceRef `json:"resource" binding:"required"`
+	AccessorID         string      `json:"accessor_id" binding:"required"`
+	AccessorType       string      `json:"accessor_type"`
+	IncludeDescendants bool        `json:"include_descendants"`
+	Resource           resourceRef `json:"resource" binding:"required"`
 	// Operations is a pointer so an omitted field (Community shape) can be
 	// distinguished from an explicitly empty Professional set.
 	Operations *[]string `json:"operations"`
@@ -1310,6 +1401,9 @@ func projectDirectGrantOps(resourceType string, operations []string) []string {
 
 func effectiveObjectGrantDecisions(ctx context.Context, e *authz.Enforcer, db *gorm.DB,
 	accessorID string, ref resourceRef, operations []string) ([]gin.H, error) {
+	if _, _, ok := authz.ParseDepartmentAccessorID(accessorID); ok {
+		return []gin.H{}, nil
+	}
 	operations = projectDirectGrantOps(ref.Type, operations)
 	out := make([]gin.H, 0, len(operations))
 	for _, operation := range operations {
@@ -1508,6 +1602,11 @@ func revokeObjectGrantIDs(c *gin.Context, e *authz.Enforcer, db *gorm.DB, dir *d
 			return objectGrantRevokeResult{}, false
 		}
 		source := objectGrantRevokeAuditSource(records[0], authority)
+		if id, descendants, ok := authz.ParseDepartmentAccessorID(records[0].AccessorID); ok {
+			source["accessor_id"] = id
+			source["accessor_type"] = "department"
+			source["include_descendants"] = descendants
+		}
 		resourceType, resourceID, _ := strings.Cut(records[0].Object, ":")
 		if targetAccessorID == "" {
 			targetAccessorID, targetResourceType, targetResourceID = records[0].AccessorID, resourceType, resourceID

@@ -111,9 +111,56 @@ func TestSynchronizedDepartmentAdminBoundaries(t *testing.T) {
 			t.Fatalf("synced write: %d %s", response.Code, response.Body.String())
 		}
 	}
-	response := adminReq(t, r, http.MethodPut, "/api/safe/v1/admin/departments/synced", map[string]any{"name": "Synced", "parent_id": "root", "remark": "Local note"})
-	if response.Code != http.StatusNoContent {
-		t.Fatalf("local metadata: %d %s", response.Code, response.Body.String())
+	const base = "/api/safe/v1/admin"
+	if err := db.Create(&model.User{ID: "member", Account: "member", Name: "Member", Source: model.SourceLocal, Enabled: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPut, "/departments/synced", map[string]any{"remark": "Local note"}},
+		{http.MethodDelete, "/departments/synced", nil},
+		{http.MethodPost, "/departments", map[string]any{"name": "Child", "parent_id": "synced"}},
+		{http.MethodPut, "/departments/other", map[string]any{"parent_id": "synced"}},
+		{http.MethodPost, "/departments/synced/members", map[string]any{"user_ids": []string{"member"}}},
+		{http.MethodDelete, "/departments/synced/members", map[string]any{"user_ids": []string{"member"}}},
+		{http.MethodPost, "/users", map[string]any{"id": "new-user", "account": "new-user", "name": "New", "password": "Initial123!", "department_ids": []string{"synced"}}},
+		{http.MethodPut, "/users/member", map[string]any{"name": "Changed", "department_ids": []string{"synced", "other"}}},
+	} {
+		response := adminReq(t, r, tc.method, base+tc.path, tc.body)
+		if response.Code != http.StatusForbidden {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.path, response.Code, response.Body.String())
+		}
+	}
+	var count int64
+	if err := db.Model(&model.User{}).Where("id = ?", "new-user").Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("rejected create left a user: count=%d err=%v", count, err)
+	}
+	var user model.User
+	if err := db.First(&user, "id = ?", "member").Error; err != nil || user.Name != "Member" {
+		t.Fatalf("rejected update changed the profile: %+v, %v", user, err)
+	}
+	if err := db.Create(&model.UserDepartment{UserID: "member", DepartmentID: "synced"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		ids    []string
+		status int
+	}{
+		{[]string{"synced", "other"}, http.StatusNoContent},
+		{[]string{}, http.StatusForbidden},
+		{[]string{"synced"}, http.StatusNoContent},
+	} {
+		response := adminReq(t, r, http.MethodPut, base+"/users/member", map[string]any{"department_ids": tc.ids})
+		if response.Code != tc.status {
+			t.Fatalf("membership update %v: %d %s", tc.ids, response.Code, response.Body.String())
+		}
+	}
+	var ids []string
+	if err := db.Model(&model.UserDepartment{}).Where("user_id = ?", "member").Pluck("department_id", &ids).Error; err != nil || len(ids) != 1 || ids[0] != "synced" {
+		t.Fatalf("unexpected memberships: %v, %v", ids, err)
 	}
 	for _, path := range []string{"/api/safe/v1/admin/departments?limit=100", "/api/safe/v1/admin/departments/synced"} {
 		response := adminReq(t, r, http.MethodGet, path, nil)

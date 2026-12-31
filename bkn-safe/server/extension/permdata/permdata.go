@@ -61,7 +61,16 @@ type ResolutionEntry struct {
 	Properties    []ResolvedProperty
 }
 
+// PropertyOrigin identifies a grant that determined a field level. Only the
+// administrative projection exposes these identifiers.
+type PropertyOrigin struct {
+	Kind      string `json:"kind"`
+	SubjectID string `json:"subject_id,omitempty"`
+	BindingID string `json:"binding_id,omitempty"`
+}
+
 type ResolvedProperty struct {
+	Origins  []PropertyOrigin
 	Name     string
 	Level    propertyaccess.Level
 	Explicit bool
@@ -78,9 +87,10 @@ type DecisionEntry struct {
 }
 
 type PropertyDecision struct {
-	Name   string               `json:"name"`
-	Level  propertyaccess.Level `json:"level"`
-	Source string               `json:"source"`
+	Origins []PropertyOrigin     `json:"-"`
+	Name    string               `json:"name"`
+	Level   propertyaccess.Level `json:"level"`
+	Source  string               `json:"source"`
 }
 
 // Resolver is implemented only by the enterprise code line. Resolve must be
@@ -220,6 +230,7 @@ func apply(request Request, resolution Resolution) (Response, error) {
 				return Response{}, invalid("entry %d property %q: %v", itemIndex, name, err)
 			}
 			source := SourceObjectType
+			var origins []PropertyOrigin
 			if resolved.Explicit {
 				comparison, err := propertyaccess.Compare(resolved.Level, item.BaseLevel)
 				if err != nil {
@@ -227,10 +238,11 @@ func apply(request Request, resolution Resolution) (Response, error) {
 				}
 				if comparison <= 0 {
 					source = SourceProperty
+					origins = resolved.Origins
 				}
 			}
 			entry.Properties = append(entry.Properties, PropertyDecision{
-				Name: name, Level: effective, Source: source,
+				Name: name, Level: effective, Source: source, Origins: origins,
 			})
 		}
 		response.Entries = append(response.Entries, entry)

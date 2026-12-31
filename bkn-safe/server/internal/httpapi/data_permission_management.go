@@ -87,7 +87,7 @@ func registerDataPermissionManagement(group *gin.RouterGroup, e *authz.Enforcer,
 		if c.Request.Method == http.MethodPut {
 			setAuditOperation(c, "update", "data-permission-draft", "automatic data permission draft")
 		}
-		if c.Request.Method == http.MethodPost && c.FullPath() == "/api/safe/v1/admin/data-permission/publish" {
+		if c.Request.Method == http.MethodPost && (c.FullPath() == "/api/safe/v1/admin/data-permission/publish" || c.FullPath() == "/api/safe/v1/admin/data-permission/authorization") {
 			setAuditOperation(c, "publish", "data-permission-configuration", "automatic data permission configuration")
 		}
 		handler.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
@@ -103,6 +103,7 @@ func registerDataPermissionManagement(group *gin.RouterGroup, e *authz.Enforcer,
 	group.POST("/data-permission/validate", grant, revoke, serve)
 	group.PUT("/data-permission/draft", grant, revoke, serve)
 	group.POST("/data-permission/publish", grant, revoke, serve)
+	group.POST("/data-permission/authorization", grant, revoke, serve)
 	group.POST("/data-permission/preview", view, RequirePermission(e, "admin-user", "view"), serve)
 }
 

@@ -9,13 +9,101 @@ info:
   description: |
     Enterprise administration of versioned identity mappings and permission templates.
     A template can grant base object operations and independently define row and column
-    rules. Base operations merge as exact allows into existing Safe authorization.
+    rules. Base operations support allow and deny on the named object type.
     Draft preview uses the draft; ordinary checks use the published revision.
 servers:
   - url: /api/safe/v1/admin/data-permission
 security:
   - BearerAuth: []
 paths:
+  /authorization:
+    post:
+      operationId: applyObjectAuthorization
+      description: |
+        Requires admin-authz:grant and admin-authz:revoke. Saves one object authorization
+        against both revisions. A change updates its draft and published rule together.
+        Unrelated draft changes stay pending. For deletion supply original_binding_id
+        and omit mapping, binding and template. For a new rule or edit supply all three.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_draft_revision, expected_published_revision, object_type_ref]
+              properties:
+                expected_draft_revision: {type: integer, minimum: 0}
+                expected_published_revision: {type: integer, minimum: 0}
+                object_type_ref: {type: string}
+                section: {type: string, enum: [base, row, column], default: base}
+                original_binding_id: {type: string}
+                mapping: {$ref: "#/components/schemas/ObjectMapping"}
+                binding: {$ref: "#/components/schemas/Binding"}
+                template: {$ref: "#/components/schemas/Template"}
+      responses:
+        "200":
+          description: Updated snapshots
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [draft, published]
+                properties:
+                  draft: {$ref: "#/components/schemas/Draft"}
+                  published: {$ref: "#/components/schemas/Published"}
+        "400": {description: Invalid authorization or conflicting scope}
+        "409": {description: Revision conflict}
+        "503": {description: Decision unavailable}
+  /model:
+    get:
+      operationId: getAutomaticPermissionModel
+      description: Requires admin-authz:view. Returns the published object model and field capabilities.
+      parameters:
+        - {name: object_type_ref, in: query, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Object model
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object_type_ref, published, properties]
+                properties:
+                  object_type_ref: {type: string}
+                  published: {type: boolean}
+                  model_version: {type: string}
+                  properties: {type: object, additionalProperties: {type: object}}
+                  all_properties: {type: object, additionalProperties: {type: object}}
+        "400": {description: Invalid reference}
+        "503": {description: Model unavailable}
+  /relation-model:
+    post:
+      operationId: validatePermissionRelationPath
+      description: Requires admin-authz:grant and admin-authz:revoke. Validates a directed path and returns the version to save with the dimension.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [object_type_ref, property, type, path]
+              properties:
+                object_type_ref: {type: string}
+                property: {type: string}
+                type: {type: string, enum: [string, integer]}
+                path: {$ref: "#/components/schemas/RelationPath"}
+      responses:
+        "200":
+          description: Validated path
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version: {type: string}
+        "400": {description: Invalid path}
+        "503": {description: Validation unavailable}
   /draft:
     get:
       operationId: getAutomaticPermissionDraft
@@ -104,6 +192,11 @@ paths:
     get:
       operationId: getPublishedAutomaticPermissions
       description: Requires admin-authz:view.
+      parameters:
+        - name: object_type_ref
+          in: query
+          schema: {type: string}
+          description: Include the publisher of each base operation for this object when its change can be identified in the last 32 revisions.
       responses:
         "200":
           description: Active configuration
@@ -115,6 +208,28 @@ paths:
                 properties:
                   published_revision: {type: integer, minimum: 0}
                   configuration: {$ref: "#/components/schemas/Configuration"}
+                  base_grant_sources:
+                    type: object
+                    description: Sources keyed by binding ID and then operation. Unknown sources are omitted.
+                    additionalProperties:
+                      type: object
+                      additionalProperties:
+                        type: object
+                        required: [created_by, created_at]
+                        properties:
+                          created_by: {type: string}
+                          created_at: {type: string, format: date-time}
+                  data_grant_sources:
+                    type: object
+                    description: Sources keyed by binding ID and then section (row or column). Unknown sources are omitted.
+                    additionalProperties:
+                      type: object
+                      additionalProperties:
+                        type: object
+                        required: [created_by, created_at]
+                        properties:
+                          created_by: {type: string}
+                          created_at: {type: string, format: date-time}
   /preview:
     post:
       operationId: previewAutomaticPermissions
@@ -164,6 +279,7 @@ paths:
                 expected_draft_revision: {type: integer}
                 expected_published_revision: {type: integer}
                 releases:
+                  description: Required for removing a controlled object mapping. Removing its last rule automatically ends the corresponding control.
                   type: array
                   items:
                     type: object
@@ -198,16 +314,20 @@ components:
         id: {type: string, maxLength: 128}
         name: {type: string}
         stopped: {type: boolean, default: false}
+        local_only: {type: boolean}
+        base_effect: {type: string, enum: [allow, deny], default: allow}
         base_operations:
           type: array
           uniqueItems: true
           items: {$ref: "#/components/schemas/BaseOperation"}
-          description: Optional exact object grants. Modify and delete require view_detail in this template.
+          description: Allowing modify or delete requires view_detail in this template.
         rows:
           type: object
           properties:
+            namespace: {type: object}
             all_data: {type: boolean}
             groups:
+              description: Conditions within each group are AND. Groups are alternatives. Use either groups or all_data.
               type: array
               items:
                 type: array
@@ -219,12 +339,14 @@ components:
                     scope: {type: string, enum: [current_user, direct_departments, member_organizations, department_descendants]}
         columns:
           type: object
+          required: [properties]
+          additionalProperties: false
           properties:
-            categories: {$ref: "#/components/schemas/ColumnLevels"}
             properties: {$ref: "#/components/schemas/ColumnLevels"}
       description: At least one base, row, or column rule is required.
     ColumnLevels:
       type: object
+      minProperties: 1
       additionalProperties: {type: string, enum: [none, schema, masked, full]}
     Configuration:
       type: object
@@ -232,35 +354,74 @@ components:
       properties:
         objects:
           type: array
-          items:
-            type: object
-            required: [object_type_ref, model_version, row_managed, column_managed, namespace, dimensions, property_categories]
-            properties:
-              object_type_ref: {type: string}
-              model_version: {type: string}
-              row_managed: {type: boolean}
-              column_managed: {type: boolean}
-              namespace: {type: object}
-              dimensions: {type: object}
-              property_categories: {type: object}
-            description: Base-only mapping may have both managed flags false.
+          items: {$ref: "#/components/schemas/ObjectMapping"}
         templates:
           type: array
           items: {$ref: "#/components/schemas/Template"}
         bindings:
           type: array
+          items: {$ref: "#/components/schemas/Binding"}
+    Published:
+      type: object
+      required: [published_revision, configuration]
+      properties:
+        published_revision: {type: integer, minimum: 0}
+        configuration: {$ref: "#/components/schemas/Configuration"}
+    ObjectMapping:
+      type: object
+      required: [object_type_ref, model_version, namespace, dimensions]
+      properties:
+        object_type_ref: {type: string}
+        model_version: {type: string}
+        row_managed: {type: boolean, readOnly: true}
+        column_managed: {type: boolean, readOnly: true}
+        namespace: {type: object}
+        row_sources: {type: array, items: {type: object}}
+        mixed_source: {type: boolean}
+        namespace_filters: {type: array, items: {type: object}}
+        dimensions:
+          type: object
+          additionalProperties:
+            type: object
+            required: [property, identity, type]
+            properties:
+              property: {type: string}
+              identity: {type: string}
+              type: {type: string}
+              execution_mode: {type: string, enum: [direct, relation_path], default: direct}
+              relation_path: {$ref: "#/components/schemas/RelationPath"}
+      description: Each control is derived from active bound rules of its type. With no such rules, existing permissions apply.
+    RelationPath:
+      type: object
+      required: [start_object_type_id, start_property, start_type, edges]
+      properties:
+        start_object_type_id: {type: string}
+        start_property: {type: string}
+        start_type: {type: string, enum: [string, integer]}
+        strategy: {type: string, enum: [auto, same_source], default: auto}
+        version: {type: string, description: Required when saving a relation path.}
+        edges:
+          type: array
+          minItems: 1
+          maxItems: 3
           items:
             type: object
-            required: [id, template_id, object_type_refs, subject]
+            required: [relation_type_id, direction]
             properties:
-              id: {type: string}
-              template_id: {type: string}
-              object_type_refs: {type: array, items: {type: string}}
-              subject:
-                allOf: [{$ref: "#/components/schemas/Selector"}]
-                description: A position subject uses an exact synchronized title and requires an SSO namespace.
-              namespace: {type: object}
-              limit: {$ref: "#/components/schemas/Selector"}
+              relation_type_id: {type: string}
+              direction: {type: string, enum: [forward, reverse]}
+    Binding:
+      type: object
+      required: [id, template_id, object_type_refs, subject]
+      properties:
+        id: {type: string}
+        template_id: {type: string}
+        object_type_refs: {type: array, items: {type: string}}
+        subject:
+          allOf: [{$ref: "#/components/schemas/Selector"}]
+          description: A position subject uses an exact synchronized title and requires an SSO namespace.
+        namespace: {type: object}
+        limit: {$ref: "#/components/schemas/Selector"}
     Selector:
       type: object
       required: [type, id]

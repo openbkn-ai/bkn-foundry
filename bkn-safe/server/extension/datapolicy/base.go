@@ -16,12 +16,18 @@ import (
 	"gorm.io/gorm"
 )
 
-// BaseGrant is an exact object operation granted by a matched published template.
+// BaseGrant is an exact object operation rule from a matched published template.
 type BaseGrant struct {
 	ObjectTypeRef string
 	Operation     string
 	BindingID     string
+	Effect        string
 }
+
+const (
+	BaseEffectAllow = "allow"
+	BaseEffectDeny  = "deny"
+)
 
 // BaseResolver is an optional capability of the Enterprise datapolicy resolver.
 // It reads identity and configuration through the Core-owned decision snapshot.
@@ -93,7 +99,15 @@ func ResolveBase(ctx context.Context, db *gorm.DB, edition licverify.Edition, ca
 	if err != nil {
 		return nil, err
 	}
-	for _, grant := range grants {
+	grants = slices.Clone(grants)
+	for i := range grants {
+		grant := &grants[i]
+		if grant.Effect == "" {
+			grant.Effect = BaseEffectAllow
+		}
+		if grant.Effect != BaseEffectAllow && grant.Effect != BaseEffectDeny {
+			return nil, errors.New("invalid automatic object operation effect")
+		}
 		if !rowfilter.ValidObjectTypeRef(grant.ObjectTypeRef) || !ValidBaseOperation(grant.Operation) || grant.BindingID == "" || (refs != nil && !slices.Contains(refs, grant.ObjectTypeRef)) {
 			return nil, errors.New("invalid automatic object operation grant")
 		}

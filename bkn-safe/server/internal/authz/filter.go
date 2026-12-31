@@ -315,6 +315,9 @@ type grantIndex struct {
 	wildcard            []grantRow
 	subjects            []string
 	superAdmin          bool
+	departmentLoaded    bool
+	departmentSubjects  []string
+	departmentGrants    []grantRow
 	automaticLoaded     bool
 	automaticLoadedRefs map[string]bool
 	automaticGrants     []datapolicy.BaseGrant
@@ -389,6 +392,9 @@ func newGrantIndex(rows [][]string, superAdmin bool) *grantIndex {
 	idx := &grantIndex{exact: make(map[string][]grantRow, len(rows)), superAdmin: superAdmin}
 	for _, row := range rows {
 		if len(row) < 4 {
+			continue
+		}
+		if _, _, reserved := ParseDepartmentAccessorID(row[0]); reserved {
 			continue
 		}
 		object, act, effect := row[1], row[2], row[3]
