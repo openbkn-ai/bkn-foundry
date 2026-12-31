@@ -224,6 +224,8 @@ func contextLogAttributes(ctx context.Context) []attribute.KeyValue {
 		}
 		if authContext.TokenInfo != nil {
 			attrs = appendNonEmptyLogAttribute(attrs, "application_id", authContext.TokenInfo.ClientID)
+			// The id, never the secret: of an execution credential it is the grant's.
+			attrs = appendNonEmptyLogAttribute(attrs, "credential_id", authContext.TokenInfo.CredentialID)
 		}
 	}
 	return attrs

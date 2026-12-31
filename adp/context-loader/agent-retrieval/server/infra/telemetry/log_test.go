@@ -34,7 +34,7 @@ func TestOperationLogAttributesCarryBusinessOperationScopeWithoutSelfAttestedTru
 	ctx = common.SetAccountAuthContextToCtx(ctx, &interfaces.AccountAuthContext{
 		AccountID:   "user-1",
 		AccountType: interfaces.AccessorTypeUser,
-		TokenInfo:   &interfaces.TokenInfo{ClientID: "third-party-agent"},
+		TokenInfo:   &interfaces.TokenInfo{ClientID: "third-party-agent", CredentialID: "grant-1"},
 	})
 
 	values := map[string]string{}
@@ -47,6 +47,7 @@ func TestOperationLogAttributesCarryBusinessOperationScopeWithoutSelfAttestedTru
 		"source_log_id":        "source-log-1",
 		"effective_subject_id": "user-1",
 		"application_id":       "third-party-agent",
+		"credential_id":        "grant-1",
 		"request_id":           "req_11111111-1111-4111-8111-111111111111",
 		"conversation_id":      "conv-1",
 		"interaction_id":       "int-1",
