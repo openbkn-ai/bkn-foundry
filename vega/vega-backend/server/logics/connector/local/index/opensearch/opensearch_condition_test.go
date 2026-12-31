@@ -114,6 +114,44 @@ func TestOpenSearchConnectorConvertFilterConditionMultiMatch(t *testing.T) {
 }
 
 func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
+	t.Run("negated conditions require indexed values only in their OR branch", func(t *testing.T) {
+		condition := mustOSCondition(t, &interfaces.FilterCondCfg{
+			Operation: filter_condition.OperationOr,
+			SubConds: []*interfaces.FilterCondCfg{
+				{Operation: filter_condition.OperationAnd, SubConds: []*interfaces.FilterCondCfg{
+					osConstCfg("name", filter_condition.OperationNotPrefix, "alpha"),
+					osConstCfg("body", filter_condition.OperationNotContain, []any{"blue", "green"}),
+				}},
+				osConstCfg("age", filter_condition.OperationEqual2, 7),
+			},
+		})
+		query, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, opensearchConditionSchema(), nil)
+		require.NoError(t, err)
+		encoded, err := json.Marshal(query)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{
+			"bool": {
+				"should": [
+					{"bool": {"must": [
+						{"bool": {
+							"filter": {"exists": {"field": "name"}},
+							"must_not": {"prefix": {"name": "alpha"}}
+						}},
+						{"bool": {
+							"filter": {"exists": {"field": "body.user-defined-keyword-name"}},
+							"must_not": [
+								{"term": {"body.user-defined-keyword-name": "blue"}},
+								{"term": {"body.user-defined-keyword-name": "green"}}
+							]
+						}}
+					]}},
+					{"term": {"age": 7}}
+				],
+				"minimum_should_match": 1
+			}
+		}`, string(encoded))
+	})
+
 	t.Run("date comparisons use UTC calendar days", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
@@ -2021,13 +2059,22 @@ func TestOpenSearchConnectorTextKeywordOperations(t *testing.T) {
 			case "prefix":
 				assert.Equal(t, map[string]any{"prefix": map[string]any{"physical.body.raw": "hello"}}, got)
 			case "not_prefix":
-				assert.Equal(t, map[string]any{"bool": map[string]any{"must_not": map[string]any{"prefix": map[string]any{"physical.body.raw": "hello"}}}}, got)
+				assert.Equal(t, map[string]any{"bool": map[string]any{
+					"filter":   map[string]any{"exists": map[string]any{"field": "physical.body.raw"}},
+					"must_not": map[string]any{"prefix": map[string]any{"physical.body.raw": "hello"}},
+				}}, got)
 			case "regex":
 				assert.Equal(t, map[string]any{"regexp": map[string]any{"physical.body.raw": "hello"}}, got)
 			case "contain":
 				assert.Equal(t, map[string]any{"bool": map[string]any{"should": []map[string]any{{"term": map[string]any{"physical.body.raw": "hello"}}, {"term": map[string]any{"physical.body.raw": "world"}}}, "minimum_should_match": 1}}, got)
 			case "not_contain":
-				assert.Equal(t, map[string]any{"bool": map[string]any{"must_not": []map[string]any{{"term": map[string]any{"physical.body.raw": "hello"}}, {"term": map[string]any{"physical.body.raw": "world"}}}}}, got)
+				assert.Equal(t, map[string]any{"bool": map[string]any{
+					"filter": map[string]any{"exists": map[string]any{"field": "physical.body.raw"}},
+					"must_not": []map[string]any{
+						{"term": map[string]any{"physical.body.raw": "hello"}},
+						{"term": map[string]any{"physical.body.raw": "world"}},
+					},
+				}}, got)
 			}
 			field.Features = nil
 			got, err = conn.ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)

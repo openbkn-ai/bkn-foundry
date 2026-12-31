@@ -625,6 +625,11 @@ func (c *OpenSearchConnector) convertFilterConditionNotContain(condition interfa
 
 	return map[string]any{
 		"bool": map[string]any{
+			"filter": map[string]any{
+				"exists": map[string]any{
+					"field": exactField,
+				},
+			},
 			"must_not": mustNot,
 		},
 	}, nil
@@ -889,6 +894,11 @@ func (c *OpenSearchConnector) convertFilterConditionNotPrefix(condition interfac
 	vStr := cond.Value
 	return map[string]any{
 		"bool": map[string]any{
+			"filter": map[string]any{
+				"exists": map[string]any{
+					"field": exactField,
+				},
+			},
 			"must_not": map[string]any{
 				"prefix": map[string]any{
 					exactField: vStr,

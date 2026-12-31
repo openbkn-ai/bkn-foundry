@@ -64,39 +64,51 @@ func TestIsUnconditionalDeleteQuery(t *testing.T) {
 }
 
 func TestDeleteDocumentsByQueryUsesTheFilterCondition(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodPost, r.Method)
-		assert.Equal(t, "/dataset-1/_delete_by_query", r.URL.Path)
-		var body map[string]any
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		assert.Equal(t, map[string]any{
-			"query": map[string]any{
-				"term": map[string]any{"kind": "remove"},
-			},
-		}, body)
-		w.Header().Set("Content-Type", "application/json")
-		_, err := w.Write([]byte(`{"deleted":1,"version_conflicts":0,"timed_out":false,"failures":[]}`))
-		require.NoError(t, err)
-	}))
-	t.Cleanup(server.Close)
+	field := &interfaces.Property{Name: "kind", OriginalName: "kind", Type: interfaces.DataType_String}
+	for _, tc := range []struct {
+		operation string
+		value     any
+		want      string
+	}{
+		{filter_condition.OperationEqual2, "remove", `{"query":{"term":{"kind":"remove"}}}`},
+		{filter_condition.OperationNotPrefix, "keep", `{"query":{"bool":{
+			"filter":{"exists":{"field":"kind"}},
+			"must_not":{"prefix":{"kind":"keep"}}
+		}}}`},
+		{filter_condition.OperationNotContain, []any{"keep"}, `{"query":{"bool":{
+			"filter":{"exists":{"field":"kind"}},
+			"must_not":[{"term":{"kind":"keep"}}]
+		}}}`},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			client, err := newTestOpenSearchClient(t, opensearch.Config{
+				Addresses: []string{"http://opensearch.test"},
+				Transport: datasetTransport(func(r *http.Request) (*http.Response, error) {
+					assert.Equal(t, http.MethodPost, r.Method)
+					assert.Equal(t, "/dataset-1/_delete_by_query", r.URL.Path)
+					body, err := io.ReadAll(r.Body)
+					require.NoError(t, err)
+					assert.JSONEq(t, tc.want, string(body))
+					w := httptest.NewRecorder()
+					w.Header().Set("Content-Type", "application/json")
+					_, err = w.WriteString(`{"deleted":1,"version_conflicts":0,"timed_out":false,"failures":[]}`)
+					require.NoError(t, err)
+					return w.Result(), nil
+				}),
+			})
+			require.NoError(t, err)
+			condition, err := filter_condition.NewFilterCondition(t.Context(), osConstCfg(field.Name, tc.operation, tc.value),
+				map[string]*interfaces.Property{field.Name: field})
+			require.NoError(t, err)
 
-	client, err := newTestOpenSearchClient(t, opensearch.Config{Addresses: []string{server.URL}})
-	require.NoError(t, err)
-	schema := []*interfaces.Property{{Name: "kind", OriginalName: "kind", Type: interfaces.DataType_String}}
-	condition, err := filter_condition.NewFilterCondition(context.Background(), &interfaces.FilterCondCfg{
-		Field:     "kind",
-		Operation: filter_condition.OperationEqual2,
-		ValueFrom: interfaces.ValueFrom_Const,
-		Value:     "remove",
-	}, map[string]*interfaces.Property{"kind": schema[0]})
-	require.NoError(t, err)
-
-	connector := &OpenSearchConnector{client: client}
-	_, err = connector.DeleteDocumentsByQuery(context.Background(), "dataset-1", &interfaces.ResourceDataQueryParams{
-		ActualFilterCond: condition,
-	}, schema)
-
-	require.NoError(t, err)
+			connector := &OpenSearchConnector{client: client}
+			result, err := connector.DeleteDocumentsByQuery(t.Context(), "dataset-1", &interfaces.ResourceDataQueryParams{
+				ActualFilterCond: condition,
+			}, []*interfaces.Property{field})
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, result.Deleted)
+		})
+	}
 }
 
 func TestCreateDocumentsSplitsBulkRequestsBySerializedSize(t *testing.T) {
