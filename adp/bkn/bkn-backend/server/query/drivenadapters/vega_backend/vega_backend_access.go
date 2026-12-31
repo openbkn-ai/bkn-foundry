@@ -17,8 +17,9 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 )
 
-// vegaBackendAccess reads resources through bkn-backend's Vega client. It
-// decides who each read goes out as and what a refusal tells the caller.
+// vegaBackendAccess reads resources, and writes the rows of datasets, through
+// bkn-backend's Vega client. It decides who each call goes out as and what a
+// refusal tells the caller.
 type vegaBackendAccess struct {
 	vega bkninterfaces.VegaBackendAccess
 }
@@ -28,15 +29,16 @@ func NewVegaBackendAccess(vega bkninterfaces.VegaBackendAccess) interfaces.VegaB
 	return &vegaBackendAccess{vega: vega}
 }
 
-// readsAsCaller reports whether a data read runs with the caller's own identity instead of
-// the knowledge network proxy: the query is on the draft or a history version, and no
-// proxy context was attached. A proxy context always wins, so a read that carries one is
-// never downgraded to the caller path by accident.
+// readsAsCaller reports whether a data call runs with the caller's own identity instead of
+// the knowledge network proxy: the query, or the action being executed, is on the draft or a
+// history version, and no proxy context was attached. A proxy context always wins, so a call
+// that carries one is never downgraded to the caller path by accident.
 func readsAsCaller(ctx context.Context) bool {
 	if _, ok := interfaces.TrustedProxyContextFromContext(ctx); ok {
 		return false
 	}
-	return interfaces.KNVersionPinFromContext(ctx).UsesCallerIdentity()
+	return interfaces.KNVersionPinFromContext(ctx).UsesCallerIdentity() ||
+		interfaces.CallerIdentityExecutionFromContext(ctx)
 }
 
 // callerHeaders are the headers of a read made as the caller: the ordinary internal Vega
@@ -115,21 +117,41 @@ func (v *vegaBackendAccess) GetResourceSchema(ctx context.Context,
 func (v *vegaBackendAccess) QueryResourceData(ctx context.Context, resourceID string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 	as := v.identity(ctx, resourceID, interfaces.PermissionOperationQueryData)
 	response, err := v.vega.QueryResourceDataAs(ctx, resourceID, normalizeResourceDataQueryParams(params), as)
+	if err != nil {
+		return nil, disclosedRefusal(err)
+	}
+	return response, nil
+}
+
+// WriteDatasetRow writes the whole row docID of a dataset.
+func (v *vegaBackendAccess) WriteDatasetRow(ctx context.Context, resourceID, docID string, row map[string]any) error {
+	as := v.identity(ctx, resourceID, interfaces.PermissionOperationDataWrite)
+	return disclosedRefusal(v.vega.WriteDatasetDocumentAs(ctx, resourceID, docID, row, as))
+}
+
+// DeleteDatasetRow deletes the row docID of a dataset.
+func (v *vegaBackendAccess) DeleteDatasetRow(ctx context.Context, resourceID, docID string) error {
+	as := v.identity(ctx, resourceID, interfaces.PermissionOperationDataWrite)
+	return disclosedRefusal(v.vega.DeleteDatasetDocumentAs(ctx, resourceID, docID, as))
+}
+
+// disclosedRefusal is what the caller may learn of a failed call. Restricted
+// proxy responses may contain resource or catalog identifiers.
+func disclosedRefusal(err error) error {
 	refusal, ok := errors.AsType[*bkninterfaces.VegaRefusal](err)
 	if !ok {
-		return response, err
+		return err
 	}
-	// Restricted proxy responses may contain resource or catalog identifiers.
 	downstream := interfaces.NewVegaDownstreamError(refusal.StatusCode, string(refusal.Body))
 	if !downstream.CanExposeQueryClientMessage() {
-		return nil, interfaces.NewVegaDownstreamError(refusal.StatusCode, "")
+		return interfaces.NewVegaDownstreamError(refusal.StatusCode, "")
 	}
 	if refusal.StatusCode == http.StatusConflict {
-		return nil, &interfaces.VegaDownstreamError{
+		return &interfaces.VegaDownstreamError{
 			StatusCode: refusal.StatusCode, ErrorCode: downstream.ErrorCode, Details: downstream.ClientMessage(),
 		}
 	}
-	return nil, downstream
+	return downstream
 }
 
 // CloseResourceDataCursor releases a scan session as the original caller.

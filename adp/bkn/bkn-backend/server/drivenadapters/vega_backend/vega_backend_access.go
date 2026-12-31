@@ -346,7 +346,7 @@ func refusalDetails(body []byte) string {
 	return text
 }
 
-// read sends a resource read as `as` and decodes Vega's answer into out when
+// read sends a resource call as `as` and decodes Vega's answer into out when
 // out is not nil.
 func (vba *vegaBackendAccess) read(ctx context.Context, span trace.Span, operation string, as interfaces.VegaIdentity,
 	request func(headers map[string]string) (int, []byte, error), out any, accept ...int) error {
@@ -701,6 +701,32 @@ func (vba *vegaBackendAccess) WriteDatasetDocument(ctx context.Context, datasetI
 		return vba.httpClient.PutNoUnmarshal(ctx, httpURL, headers, document)
 	}, nil, http.StatusOK)
 	return err
+}
+
+// WriteDatasetDocumentAs writes the whole document docID of a dataset as `as`,
+// replacing one already there.
+func (vba *vegaBackendAccess) WriteDatasetDocumentAs(ctx context.Context, datasetID, docID string, document map[string]any, as interfaces.VegaIdentity) error {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Write dataset document")
+	defer span.End()
+	span.SetAttributes(attr.Key("dataset_id").String(datasetID))
+	httpURL := vba.resourceDataURL(datasetID, as.Proxy) + "/" + url.PathEscape(docID)
+	traceRequest(span, http.MethodPut, httpURL)
+	return vba.read(ctx, span, "write_document", as, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.PutNoUnmarshal(ctx, httpURL, headers, document)
+	}, nil, http.StatusOK)
+}
+
+// DeleteDatasetDocumentAs deletes the document docID of a dataset as `as`. A
+// document that is not there is refused with a 404.
+func (vba *vegaBackendAccess) DeleteDatasetDocumentAs(ctx context.Context, datasetID, docID string, as interfaces.VegaIdentity) error {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Delete dataset document")
+	defer span.End()
+	span.SetAttributes(attr.Key("dataset_id").String(datasetID))
+	httpURL := vba.resourceDataURL(datasetID, as.Proxy) + "/" + url.PathEscape(docID)
+	traceRequest(span, http.MethodDelete, httpURL)
+	return vba.read(ctx, span, "delete_document", as, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.DeleteNoUnmarshal(ctx, httpURL, headers)
+	}, nil, http.StatusNoContent, http.StatusOK)
 }
 
 func (vba *vegaBackendAccess) RawQuery(ctx context.Context, req *interfaces.RawQueryRequest, isProxyReq bool) (*interfaces.RawQueryResponse, error) {

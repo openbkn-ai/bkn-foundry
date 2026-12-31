@@ -73,6 +73,9 @@ func (s *Resolver) ExecutionSchema(ctx context.Context, action *interfaces.Actio
 		if err != nil {
 			return nil, err
 		}
+		if action.ActionSource.Type == interfaces.ActionSourceTypeAssignment {
+			describeAssignedInputs(inputs, action.Parameters, &object)
+		}
 		if action.ActionType == "add" {
 			fields := make(map[string]any)
 			requiredFields := []string{}
@@ -132,6 +135,25 @@ func (s *Resolver) ExecutionSchema(ctx context.Context, action *interfaces.Actio
 	return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}, nil
 }
 
+// describeAssignedInputs titles each input of a property assignment with the property it writes and
+// describes it by the parameter's comment. No tool describes these inputs.
+func describeAssignedInputs(inputs map[string]any, parameters []interfaces.Parameter, object *interfaces.ObjectType) {
+	for _, parameter := range parameters {
+		input, ok := inputs[parameter.Name].(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, property := range object.DataProperties {
+			if property.Name == parameter.Name && property.DisplayName != "" {
+				input["title"] = property.DisplayName
+			}
+		}
+		if parameter.Comment != nil && *parameter.Comment != "" {
+			input["description"] = *parameter.Comment
+		}
+	}
+}
+
 func identitySchema(object *interfaces.ObjectType) (map[string]any, error) {
 	if len(object.PrimaryKeys) == 0 {
 		return nil, fmt.Errorf("object type %q has no primary keys", object.OTID)
@@ -155,7 +177,8 @@ func identitySchema(object *interfaces.ObjectType) (map[string]any, error) {
 
 func schemaForType(value string) map[string]any {
 	switch strings.ToLower(value) {
-	case "int", "int8", "int16", "int32", "int64", "integer", "long", "short", "uint", "uint64":
+	case "int", "int8", "int16", "int32", "int64", "integer", "long", "short", "uint", "uint64",
+		"unsigned integer":
 		return map[string]any{"type": "integer"}
 	case "float", "float32", "float64", "double", "decimal", "number":
 		return map[string]any{"type": "number"}
@@ -167,7 +190,7 @@ func schemaForType(value string) map[string]any {
 		return map[string]any{"type": "object", "additionalProperties": true}
 	case "date":
 		return map[string]any{"type": "string", "format": "date"}
-	case "datetime":
+	case "datetime", "timestamp":
 		return map[string]any{"type": "string", "format": "date-time"}
 	default:
 		return map[string]any{"type": "string"}

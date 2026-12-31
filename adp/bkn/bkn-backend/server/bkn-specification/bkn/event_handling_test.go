@@ -153,6 +153,7 @@ func TestASingleHandlingActionIsReadAsTheOnlyHandling(t *testing.T) {
 // run by the platform, has each input given.
 func TestEventHandlingInNetwork(t *testing.T) {
 	onAnotherObject := changed(t, restartPod, "| pod |", "| node |")
+	optionalInputs := changed(t, assignmentAction, "| 新标签 | true |", "| 新标签 |  |")
 	for name, c := range map[string]struct {
 		mode, action, file, code string
 	}{
@@ -161,6 +162,8 @@ func TestEventHandlingInNetwork(t *testing.T) {
 		"input when run by itself":  {EventHandlingAuto, "restart_pod", asksForInput, "invalid_handling_action"},
 		"the recognition action":    {EventHandlingAuto, "late_pod_check", restartPod, "invalid_handling_action"},
 		"input offered to a person": {EventHandlingSuggest, "restart_pod", asksForInput, ""},
+		"required input assigned":   {EventHandlingAuto, "relabel_pod", assignmentAction, "invalid_handling_action"},
+		"optional inputs assigned":  {EventHandlingAuto, "relabel_pod", optionalInputs, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			net, err := eventSpecs[BknSpecV21](t, handlingNote, handledBy(c.action, c.mode),

@@ -22,6 +22,7 @@ import (
 
 // resourceQueryVega implements the unified Resource contract without category metadata.
 type resourceQueryVega struct {
+	interfaces.VegaBackendAccess
 	request  *interfaces.ResourceDataQueryParams
 	calls    int
 	response *interfaces.DatasetQueryResponse

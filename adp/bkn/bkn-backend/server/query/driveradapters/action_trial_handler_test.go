@@ -228,3 +228,55 @@ func TestATrialOfAnotherActionTriesWhatItAppliesTo(t *testing.T) {
 		t.Fatalf("status = %d", w.Code)
 	}
 }
+
+// writeTrialScheduler can also try the changes an action would make.
+type writeTrialScheduler struct {
+	applicabilityScheduler
+	targets []map[string]any
+	writes  int
+}
+
+func (s *writeTrialScheduler) TrialWrite(_ context.Context, _, branch string, action *interfaces.ActionType,
+	targets []map[string]any, inputs map[string]any) (*interfaces.ActionTrialResponse, error) {
+	s.branch, s.action, s.targets, s.inputs = branch, action, targets, inputs
+	s.writes++
+	return &interfaces.ActionTrialResponse{Changes: []interfaces.ObjectChangeTrial{{
+		ObjectTypeID: action.ObjectTypeID, InstanceIdentity: map[string]any{"id": "PO-1"}, Operation: action.ActionType,
+		Before: map[string]any{"status": "open"}, After: map[string]any{"status": nil},
+	}}}, nil
+}
+
+func TestATrialOfAnAssignmentShowsTheChangesToItsTargets(t *testing.T) {
+	try := func(scheduler interfaces.ActionSchedulerService, body string) *httptest.ResponseRecorder {
+		r := &restHandler{ass: scheduler, actionReadPermissions: &actionLogReadPermissionStub{}}
+		c, w := trialContext("/api/ontology-query/v1/knowledge-networks/kn-1/action-trial?branch=draft")
+		c.Request = httptest.NewRequest(http.MethodPost, c.Request.URL.String(), strings.NewReader(body))
+		r.trialAction(c, hydra.Visitor{ID: "editor", Type: hydra.VisitorType_User})
+		return w
+	}
+	definition := func(operation, trial string) string {
+		return `{"id":"close_order","action_type":"` + operation + `","object_type_id":"purchase_order",` +
+			`"operation_config":{"type":"object"},"action_source":{"type":"assignment"}` + trial + `}`
+	}
+
+	scheduler := &writeTrialScheduler{}
+	w := try(scheduler, definition("modify", `,"trial_targets":[{"id":"PO-1"}],"trial_inputs":{"reason":"late"}`))
+	if w.Code != http.StatusOK || scheduler.branch != "draft" || len(scheduler.targets) != 1 || scheduler.inputs["reason"] != "late" {
+		t.Fatalf("status = %d, tried = %+v", w.Code, scheduler)
+	}
+	// A property the change clears is null, not left out.
+	if !strings.Contains(w.Body.String(), `"before":{"status":"open"},"after":{"status":null}`) {
+		t.Fatalf("body = %s", w.Body.String())
+	}
+	if w = try(scheduler, definition("add", "")); w.Code != http.StatusOK || scheduler.writes != 2 {
+		t.Fatalf("a new object takes no targets: status = %d, writes = %d", w.Code, scheduler.writes)
+	}
+	// Without targets, a trial still tells which objects the action applies to.
+	if w = try(scheduler, definition("modify", "")); w.Code != http.StatusOK || scheduler.writes != 2 ||
+		!strings.Contains(w.Body.String(), `"applicable"`) {
+		t.Fatalf("status = %d, writes = %d, body = %s", w.Code, scheduler.writes, w.Body.String())
+	}
+	if w = try(&trialScheduler{}, definition("add", "")); w.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d", w.Code)
+	}
+}

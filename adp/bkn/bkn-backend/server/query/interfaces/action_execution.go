@@ -166,11 +166,22 @@ type ObjectExecutionResult struct {
 	Targets      []ObjectSystemInfo `json:"targets,omitempty"` // instances covered by this invocation (once mode only)
 	Status       string             `json:"status"`            // "pending" | "success" | "failed"
 	Parameters   map[string]any     `json:"parameters,omitempty"`
+	Changes      []ObjectChange     `json:"changes,omitempty"` // objects the platform wrote, or was to write, itself
 	Result       any                `json:"result,omitzero"`
 	ErrorMessage string             `json:"error_message,omitempty"`
 	StartTime    int64              `json:"start_time,omitzero"`
 	EndTime      int64              `json:"end_time,omitzero"`
 	DurationMs   *int64             `json:"duration_ms,omitzero"`
+}
+
+// ObjectChange is one object an execution creates, changes or deletes. It names the properties and
+// never carries their values: a reader of the record may not be allowed to see them.
+type ObjectChange struct {
+	ObjectTypeID     string         `json:"object_type_id"`
+	InstanceIdentity map[string]any `json:"_instance_identity"`
+	Operation        string         `json:"operation"` // "add" | "modify" | "delete"
+	Properties       []string       `json:"properties,omitempty"`
+	Written          bool           `json:"written"`
 }
 
 // ExecutionProgress is the progress an execution has made so far. Results are stored

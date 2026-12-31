@@ -23,13 +23,16 @@ func TestOptionalInputsOfAnAssignmentMayBeLeftOut(t *testing.T) {
 	models := omock.NewMockOntologyManagerAccess(gomock.NewController(t))
 	models.EXPECT().GetObjectType(gomock.Any(), "kn", "main", "orders").Return(interfaces.ObjectType{
 		ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "orders", PrimaryKeys: []string{"id"},
-			DataProperties: []cond.DataProperty{{Name: "id", Type: "string"}}},
+			DataProperties: []cond.DataProperty{{Name: "id", Type: "string"}, {Name: "quantity", Type: "unsigned integer", DisplayName: "数量"},
+				{Name: "due_at", Type: "timestamp"}}},
 	}, true, nil).AnyTimes()
+	comment := "收货后填写"
 	action := &interfaces.ActionType{ActionType: "modify", ObjectTypeID: "orders",
 		OperationConfig: &interfaces.ActionOperationConfig{Type: "object"},
 		ActionSource:    interfaces.ActionSource{Type: interfaces.ActionSourceTypeAssignment},
 		Parameters: []interfaces.Parameter{
-			{Name: "quantity", Type: "integer", ValueFrom: "input", Required: true},
+			{Name: "quantity", Type: "unsigned integer", ValueFrom: "input", Required: true, Comment: &comment},
+			{Name: "due_at", Type: "timestamp", ValueFrom: "input", Required: true},
 			{Name: "note", Type: "string", ValueFrom: "input"},
 			{Name: "updated_at", Type: "datetime", ValueFrom: interfaces.ActionValueFromCurrentTime},
 		}}
@@ -44,8 +47,15 @@ func TestOptionalInputsOfAnAssignmentMayBeLeftOut(t *testing.T) {
 
 	dynamic, required := inputs()
 	fields := dynamic["properties"].(map[string]any)
-	if len(fields) != 2 || !reflect.DeepEqual(dynamic["required"], []string{"quantity"}) {
+	if len(fields) != 3 || !reflect.DeepEqual(dynamic["required"], []string{"quantity", "due_at"}) {
 		t.Fatalf("dynamic_params=%#v", dynamic)
+	}
+	// No tool describes these inputs, so the property and the parameter's comment do.
+	if want := map[string]any{"type": "integer", "title": "数量", "description": comment}; !reflect.DeepEqual(fields["quantity"], want) {
+		t.Fatalf("quantity=%#v, want %#v", fields["quantity"], want)
+	}
+	if want := map[string]any{"type": "string", "format": "date-time"}; !reflect.DeepEqual(fields["due_at"], want) {
+		t.Fatalf("due_at=%#v, want %#v", fields["due_at"], want)
 	}
 	if got := fields["note"].(map[string]any)["type"]; !reflect.DeepEqual(got, []any{"string", "null"}) {
 		t.Fatalf("an optional input takes null to clear the property, type=%#v", got)
@@ -53,21 +63,21 @@ func TestOptionalInputsOfAnAssignmentMayBeLeftOut(t *testing.T) {
 	if !reflect.DeepEqual(required, []string{"dynamic_params", "_instance_identities"}) {
 		t.Fatalf("required=%v", required)
 	}
-	if got := logics.MissingActionInputDynamicParamNames(action, nil); !reflect.DeepEqual(got, []string{"quantity"}) {
+	if got := logics.MissingActionInputDynamicParamNames(action, nil); !reflect.DeepEqual(got, []string{"quantity", "due_at"}) {
 		t.Fatalf("missing=%v", got)
 	}
 
-	action.Parameters[0].Required = false
+	action.Parameters[0].Required, action.Parameters[1].Required = false, false
 	if _, required = inputs(); !reflect.DeepEqual(required, []string{"_instance_identities"}) {
 		t.Fatalf("nothing has to be given, required=%v", required)
 	}
 
 	action.ActionSource.Type = interfaces.ActionSourceTypeTool
 	dynamic, _ = inputs()
-	if !reflect.DeepEqual(dynamic["required"], []string{"quantity", "note"}) {
+	if !reflect.DeepEqual(dynamic["required"], []string{"quantity", "due_at", "note"}) {
 		t.Fatalf("a tool gets every input, required=%#v", dynamic["required"])
 	}
-	if got := logics.MissingActionInputDynamicParamNames(action, nil); len(got) != 2 {
+	if got := logics.MissingActionInputDynamicParamNames(action, nil); len(got) != 3 {
 		t.Fatalf("missing=%v", got)
 	}
 }

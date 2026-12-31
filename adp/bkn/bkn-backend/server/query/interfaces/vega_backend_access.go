@@ -39,4 +39,9 @@ type ResourceSchemaResponse struct {
 type VegaBackendAccess interface {
 	GetResourceSchema(ctx context.Context, resourceID string) (*ResourceSchemaResponse, error)
 	QueryResourceData(ctx context.Context, resourceID string, params *ResourceDataQueryParams) (*DatasetQueryResponse, error)
+	// WriteDatasetRow writes the whole row docID of a dataset, replacing one already there, and
+	// DeleteDatasetRow deletes it. Both go out as the proxy bound to write that dataset, or as
+	// the caller on the draft and history versions.
+	WriteDatasetRow(ctx context.Context, resourceID, docID string, row map[string]any) error
+	DeleteDatasetRow(ctx context.Context, resourceID, docID string) error
 }

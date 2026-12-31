@@ -1710,6 +1710,7 @@ func TestObjectTypeProxyFailureStopsVegaRead(t *testing.T) {
 
 // vegaStubForOTQuery implements interfaces.VegaBackendAccess for tests.
 type vegaStubForOTQuery struct {
+	interfaces.VegaBackendAccess
 	resp          *interfaces.DatasetQueryResponse
 	responses     []*interfaces.DatasetQueryResponse
 	err           error

@@ -241,6 +241,7 @@ type closingScanVega struct {
 }
 
 type failingContinuationVega struct {
+	interfaces.VegaBackendAccess
 	scanCursorCloser
 	first *interfaces.DatasetQueryResponse
 	err   error

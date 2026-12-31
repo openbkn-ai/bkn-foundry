@@ -109,3 +109,81 @@ func (mr *MockActionTrialServiceMockRecorder) TrialAction(ctx, knID, branch, act
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TrialAction", reflect.TypeOf((*MockActionTrialService)(nil).TrialAction), ctx, knID, branch, action)
 }
+
+// MockApplicabilityTrialService is a mock of ApplicabilityTrialService interface.
+type MockApplicabilityTrialService struct {
+	ctrl     *gomock.Controller
+	recorder *MockApplicabilityTrialServiceMockRecorder
+	isgomock struct{}
+}
+
+// MockApplicabilityTrialServiceMockRecorder is the mock recorder for MockApplicabilityTrialService.
+type MockApplicabilityTrialServiceMockRecorder struct {
+	mock *MockApplicabilityTrialService
+}
+
+// NewMockApplicabilityTrialService creates a new mock instance.
+func NewMockApplicabilityTrialService(ctrl *gomock.Controller) *MockApplicabilityTrialService {
+	mock := &MockApplicabilityTrialService{ctrl: ctrl}
+	mock.recorder = &MockApplicabilityTrialServiceMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockApplicabilityTrialService) EXPECT() *MockApplicabilityTrialServiceMockRecorder {
+	return m.recorder
+}
+
+// TrialApplicability mocks base method.
+func (m *MockApplicabilityTrialService) TrialApplicability(ctx context.Context, knID, branch string, action *interfaces.ActionType, inputs map[string]any) (*interfaces.ActionTrialResponse, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TrialApplicability", ctx, knID, branch, action, inputs)
+	ret0, _ := ret[0].(*interfaces.ActionTrialResponse)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TrialApplicability indicates an expected call of TrialApplicability.
+func (mr *MockApplicabilityTrialServiceMockRecorder) TrialApplicability(ctx, knID, branch, action, inputs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TrialApplicability", reflect.TypeOf((*MockApplicabilityTrialService)(nil).TrialApplicability), ctx, knID, branch, action, inputs)
+}
+
+// MockWriteTrialService is a mock of WriteTrialService interface.
+type MockWriteTrialService struct {
+	ctrl     *gomock.Controller
+	recorder *MockWriteTrialServiceMockRecorder
+	isgomock struct{}
+}
+
+// MockWriteTrialServiceMockRecorder is the mock recorder for MockWriteTrialService.
+type MockWriteTrialServiceMockRecorder struct {
+	mock *MockWriteTrialService
+}
+
+// NewMockWriteTrialService creates a new mock instance.
+func NewMockWriteTrialService(ctrl *gomock.Controller) *MockWriteTrialService {
+	mock := &MockWriteTrialService{ctrl: ctrl}
+	mock.recorder = &MockWriteTrialServiceMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockWriteTrialService) EXPECT() *MockWriteTrialServiceMockRecorder {
+	return m.recorder
+}
+
+// TrialWrite mocks base method.
+func (m *MockWriteTrialService) TrialWrite(ctx context.Context, knID, branch string, action *interfaces.ActionType, targets []map[string]any, inputs map[string]any) (*interfaces.ActionTrialResponse, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TrialWrite", ctx, knID, branch, action, targets, inputs)
+	ret0, _ := ret[0].(*interfaces.ActionTrialResponse)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TrialWrite indicates an expected call of TrialWrite.
+func (mr *MockWriteTrialServiceMockRecorder) TrialWrite(ctx, knID, branch, action, targets, inputs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TrialWrite", reflect.TypeOf((*MockWriteTrialService)(nil).TrialWrite), ctx, knID, branch, action, targets, inputs)
+}

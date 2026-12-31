@@ -18,6 +18,7 @@ import (
 // numbers pages by their size unless byOffset is set, so an offset inside a page
 // is refused. A zero maxLimit is an API without paging.
 type apiPagingVega struct {
+	interfaces.VegaBackendAccess
 	total, defaultLimit, maxLimit int
 	byOffset                      bool
 	requests                      []interfaces.ResourceDataPagingRequest

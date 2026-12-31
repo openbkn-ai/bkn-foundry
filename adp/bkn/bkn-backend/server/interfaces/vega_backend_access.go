@@ -48,17 +48,17 @@ type RawQueryResponse struct {
 	Paging     *ResourceDataPagingResult `json:"paging,omitzero"`
 }
 
-// VegaIdentity is who a resource read goes out as when its caller resolves
+// VegaIdentity is who a resource call goes out as when its caller resolves
 // that itself rather than leaving it to the account and proxy in ctx.
 type VegaIdentity struct {
-	// Proxy sends the read through Vega's /proxy route.
+	// Proxy sends the call through Vega's /proxy route.
 	Proxy bool
-	// Headers builds the read's headers. It runs inside the read's client
+	// Headers builds the call's headers. It runs inside the call's client
 	// span, so trace headers it derives name that span as their parent.
 	Headers func(ctx context.Context) (map[string]string, error)
 }
 
-// VegaRefusal is Vega answering a resource read with a status the read does
+// VegaRefusal is Vega answering a resource call with a status the call does
 // not accept. Body is Vega's raw answer for the caller to map under its own
 // disclosure rules; it never enters the error text.
 type VegaRefusal struct {
@@ -115,13 +115,16 @@ type VegaBackendAccess interface {
 	// under the same identity that opened it. A cursor already gone is not an error.
 	CloseResourceDataCursor(ctx context.Context, cursor string, isProxyReq bool) error
 
-	// The ...As reads send as the given identity and hand failures back
+	// The ...As calls send as the given identity and hand failures back
 	// unmapped, for callers with their own identity and error rules: Vega's
 	// refusal as a *VegaRefusal, a request that got no answer wrapping its
 	// cause, and an identity that cannot be built as Headers returned it.
 	GetResourceSchemaAs(ctx context.Context, id, operation string, as VegaIdentity, schema any) error
 	QueryResourceDataAs(ctx context.Context, resourceID string, params *ResourceDataQueryParams, as VegaIdentity) (*DatasetQueryResponse, error)
 	CloseResourceDataCursorAs(ctx context.Context, cursor string, as VegaIdentity) error
+	// WriteDatasetDocumentAs writes the whole document docID, replacing one already there.
+	WriteDatasetDocumentAs(ctx context.Context, datasetID, docID string, document map[string]any, as VegaIdentity) error
+	DeleteDatasetDocumentAs(ctx context.Context, datasetID, docID string, as VegaIdentity) error
 
 	// RawQuery runs a read-only statement using the caller and optional managed proxy from ctx.
 	RawQuery(ctx context.Context, req *RawQueryRequest, isProxyReq bool) (*RawQueryResponse, error)

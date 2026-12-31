@@ -2994,6 +2994,7 @@ func Test_knowledgeNetworkService_mapViewDataToObjects(t *testing.T) {
 }
 
 type vegaStubForKNQuery struct {
+	interfaces.VegaBackendAccess
 	lastParams *interfaces.ResourceDataQueryParams
 	resp       *interfaces.DatasetQueryResponse
 	err        error
