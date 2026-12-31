@@ -927,7 +927,7 @@ func parseActionTypeFile(text string, sourcePath string, opts parseOptions) (*Bk
 		act.ActionSource = parseActionSource(s)
 	}
 	if s, ok := sections["Parameter Binding"]; ok {
-		act.Parameters, err = parseParameterBinding(s, opts)
+		act.Parameters, err = parseParameterBinding(s, act.IsAssignment(), opts)
 		if err != nil {
 			return nil, err
 		}
@@ -1104,7 +1104,7 @@ func parseActionCondition(sectionText string) *ActionCondCfg {
 //
 // Under 3.0 the table has a single layout (the legacy one is refused before parsing, see strict.go)
 // and a row whose value source would make execution drop the parameter is refused.
-func parseParameterBinding(sectionText string, opts parseOptions) ([]Parameter, error) {
+func parseParameterBinding(sectionText string, assignment bool, opts parseOptions) ([]Parameter, error) {
 	rows := parseTable(strings.Split(sectionText, "\n"))
 	var params []Parameter
 	for _, row := range rows {
@@ -1122,11 +1122,14 @@ func parseParameterBinding(sectionText string, opts parseOptions) ([]Parameter, 
 		if isActionOnlyValueSource(param.ValueFrom) && param.Value == "" {
 			param.Value = nil
 		}
-		required, _, err := parseRequired(fmt.Sprintf("action parameter %q", name), row["Required"])
-		if err != nil {
-			return nil, err
+		// Only a property assignment uses Required. Elsewhere 2.x ignores the column, as it always did.
+		if assignment || opts.v3() {
+			required, _, err := parseRequired(fmt.Sprintf("action parameter %q", name), row["Required"])
+			if err != nil {
+				return nil, err
+			}
+			param.Required = required
 		}
-		param.Required = required
 		if opts.v3() {
 			if err := checkParameterValueSource("action", param); err != nil {
 				return nil, err

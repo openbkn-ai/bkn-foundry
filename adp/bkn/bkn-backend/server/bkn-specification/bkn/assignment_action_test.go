@@ -72,6 +72,23 @@ func TestToolActionIsWrittenWithoutRequired(t *testing.T) {
 	assert.Contains(t, text, "| to | string |  |  | input |  |  |\n")
 }
 
+// Before assignments, 2.x ignored a Required column of an action like any other unknown column.
+func TestRequiredOfAToolActionIsIgnoredIn2x(t *testing.T) {
+	tool := "---\ntype: action_type\nid: restart\nname: 重启\naction_type: modify\n---\n\n## ActionType: 重启\n\n" +
+		"### Action Source\n\n| Type | BoxID | ToolID |\n|------|-------|--------|\n| tool | b1 | t1 |\n\n" +
+		"### Parameter Binding\n\n| Name | Type | Source | Operation | ValueFrom | Value | Description | Required |\n" +
+		"|------|------|--------|-----------|-----------|-------|-------------|----------|\n" +
+		"| pod | string | body |  | input |  |  | yes |\n| force | boolean | body |  | input |  |  | true |\n"
+	at, err := ParseActionTypeFile(tool, "")
+	require.NoError(t, err)
+	require.Len(t, at.Parameters, 2)
+	assert.False(t, at.Parameters[0].Required)
+	assert.False(t, at.Parameters[1].Required)
+
+	_, err = ParseActionTypeFile(changed(t, assignmentAction, "| 新标签 | true |", "| 新标签 | yes |"), "")
+	assert.ErrorContains(t, err, "Required must be true, false or empty")
+}
+
 func TestAssignmentActionMistakesAreRefused(t *testing.T) {
 	_, err := loadAssignment(t, BknSpecV3, "| 新标签 | true |", "| 新标签 | yes |")
 	require.ErrorContains(t, err, `action parameter "label": Required must be true, false or empty`)
