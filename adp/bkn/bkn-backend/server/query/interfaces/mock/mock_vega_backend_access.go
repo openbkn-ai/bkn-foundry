@@ -11,9 +11,9 @@ package mock_interfaces
 
 import (
 	context "context"
-	interfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 	reflect "reflect"
 
+	interfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -39,6 +39,20 @@ func NewMockVegaBackendAccess(ctrl *gomock.Controller) *MockVegaBackendAccess {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockVegaBackendAccess) EXPECT() *MockVegaBackendAccessMockRecorder {
 	return m.recorder
+}
+
+// DeleteDatasetRow mocks base method.
+func (m *MockVegaBackendAccess) DeleteDatasetRow(ctx context.Context, resourceID, docID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteDatasetRow", ctx, resourceID, docID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteDatasetRow indicates an expected call of DeleteDatasetRow.
+func (mr *MockVegaBackendAccessMockRecorder) DeleteDatasetRow(ctx, resourceID, docID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteDatasetRow", reflect.TypeOf((*MockVegaBackendAccess)(nil).DeleteDatasetRow), ctx, resourceID, docID)
 }
 
 // GetResourceSchema mocks base method.
@@ -69,4 +83,18 @@ func (m *MockVegaBackendAccess) QueryResourceData(ctx context.Context, resourceI
 func (mr *MockVegaBackendAccessMockRecorder) QueryResourceData(ctx, resourceID, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryResourceData", reflect.TypeOf((*MockVegaBackendAccess)(nil).QueryResourceData), ctx, resourceID, params)
+}
+
+// WriteDatasetRow mocks base method.
+func (m *MockVegaBackendAccess) WriteDatasetRow(ctx context.Context, resourceID, docID string, row map[string]any) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WriteDatasetRow", ctx, resourceID, docID, row)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WriteDatasetRow indicates an expected call of WriteDatasetRow.
+func (mr *MockVegaBackendAccessMockRecorder) WriteDatasetRow(ctx, resourceID, docID, row any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteDatasetRow", reflect.TypeOf((*MockVegaBackendAccess)(nil).WriteDatasetRow), ctx, resourceID, docID, row)
 }

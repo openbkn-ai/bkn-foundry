@@ -188,6 +188,13 @@ type ObjectType struct {
 	// IncrementalKey names the property that shows the data's changes. It decides
 	// whether a result may be cached and is not part of any response.
 	IncrementalKey string `json:"-" mapstructure:"-"`
+
+	// Writable says whether instances of the object type can be created, changed and deleted, and
+	// ReadOnlyReason why not, as bkn-backend works them out from the bound resource. Writable is nil
+	// when that resource could not be read. They decide whether an action may write the object type
+	// and are not part of any response.
+	Writable       *bool  `json:"-" mapstructure:"-"`
+	ReadOnlyReason string `json:"-" mapstructure:"-"`
 }
 
 type ObjectTypeStatus struct {

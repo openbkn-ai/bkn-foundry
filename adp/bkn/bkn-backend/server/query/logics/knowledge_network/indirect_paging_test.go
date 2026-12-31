@@ -67,6 +67,7 @@ func campaignCustomerMapping() *interfaces.InDirectMapping {
 // backingTableVega serves a resource table the way Vega does: it applies the
 // filter and sort, and pages by single offset or by cursor.
 type backingTableVega struct {
+	interfaces.VegaBackendAccess
 	rows      []map[string]any
 	history   []*interfaces.ResourceDataQueryParams
 	served    int

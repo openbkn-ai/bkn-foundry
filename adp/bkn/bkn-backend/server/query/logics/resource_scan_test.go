@@ -16,6 +16,7 @@ import (
 
 // scriptedVega answers each request with the next scripted response.
 type scriptedVega struct {
+	interfaces.VegaBackendAccess
 	responses []*interfaces.DatasetQueryResponse
 	errs      []error
 	history   []interfaces.ResourceDataPagingRequest

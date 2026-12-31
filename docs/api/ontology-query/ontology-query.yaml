@@ -2457,6 +2457,9 @@ components:
           description: 属性映射到数据来源中的字段名
         mask_rule:
           $ref: '../bkn/object-type.yaml#/components/schemas/MaskRule'
+        required:
+          description: 每个对象都必须有这个属性的值。不是必填时省略。
+          type: boolean
         condition_operations:
           description: 该属性支持的过滤操作符。没有时省略。
           type: array

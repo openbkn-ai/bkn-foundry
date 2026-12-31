@@ -75,10 +75,9 @@ func (r *restHandler) trialAction(c *gin.Context, visitor hydra.Visitor) {
 		return
 	}
 	action := interfaces.ActionType{}
-	// trial_inputs stand for the inputs a caller would give the action; they are not part of it.
-	var trial struct {
-		Inputs map[string]any `json:"trial_inputs"`
-	}
+	// trial_targets and trial_inputs stand for the objects and inputs a caller would give the
+	// action; they are not part of it.
+	var trial actionTrial
 	if err := common.BindJSON(bytes.NewReader(body), &action); err == nil {
 		err = common.BindJSON(bytes.NewReader(body), &trial)
 	}
@@ -87,7 +86,7 @@ func (r *restHandler) trialAction(c *gin.Context, visitor hydra.Visitor) {
 			WithErrorDetails(fmt.Sprintf("Binding Parameter Failed: %s", err.Error())))
 		return
 	}
-	result, err := r.tryActionWithInputs(ctx, knID, branch, &action, trial.Inputs)
+	result, err := r.tryActionWith(ctx, knID, branch, &action, trial)
 	if err != nil {
 		reply(err)
 		return
@@ -99,13 +98,27 @@ func (r *restHandler) trialAction(c *gin.Context, visitor hydra.Visitor) {
 // tryAction selects what action would act on now, as the account in ctx, once that account may
 // modify the network.
 func (r *restHandler) tryAction(ctx context.Context, knID, branch string, action *interfaces.ActionType) (*interfaces.ActionTrialResponse, error) {
-	return r.tryActionWithInputs(ctx, knID, branch, action, nil)
+	return r.tryActionWith(ctx, knID, branch, action, actionTrial{})
 }
 
-// tryActionWithInputs is tryAction with the inputs a caller would give the action. A record-event
-// action is tried by its check; any other action by what it applies to.
-func (r *restHandler) tryActionWithInputs(ctx context.Context, knID, branch string, action *interfaces.ActionType,
-	inputs map[string]any) (*interfaces.ActionTrialResponse, error) {
+// actionTrial is what a trial is given besides the definition.
+type actionTrial struct {
+	Targets []map[string]any `json:"trial_targets"`
+	Inputs  map[string]any   `json:"trial_inputs"`
+}
+
+// changesObjects reports whether the trial is of the changes action would make: the platform
+// writes for it, and it is told to which objects, or creates one.
+func (trial actionTrial) changesObjects(action *interfaces.ActionType) bool {
+	return action.ActionSource.Type == interfaces.ActionSourceTypeAssignment &&
+		(len(trial.Targets) > 0 || action.ActionType == interfaces.ExpectedOperationAdd)
+}
+
+// tryActionWith is tryAction with the objects and inputs a caller would give the action. A
+// record-event action is tried by its check, an action the platform writes objects for by the
+// changes it would make to them, and any other action by what it applies to.
+func (r *restHandler) tryActionWith(ctx context.Context, knID, branch string, action *interfaces.ActionType,
+	trial actionTrial) (*interfaces.ActionTrialResponse, error) {
 	if r.actionReadPermissions == nil {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, oerrors.OntologyQuery_InternalError_CheckPermissionFailed).
 			WithErrorDetails("action permission service is not configured")
@@ -125,13 +138,21 @@ func (r *restHandler) tryActionWithInputs(ctx context.Context, knID, branch stri
 	// What the platform keeps on a saved action type has no part in a trial.
 	action.ExecutionSubject, action.RuleVersion = nil, ""
 
+	if trial.changesObjects(action) {
+		writes, ok := r.ass.(interfaces.WriteTrialService)
+		if !ok {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, oerrors.OntologyQuery_ActionExecution_InvalidParameter).
+				WithErrorDetails("trials of object changes are not available")
+		}
+		return writes.TrialWrite(ctx, knID, branch, action, trial.Targets, trial.Inputs)
+	}
 	if action.OperationConfig != nil && action.OperationConfig.Type != interfaces.ActionOperationEvent {
 		applicability, ok := r.ass.(interfaces.ApplicabilityTrialService)
 		if !ok {
 			return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, oerrors.OntologyQuery_ActionExecution_InvalidParameter).
 				WithErrorDetails("trials of action applicability are not available")
 		}
-		return applicability.TrialApplicability(ctx, knID, branch, action, inputs)
+		return applicability.TrialApplicability(ctx, knID, branch, action, trial.Inputs)
 	}
 	trials, ok := r.ass.(interfaces.ActionTrialService)
 	if !ok {

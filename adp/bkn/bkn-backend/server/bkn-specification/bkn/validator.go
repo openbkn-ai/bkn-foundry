@@ -503,7 +503,7 @@ func validateEventHandlingActions(result *ValidationResult, doc *BknNetwork) {
 					fmt.Sprintf("%s: action type %q is not a defined action type id", use.Field, use.ActionTypeID))
 				continue
 			}
-			if refusal := EventActionRefusal(ot.Event.Subject, use, at.ActsOn(), at.IsRecognitionAction(), inputParameters(at)); refusal != "" {
+			if refusal := EventActionRefusal(ot.Event.Subject, use, at.ActsOn(), at.IsRecognitionAction(), askedInputs(at, use)); refusal != "" {
 				appendError(result, table, field, "invalid_handling_action", refusal)
 				continue
 			}
@@ -521,13 +521,18 @@ func validateEventHandlingActions(result *ValidationResult, doc *BknNetwork) {
 	}
 }
 
-// inputParameters names the parameters of an action type that its caller gives.
-func inputParameters(at *BknActionType) []string {
+// askedInputs names the parameters of an action type that its caller gives. An optional input of a
+// property assignment (§8.7) counts only when the use gives it a value.
+func askedInputs(at *BknActionType, use EventActionUse) []string {
 	var names []string
 	for _, parameter := range at.Parameters {
-		if strings.EqualFold(strings.TrimSpace(parameter.ValueFrom), "input") {
-			names = append(names, parameter.Name)
+		if !strings.EqualFold(strings.TrimSpace(parameter.ValueFrom), "input") {
+			continue
 		}
+		if _, given := use.Parameters[parameter.Name]; at.IsAssignment() && !parameter.Required && !given {
+			continue
+		}
+		names = append(names, parameter.Name)
 	}
 	return names
 }

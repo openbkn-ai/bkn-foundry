@@ -29,6 +29,7 @@ import (
 // cursor request that is not the final page keeps a session, and requests
 // beyond the limit are rejected with 429.
 type vegaSessionPoolStub struct {
+	interfaces.VegaBackendAccess
 	limit         int
 	sessions      int
 	singleReads   int
@@ -36,6 +37,7 @@ type vegaSessionPoolStub struct {
 }
 
 type vegaCursorPageStub struct {
+	interfaces.VegaBackendAccess
 	params        *interfaces.ResourceDataQueryParams
 	failNextPage  bool
 	missingPaging bool

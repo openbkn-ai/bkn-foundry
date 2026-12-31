@@ -238,6 +238,8 @@ type DataProperty struct {
 
 	MappedField Field          `json:"mapped_field"`
 	MaskRule    *maskrule.Rule `json:"mask_rule,omitempty" mapstructure:"mask_rule,omitempty"`
+	// Required says every instance has a value (SPECIFICATION.md §6.8).
+	Required bool `json:"required,omitempty" mapstructure:"required,omitempty"`
 
 	ConditionOperations []string `json:"condition_operations,omitempty"` // Operations supported by a string field.
 }

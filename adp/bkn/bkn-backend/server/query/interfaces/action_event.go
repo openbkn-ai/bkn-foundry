@@ -106,6 +106,20 @@ type ActionTrialResponse struct {
 	// on an object type, applies to now: those that meet its condition, or those its applicability
 	// function returns. Each hit's attributes are the properties its condition reads.
 	Applicable *EventTrialResult `json:"applicable,omitempty"`
+	// Changes lists what an action the platform writes objects for would do to the given targets.
+	Changes []ObjectChangeTrial `json:"changes,omitempty"`
+}
+
+// ObjectChangeTrial is one object an action would create, change or delete: the values of the
+// properties it writes as they are now, and as they would be. Before is empty for a new object,
+// After for a deleted one.
+type ObjectChangeTrial struct {
+	ObjectTypeID     string         `json:"object_type_id"`
+	InstanceIdentity map[string]any `json:"_instance_identity"`
+	Display          any            `json:"_display,omitzero"`
+	Operation        string         `json:"operation"` // "add" | "modify" | "delete"
+	Before           map[string]any `json:"before,omitempty"`
+	After            map[string]any `json:"after,omitempty"`
 }
 
 // EventTrialResult is what a record-event action would record if it checked now: at most
@@ -131,6 +145,14 @@ type ActionTrialService interface {
 // caller would give, which its condition or its applicability function may read.
 type ApplicabilityTrialService interface {
 	TrialApplicability(ctx context.Context, knID, branch string, action *ActionType, inputs map[string]any) (*ActionTrialResponse, error)
+}
+
+// WriteTrialService tries an action the platform writes objects for, as the account in ctx: the
+// changes it would make to targets with inputs. It makes every check an execution makes and
+// writes nothing. An action that creates an object takes no targets.
+type WriteTrialService interface {
+	TrialWrite(ctx context.Context, knID, branch string, action *ActionType,
+		targets []map[string]any, inputs map[string]any) (*ActionTrialResponse, error)
 }
 
 // TargetIdentityKey is the identity key of an action target: the value of its single key as text,

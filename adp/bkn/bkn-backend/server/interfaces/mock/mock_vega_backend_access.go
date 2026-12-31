@@ -112,6 +112,20 @@ func (mr *MockVegaBackendAccessMockRecorder) DeleteCatalog(ctx, id any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteCatalog", reflect.TypeOf((*MockVegaBackendAccess)(nil).DeleteCatalog), ctx, id)
 }
 
+// DeleteDatasetDocumentAs mocks base method.
+func (m *MockVegaBackendAccess) DeleteDatasetDocumentAs(ctx context.Context, datasetID, docID string, as interfaces.VegaIdentity) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteDatasetDocumentAs", ctx, datasetID, docID, as)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteDatasetDocumentAs indicates an expected call of DeleteDatasetDocumentAs.
+func (mr *MockVegaBackendAccessMockRecorder) DeleteDatasetDocumentAs(ctx, datasetID, docID, as any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteDatasetDocumentAs", reflect.TypeOf((*MockVegaBackendAccess)(nil).DeleteDatasetDocumentAs), ctx, datasetID, docID, as)
+}
+
 // DeleteDatasetDocumentByID mocks base method.
 func (m *MockVegaBackendAccess) DeleteDatasetDocumentByID(ctx context.Context, datasetID, docID string, isProxyReq bool) error {
 	m.ctrl.T.Helper()
@@ -344,4 +358,18 @@ func (m *MockVegaBackendAccess) WriteDatasetDocument(ctx context.Context, datase
 func (mr *MockVegaBackendAccessMockRecorder) WriteDatasetDocument(ctx, datasetID, docID, document, isProxyReq any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteDatasetDocument", reflect.TypeOf((*MockVegaBackendAccess)(nil).WriteDatasetDocument), ctx, datasetID, docID, document, isProxyReq)
+}
+
+// WriteDatasetDocumentAs mocks base method.
+func (m *MockVegaBackendAccess) WriteDatasetDocumentAs(ctx context.Context, datasetID, docID string, document map[string]any, as interfaces.VegaIdentity) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WriteDatasetDocumentAs", ctx, datasetID, docID, document, as)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WriteDatasetDocumentAs indicates an expected call of WriteDatasetDocumentAs.
+func (mr *MockVegaBackendAccessMockRecorder) WriteDatasetDocumentAs(ctx, datasetID, docID, document, as any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteDatasetDocumentAs", reflect.TypeOf((*MockVegaBackendAccess)(nil).WriteDatasetDocumentAs), ctx, datasetID, docID, document, as)
 }

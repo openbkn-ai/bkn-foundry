@@ -24,7 +24,7 @@ func (s *Resolver) ExecutionSchema(ctx context.Context, action *interfaces.Actio
 	inputNames := []string{}
 	for _, param := range action.Parameters {
 		if param.ValueFrom == "input" {
-			leaf, needed := schemaForType(param.Type), action.InputRequired(param)
+			leaf, needed := inputSchema(action, param), action.InputRequired(param)
 			if !needed {
 				// Left out, the property keeps its value; null clears it.
 				leaf["type"] = []any{leaf["type"], "null"}
@@ -72,6 +72,9 @@ func (s *Resolver) ExecutionSchema(ctx context.Context, action *interfaces.Actio
 		object, err := getObject(action.ObjectTypeID)
 		if err != nil {
 			return nil, err
+		}
+		if action.ActionSource.Type == interfaces.ActionSourceTypeAssignment {
+			describeAssignedInputs(inputs, action.Parameters, &object)
 		}
 		if action.ActionType == "add" {
 			fields := make(map[string]any)
@@ -130,6 +133,40 @@ func (s *Resolver) ExecutionSchema(ctx context.Context, action *interfaces.Actio
 		required = append(required, "relation_target")
 	}
 	return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}, nil
+}
+
+// inputSchema is the schema of an input parameter. An assignment writes the value to the property,
+// so it asks for an integer or an instant by the property's own type name too. A tool is still
+// given text for these two.
+func inputSchema(action *interfaces.ActionType, param interfaces.Parameter) map[string]any {
+	if action.ActionSource.Type == interfaces.ActionSourceTypeAssignment {
+		switch strings.ToLower(param.Type) {
+		case "unsigned integer":
+			return schemaForType("integer")
+		case "timestamp":
+			return schemaForType("datetime")
+		}
+	}
+	return schemaForType(param.Type)
+}
+
+// describeAssignedInputs titles each input of a property assignment with the property it writes and
+// describes it by the parameter's comment. No tool describes these inputs.
+func describeAssignedInputs(inputs map[string]any, parameters []interfaces.Parameter, object *interfaces.ObjectType) {
+	for _, parameter := range parameters {
+		input, ok := inputs[parameter.Name].(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, property := range object.DataProperties {
+			if property.Name == parameter.Name && property.DisplayName != "" {
+				input["title"] = property.DisplayName
+			}
+		}
+		if parameter.Comment != nil && *parameter.Comment != "" {
+			input["description"] = *parameter.Comment
+		}
+	}
 }
 
 func identitySchema(object *interfaces.ObjectType) (map[string]any, error) {

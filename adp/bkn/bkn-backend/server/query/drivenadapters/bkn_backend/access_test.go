@@ -91,6 +91,9 @@ func TestGetObjectTypeReadsAsTheCallerAndConverts(t *testing.T) {
 			objectType.OTID = "ot-1"
 			objectType.OTName = "Order"
 			objectType.IncrementalKey = "seq"
+			objectType.DataProperties = []*binterfaces.DataProperty{{Name: "state", Type: "string", Required: true}}
+			writable := false
+			objectType.Writable, objectType.ReadOnlyReason = &writable, binterfaces.ObjectTypeReadOnlySourceData
 			return []*binterfaces.ObjectType{objectType}, nil
 		})
 	pin, _ := interfaces.NewKNVersionPin("draft", "")
@@ -104,6 +107,11 @@ func TestGetObjectTypeReadsAsTheCallerAndConverts(t *testing.T) {
 	if encoded, err := json.Marshal(objectType); objectType.IncrementalKey != "seq" || err != nil ||
 		strings.Contains(string(encoded), "incremental_key") {
 		t.Fatalf("incremental key = %q, response = %s, %v", objectType.IncrementalKey, encoded, err)
+	}
+	// An action that writes the objects needs to know whether they can be, and what they must have.
+	if len(objectType.DataProperties) != 1 || !objectType.DataProperties[0].Required ||
+		objectType.Writable == nil || *objectType.Writable || objectType.ReadOnlyReason != binterfaces.ObjectTypeReadOnlySourceData {
+		t.Fatalf("GetObjectType = %+v, want a required property of a read-only object type", objectType)
 	}
 	// The draft revision read is pinned for every later read of the query.
 	if version, revision := pin.Requested(); version != "draft" || revision != "7" {
