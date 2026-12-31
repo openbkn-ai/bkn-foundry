@@ -1,0 +1,19 @@
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if $np.enabled }}
+{{- if not $np.ingress }}
+{{- fail "networkPolicy.ingress is empty: enabling the policy would block every caller" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ .Values.image.name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    {{- toYaml $np.ingress | nindent 4 }}
+{{- end }}

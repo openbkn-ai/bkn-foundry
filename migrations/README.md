@@ -87,3 +87,4 @@ When adding a version, all of the following are required:
 | `bkn-agent` | `openbkn` | `infra/bkn-agent` |
 | `oss-gateway-backend` | `openbkn` | `infra/oss-gateway-backend` |
 | `bkn-notify` | `openbkn` | `bkn-notify` |
+| `bkn-connect` | `openbkn` | `bkn-connect` |

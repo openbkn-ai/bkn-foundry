@@ -1,0 +1,13 @@
+# Tool settings only: the service is not a package. Its dependencies are in requirements.txt.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["mariadb: needs BKN_CONNECT_TEST_DSN, a disposable MariaDB schema"]
+addopts = "-m 'not mariadb'"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
