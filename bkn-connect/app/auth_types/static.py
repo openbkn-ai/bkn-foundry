@@ -64,6 +64,9 @@ class Static:
             "f_test_error": None,
         }
 
+    def holder(self, user: str) -> str | None:
+        return None
+
     def state(self, row: Row, keys: KeyRing) -> State:
         if row.f_secret is None:
             return state.incomplete(state.CREDENTIAL_MISSING)

@@ -44,6 +44,14 @@ expect "Hydra" 'CONNECT_HYDRA_ADMIN_URL: "http://bkn-safe-hydra-admin:4445"'
 expect "bkn-safe" 'CONNECT_SAFE_URL: "https://safe.other:3001"' \
   --set depServices.bkn-safe.protocol=https,depServices.bkn-safe.host=safe.other,depServices.bkn-safe.port=3001
 
+names='CONNECT_INTERNAL_HOSTS: "*.svc,*.cluster.local"'
+expect "the platform's services are not to be asked" "$names"
+expect "networks can be added" 'CONNECT_INTERNAL_HOSTS: "*.svc,10.96.0.0/12"' \
+  --set 'outbound.internalHosts={*.svc,10.96.0.0/12}'
+expect "nothing but what is always refused" 'CONNECT_INTERNAL_HOSTS: ""' --set-json 'outbound.internalHosts=[]'
+expect "no client document" 'CONNECT_CLIENT_METADATA_DOCUMENT: "false"'
+expect "client document" 'CONNECT_CLIENT_METADATA_DOCUMENT: "true"' --set oauth.clientMetadataDocument=true
+
 audit=auditPublisher.enabled=true,auditPublisher.environment=production
 audit+=,auditPublisher.brokers=kafka:9092,auditPublisher.credentialsSecretName=kafka-audit
 for text in 'value: "kafka:9092"' 'value: "production"' 'name: "kafka-audit"' 'key: "password"' 'name: EXTRA'; do
@@ -60,6 +68,10 @@ done
 expect "values of an older release" "kind: Deployment" \
   --set accessAddress=null,networkPolicy=null,auditPublisher=null \
   --set depServices.hydra-admin=null,depServices.bkn-safe=null
+
+for text in "$names" 'CONNECT_CLIENT_METADATA_DOCUMENT: "false"'; do
+  expect "settings an older release does not have" "$text" --set outbound=null,oauth=null
+done
 
 refuse "network policy without rules" "networkPolicy.ingress is empty" --set networkPolicy.enabled=true
 refuse "no keys Secret" "keysSecret is required" --set keysSecret=

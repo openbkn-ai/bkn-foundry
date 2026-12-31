@@ -1,17 +1,18 @@
 openapi: 3.0.3
 info:
   title: 统一连接 · 连接 API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     The connections of the platform to external systems, as the people who
-    manage them see them: which there are, whether their credentials work, and
-    replacing a fixed credential.
+    manage them see them: which there are, whether their credentials work,
+    replacing a fixed credential, and signing in with OAuth.
 
     A connection belongs to the resource it was created for, for example an MCP
     server, and has no permissions of its own. Whoever may view that resource
     may view the connection, and whoever may modify it may replace the
-    credential. Connections are created and deleted together with their
-    resource, not here.
+    credential. Users who sign in for themselves need no permission on the
+    resource, see `authorize`. Connections are created and deleted together
+    with their resource, not here.
 
     **No answer contains the value of a credential**, whatever the permissions.
     The query of an address is left out, as it can hold one.
@@ -28,6 +29,8 @@ security:
   - BearerAuth: []
 tags:
   - name: Connections
+  - name: OAuth
+  - name: Mine
 paths:
   /connections:
     get:
@@ -165,6 +168,577 @@ paths:
                 $ref: '#/components/schemas/Error'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+  /connections/{connection_id}/oauth/discover:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    post:
+      tags: [OAuth]
+      operationId: discoverAuthorizationServer
+      summary: Find out where to sign in
+      description: |
+        Needs the permission to modify the resource. Changes nothing.
+
+        Asks the external system which authorization servers it trusts, then
+        one of these what it offers. A server on another host is not contacted
+        until its address is sent in `authorization_server`: show it to the
+        administrator first. The address need not be one of those listed; for
+        an external system that names none, or describes itself wrongly, the
+        administrator enters it.
+
+        Addresses of the platform itself, of the machine it runs on and of the
+        cloud's metadata service are not contacted; private networks are.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                authorization_server:
+                  type: string
+                  nullable: true
+                  maxLength: 2048
+                  description: The issuer, exactly as listed. An https address.
+            example:
+              authorization_server: https://login.example.com/realms/a
+      responses:
+        '200':
+          description: What was found.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resource, authorization_servers, server, scopes, redirect_uri]
+                properties:
+                  resource:
+                    type: string
+                    description: What tokens are requested for.
+                  authorization_servers:
+                    type: array
+                    items:
+                      type: object
+                      required: [issuer, same_host]
+                      properties:
+                        issuer:
+                          type: string
+                        same_host:
+                          type: boolean
+                          description: Whether it is on the host of the external system.
+                  server:
+                    type: object
+                    nullable: true
+                    description: |
+                      Null when `authorization_server` was not sent, unless
+                      there is only one and it is on the host of the external
+                      system.
+                    required: [issuer, other_hosts, registrations, scopes_supported]
+                    properties:
+                      issuer:
+                        type: string
+                      other_hosts:
+                        type: array
+                        description: |
+                          Further hosts of its endpoints, to be confirmed when
+                          the client is saved.
+                        items:
+                          type: string
+                      registrations:
+                        type: array
+                        description: The ways to register that can be used, `manual` always among them.
+                        items:
+                          $ref: '#/components/schemas/Registration'
+                      scopes_supported:
+                        type: array
+                        items:
+                          type: string
+                  scopes:
+                    type: array
+                    description: |
+                      A proposal: what the external system asks for, and
+                      `offline_access` if the authorization server has it, so
+                      that users need not sign in again and again.
+                    items:
+                      type: string
+                  redirect_uri:
+                    type: string
+                    description: The address to enter when registering by hand.
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/OAuthUnavailable'
+        '502':
+          $ref: '#/components/responses/DiscoveryFailed'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /connections/{connection_id}/oauth/client:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    put:
+      tags: [OAuth]
+      operationId: saveOAuthClient
+      summary: Save how to sign in
+      description: |
+        Needs the permission to modify the resource. The authorization server
+        is asked again; its endpoints then stay as they are until the next time
+        this is saved.
+
+        An authorization belongs to the client it was made with. Another
+        authorization server or client id therefore ends every one of the
+        connection, which has to be confirmed with `void_grants`. Other scopes
+        or another secret do not. A connection that was tested has to be
+        tested again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [authorization_server, registration, scopes]
+              properties:
+                authorization_server:
+                  type: string
+                  maxLength: 2048
+                registration:
+                  $ref: '#/components/schemas/Registration'
+                client_id:
+                  type: string
+                  nullable: true
+                  minLength: 1
+                  maxLength: 2048
+                  description: Required for `manual`, refused otherwise.
+                client_secret:
+                  type: string
+                  nullable: true
+                  maxLength: 2048
+                  description: |
+                    For `manual`. Without it, the stored one stays if the
+                    authorization server and the client id do; an empty one is
+                    for a client that has none.
+                scopes:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+                    maxLength: 255
+                confirmed_hosts:
+                  type: array
+                  maxItems: 10
+                  default: []
+                  description: The `other_hosts` the administrator has agreed to.
+                  items:
+                    type: string
+                    maxLength: 255
+                void_grants:
+                  type: boolean
+                  default: false
+                  description: Go on although authorizations end.
+                register_again:
+                  type: boolean
+                  default: false
+                  description: |
+                    For `dynamic`: get a new client id although there is one.
+                    Needed when the authorization server no longer accepts the
+                    client or its secret has expired.
+            example:
+              authorization_server: https://login.example.com/realms/a
+              registration: manual
+              client_id: openbkn
+              client_secret: example-secret
+              scopes: [tickets.read, offline_access]
+      responses:
+        '200':
+          $ref: '#/components/responses/Details'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            Nothing was changed. `CONFIRMATION_REQUIRED`: repeat the request
+            with what `hosts` and `grant_count` tell confirmed.
+            `SETTINGS_CHANGED`: somebody else has just saved; read the
+            connection again. `OAUTH_UNAVAILABLE`: see `reason`.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - type: object
+                    required: []
+                    properties:
+                      reason:
+                        $ref: '#/components/schemas/UnavailableReason'
+                      hosts:
+                        type: array
+                        description: To be sent in `confirmed_hosts`.
+                        items:
+                          type: string
+                      grant_count:
+                        type: integer
+                        description: How many authorizations would end. Confirm with `void_grants`.
+              example:
+                error_code: CONFIRMATION_REQUIRED
+                message: The change has to be confirmed.
+                trace_id: 4bf92f3577b34da6a3ce929d0e0e4736
+                hosts: [api.example.com]
+                grant_count: 12
+        '502':
+          description: |
+            Nothing was changed. `DISCOVERY_FAILED`: as for `oauth/discover`.
+            `REGISTRATION_FAILED`: the authorization server did not register the
+            platform; `reason` is `refused`, with its own code in `error` if it
+            gave one, `unusable_answer`, or why it could not be reached.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - type: object
+                    required: [reason]
+                    properties:
+                      stage:
+                        type: string
+                        enum: [resource, authorization_server]
+                      reason:
+                        type: string
+                      error:
+                        type: string
+                        nullable: true
+                        example: invalid_redirect_uri
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /connections/{connection_id}/authorize:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    post:
+      tags: [OAuth]
+      operationId: authorizeConnection
+      summary: Start signing in
+      description: |
+        For `oauth_shared`, whoever signs in chooses the account all callers
+        use; that needs the permission to modify the resource. For
+        `oauth_personal` users sign in for themselves. Every signed-in user may
+        do so once the resource is published, without any permission on it;
+        until then, only who may modify it.
+
+        Send the browser to `authorization_url`, from the page that made this
+        request: the answer sets a cookie that is needed on the way back. After
+        10 minutes it is too late to come back.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [return_to]
+              properties:
+                return_to:
+                  type: string
+                  maxLength: 1024
+                  description: |
+                    The page of Studio to go to afterwards, as a path without
+                    `/studio`, starting with one `/`, with everything encoded
+                    that has to be. `not_in_site` for anything else.
+            example:
+              return_to: /data-connect?connection=6f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b
+      responses:
+        '200':
+          description: Where to send the browser.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+            Set-Cookie:
+              description: Sent to the callback only.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorization_url]
+                properties:
+                  authorization_url:
+                    type: string
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/OAuthUnavailable'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /connections/{connection_id}/shared-grant:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    delete:
+      tags: [OAuth]
+      operationId: revokeSharedGrant
+      summary: Revoke the authorization of the shared account
+      description: |
+        Needs the permission to modify the resource. Calls fail from then on,
+        until somebody signs in again. The authorization server is told as well,
+        if it can be. Not an error when there is none.
+      responses:
+        '204':
+          description: There is none any more.
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /me/connections/{connection_id}:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    get:
+      tags: [Mine]
+      operationId: getMyConnection
+      summary: What I sign in to, and whether I have
+      description: |
+        For the page where users sign in for themselves. For `oauth_personal`
+        only; may be read by whoever may sign in. `unavailable` is why nobody
+        can sign in now, null when one can. `grant` is my authorization, null
+        when I have never signed in or have revoked it.
+      responses:
+        '200':
+          description: The connection.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, type, host, authorization_server, unavailable, grant]
+                properties:
+                  id:
+                    $ref: '#/components/schemas/Uuid'
+                  name:
+                    type: string
+                  type:
+                    $ref: '#/components/schemas/ResourceType'
+                  host:
+                    type: string
+                    example: ticket.example.com
+                  authorization_server:
+                    type: string
+                    nullable: true
+                    description: Null when it is not set up yet.
+                  unavailable:
+                    $ref: '#/components/schemas/UnavailableReason'
+                  grant:
+                    $ref: '#/components/schemas/MyGrant'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /me/grants:
+    get:
+      tags: [Mine]
+      operationId: listMyGrants
+      summary: List my authorizations
+      description: The latest first. Without those I made for all callers.
+      responses:
+        '200':
+          description: All of them.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries, total]
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/MyGrant'
+                        - type: object
+                          required: [connection]
+                          properties:
+                            connection:
+                              type: object
+                              required: [id, name, type, address]
+                              properties:
+                                id:
+                                  $ref: '#/components/schemas/Uuid'
+                                name:
+                                  type: string
+                                type:
+                                  $ref: '#/components/schemas/ResourceType'
+                                address:
+                                  type: string
+                                  description: Without its query.
+                  total:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /me/grants/{grant_id}:
+    parameters:
+      - name: grant_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Uuid'
+    delete:
+      tags: [Mine]
+      operationId: revokeMyGrant
+      summary: Revoke one of my authorizations
+      description: The authorization server is told as well, if it can be.
+      responses:
+        '204':
+          description: Revoked.
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: '`RESOURCE_NOT_FOUND`: there is no such authorization, or it is not yours.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /oauth/callback:
+    get:
+      tags: [OAuth]
+      operationId: returnFromAuthorizationServer
+      summary: Where authorization servers send the browser back to
+      description: |
+        Not to be called by anything else. `state` and the cookie of
+        `authorize` prove that the sign-in was started here and in this browser.
+      security: []
+      parameters:
+        - name: state
+          in: query
+          schema:
+            type: string
+            default: ''
+        - name: code
+          in: query
+          schema:
+            type: string
+            nullable: true
+        - name: iss
+          in: query
+          schema:
+            type: string
+            nullable: true
+        - name: error
+          in: query
+          schema:
+            type: string
+            nullable: true
+      responses:
+        '303':
+          description: |
+            To the page in `return_to`, with `authorization` added to its
+            query: `succeeded`, or why not. `declined`: the user said no.
+            `expired`: more than 10 minutes. `other_browser`: not the browser
+            it was started in. `settings_changed`: the connection was changed
+            or deleted meanwhile. `issuer_mismatch`: the answer is not from the
+            expected server. `client_rejected`: the server does not accept the
+            platform's client; the administrator has to act. `key_missing`: the
+            platform cannot read the client's secret. `refused`: any other
+            error of the server. `unreachable`, `certificate_invalid`,
+            `address_not_allowed`, `unusable_answer`: it could not be asked for
+            the token. `invalid_request`: `state` is not from here; this one
+            goes to the start page.
+          headers:
+            Location:
+              schema:
+                type: string
+        '409':
+          $ref: '#/components/responses/OAuthUnavailable'
+  /oauth/client-metadata.json:
+    get:
+      tags: [OAuth]
+      operationId: getClientMetadata
+      summary: The platform as an OAuth client
+      description: |
+        The document whose address is the client id for the registration `cimd`.
+        Authorization servers read it, so it has to be reachable for them. Off
+        unless the deployment turns it on.
+      security: []
+      responses:
+        '200':
+          description: The document.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - client_id
+                  - client_name
+                  - redirect_uris
+                  - grant_types
+                  - response_types
+                  - application_type
+                  - token_endpoint_auth_method
+                properties:
+                  client_id:
+                    type: string
+                  client_name:
+                    type: string
+                  redirect_uris:
+                    type: array
+                    items:
+                      type: string
+                  grant_types:
+                    type: array
+                    items:
+                      type: string
+                  response_types:
+                    type: array
+                    items:
+                      type: string
+                  application_type:
+                    type: string
+                    enum: [web, native]
+                  token_endpoint_auth_method:
+                    type: string
+                    enum: [none]
+        '404':
+          description: '`RESOURCE_NOT_FOUND`: turned off.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   securitySchemes:
     BearerAuth:
@@ -203,6 +777,7 @@ components:
             address: https://ticket.example.com/mcp
             state: invalid
             reason: credential_rejected
+            grant_count: 0
             references:
               - resource_type: mcp
                 resource_id: 0f8c1d6e-6a0b-4a51-9a3e-2b6d1a7c9e10
@@ -221,6 +796,62 @@ components:
             static_items:
               - in: header
                 name: Authorization
+            redirect_uri: https://bkn.example.com/api/bkn-connect/v1/oauth/callback
+            oauth: null
+            shared_grant: null
+    OAuthUnavailable:
+      description: |
+        `OAUTH_UNAVAILABLE`: nobody can sign in, `reason` says why. With
+        `callback_changed`, `redirect_uri` is the new address.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - type: object
+                required: [reason]
+                properties:
+                  reason:
+                    $ref: '#/components/schemas/UnavailableReason'
+                  redirect_uri:
+                    type: string
+                    nullable: true
+          example:
+            error_code: OAUTH_UNAVAILABLE
+            message: The connection cannot be authorized.
+            trace_id: 4bf92f3577b34da6a3ce929d0e0e4736
+            reason: callback_changed
+            redirect_uri: https://bkn.example.com/api/bkn-connect/v1/oauth/callback
+    DiscoveryFailed:
+      description: |
+        `DISCOVERY_FAILED`. `stage` is where: `resource`, the external system,
+        or `authorization_server`. `reason`: `unreachable`;
+        `certificate_invalid`; `address_not_allowed`, it is inside the
+        platform; `unusable_answer`; `not_found`, it does not describe itself;
+        `invalid_metadata`; `resource_mismatch`, the description is of another
+        address; `issuer_mismatch`, of another server; `not_https`; `no_pkce`,
+        the server does not say that it supports PKCE with S256, which is
+        required. After `not_found` or `resource_mismatch` at `resource`, send
+        `authorization_server` to go on.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - type: object
+                required: [stage, reason]
+                properties:
+                  stage:
+                    type: string
+                    enum: [resource, authorization_server]
+                  reason:
+                    type: string
+          example:
+            error_code: DISCOVERY_FAILED
+            message: The authorization server cannot be used.
+            trace_id: 4bf92f3577b34da6a3ce929d0e0e4736
+            stage: authorization_server
+            reason: no_pkce
     InvalidParameter:
       description: '`INVALID_PARAMETER`: nothing was changed. `details` names the fields, never their values.'
       content:
@@ -271,8 +902,12 @@ components:
       description: '`mcp`: an MCP server, with the slots `draft` and `release`.'
     AuthType:
       type: string
-      enum: [static]
-      description: '`static`: the same headers and query parameters for every caller.'
+      enum: [static, oauth_shared, oauth_personal]
+      description: |
+        `static`: the same headers and query parameters for every caller.
+        `oauth_shared`: OAuth, with one account for every caller.
+        `oauth_personal`: OAuth, where every user signs in with their own
+        account.
     State:
       type: string
       enum: [ready, incomplete, invalid]
@@ -282,12 +917,100 @@ components:
     StateReason:
       type: string
       nullable: true
-      enum: [credential_missing, credential_rejected, key_missing, null]
+      enum:
+        - credential_missing
+        - client_missing
+        - unauthorized
+        - not_tested
+        - test_failed
+        - credential_rejected
+        - client_rejected
+        - grant_expired
+        - scope_insufficient
+        - key_missing
+        - null
       description: |
-        Null when `ready`. `incomplete`: `credential_missing`, not entered yet,
-        as after an import. `invalid`: `credential_rejected`, the external
-        system answered 401; `key_missing`, the platform no longer has the key
-        the credential was encrypted with.
+        Null when `ready`.
+
+        `incomplete`: `credential_missing`, not entered yet, as after an
+        import; `client_missing`, OAuth is not set up; `unauthorized`, nobody
+        has signed in for the shared account; `not_tested`, not since the
+        settings were last changed; `test_failed`, `last_test` says why.
+
+        `invalid`: `credential_rejected`, the external system answered 401;
+        `client_rejected`, the authorization server did not accept the
+        platform's client; `grant_expired`, the shared account has to sign in
+        again; `scope_insufficient`, it has to sign in with more scopes;
+        `key_missing`, the platform no longer has the key the credential was
+        encrypted with.
+    Registration:
+      type: string
+      enum: [manual, cimd, dynamic]
+      description: |
+        How the authorization server comes to know the platform. `manual`: an
+        administrator registers it there and enters the client id. `cimd`: the
+        server reads a document of the platform. `dynamic`: the platform
+        registers itself.
+    UnavailableReason:
+      type: string
+      nullable: true
+      enum: [not_oauth, no_public_url, client_missing, callback_changed, key_missing, null]
+      description: |
+        `not_oauth`: the connection has another way to authenticate.
+        `no_public_url`: the deployment does not know its own address.
+        `client_missing`: not set up. `callback_changed`: the platform's address
+        is another one than when the client was saved. Enter the new
+        `redirect_uri` at the authorization server and save the client again,
+        or register again. `key_missing`: the platform no longer has the key the
+        client's secret was encrypted with; enter it again.
+    Grant:
+      type: object
+      nullable: true
+      required: [status, reason, account, scopes, authorize_time, last_use_time]
+      properties:
+        status:
+          type: string
+          enum: [active, invalid]
+        reason:
+          type: string
+          nullable: true
+          enum: [expired, refused, client_changed, null]
+          description: |
+            Null when `active`. `client_changed`: the administrator has set up
+            another client.
+        account:
+          type: string
+          nullable: true
+          description: The account in the external system, when the authorization server tells.
+        scopes:
+          type: array
+          items:
+            type: string
+        authorize_time:
+          type: string
+          format: date-time
+        last_use_time:
+          type: string
+          format: date-time
+          nullable: true
+    MyGrant:
+      type: object
+      nullable: true
+      allOf:
+        - $ref: '#/components/schemas/Grant'
+        - type: object
+          nullable: true
+          required: [id, missing_scopes]
+          properties:
+            id:
+              $ref: '#/components/schemas/Uuid'
+            missing_scopes:
+              type: array
+              description: |
+                What the last call would have needed besides. Signing in again
+                asks for them too.
+              items:
+                type: string
     StaticItem:
       type: object
       required: [in, name]
@@ -333,7 +1056,18 @@ components:
     Connection:
       type: object
       required:
-        [id, name, type, auth_type, address, state, reason, references, operations, create_time, update_time]
+        - id
+        - name
+        - type
+        - auth_type
+        - address
+        - state
+        - reason
+        - grant_count
+        - references
+        - operations
+        - create_time
+        - update_time
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
@@ -350,6 +1084,11 @@ components:
           $ref: '#/components/schemas/State'
         reason:
           $ref: '#/components/schemas/StateReason'
+        grant_count:
+          type: integer
+          description: |
+            How many authorizations can be used: for `oauth_personal` of how
+            many users, for `oauth_shared` 1 or 0, for others 0.
         references:
           type: array
           description: What uses the connection. All entries are of one resource.
@@ -373,7 +1112,15 @@ components:
       allOf:
         - $ref: '#/components/schemas/Connection'
         - type: object
-          required: [verify_tls, creator, last_test, rejected_time, static_items]
+          required:
+            - verify_tls
+            - creator
+            - last_test
+            - rejected_time
+            - static_items
+            - redirect_uri
+            - oauth
+            - shared_grant
           properties:
             verify_tls:
               type: boolean
@@ -412,12 +1159,76 @@ components:
               nullable: true
               description: |
                 When the external system last answered 401 to the present
-                credential. Null when it has not, or a test has passed since.
+                credential, or the authorization server refused the present
+                client. Null when neither has, or it was accepted since.
             static_items:
               type: array
               description: The items of the fixed credential, without their values.
               items:
                 $ref: '#/components/schemas/StaticItem'
+            redirect_uri:
+              type: string
+              nullable: true
+              description: |
+                Where authorization servers send users back to now. Null when
+                the deployment does not know its own address: then nobody can
+                sign in.
+            oauth:
+              type: object
+              nullable: true
+              description: How to sign in. Null when it is not set up, or for other ways to authenticate.
+              required:
+                - authorization_server
+                - registration
+                - client_id
+                - has_secret
+                - secret_expire_time
+                - scopes
+                - redirect_uri
+              properties:
+                authorization_server:
+                  type: string
+                registration:
+                  $ref: '#/components/schemas/Registration'
+                client_id:
+                  type: string
+                has_secret:
+                  type: boolean
+                secret_expire_time:
+                  type: string
+                  format: date-time
+                  nullable: true
+                  description: For `dynamic`, if the secret expires. Register again before.
+                scopes:
+                  type: array
+                  items:
+                    type: string
+                redirect_uri:
+                  type: string
+                  description: |
+                    The one the authorization server knows. When it differs
+                    from the outer one, nobody can sign in until the client is
+                    saved again; authorizations there are go on.
+            shared_grant:
+              type: object
+              nullable: true
+              allOf:
+                - $ref: '#/components/schemas/Grant'
+                - type: object
+                  nullable: true
+                  required: [authorizer]
+                  properties:
+                    authorizer:
+                      type: object
+                      description: Who signed in for all.
+                      required: [id, name]
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                          nullable: true
+              description: For `oauth_shared`. Null when nobody has signed in.
     Error:
       type: object
       required: [error_code, message, trace_id]

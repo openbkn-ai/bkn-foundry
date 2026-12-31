@@ -6,16 +6,30 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import re
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from fastapi import Path
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic_core import PydanticCustomError
 
 from ..auth_types import Item
 
 Uuid = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
 ConnectionId = Annotated[Uuid, Path()]
+
+
+def http_address(value: str) -> str:
+    try:
+        url = urlsplit(value)
+        valid = url.scheme in ("http", "https") and bool(url.hostname) and url.port != 0
+    except ValueError:
+        valid = False
+    # A credential in the address would be stored and shown in clear.
+    if not valid or url.fragment or "@" in url.netloc or re.search(r"[\s\x00-\x1f\x7f]", value):
+        raise PydanticCustomError("not_an_http_address", "not an HTTP address")
+    return value
 
 
 class Body(BaseModel):
@@ -33,8 +47,3 @@ ItemsBody = Annotated[list[ItemBody], Field(min_length=1, max_length=32)]
 
 def items_of(body: list[ItemBody]) -> list[Item]:
     return [Item(item.place, item.name, item.value) for item in body]
-
-
-def time_text(value: datetime | None) -> str | None:
-    """Always with three decimals, so that the texts sort like the times."""
-    return value and value.replace(tzinfo=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")

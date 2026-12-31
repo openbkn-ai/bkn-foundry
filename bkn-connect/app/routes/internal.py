@@ -10,20 +10,19 @@ Every request names the calling service and proves it with that service's key.
 from __future__ import annotations
 
 import hmac
-import re
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import AfterValidator, Field, model_validator
 from pydantic_core import PydanticCustomError
 
-from .. import audit, connections, material, references
+from .. import audit, connections, db, material, references
 from ..auth_types import AUTH_TYPES, Material
 from ..connections import NewConnection, Resource
 from ..errors import UNAUTHORIZED, RequestError
+from ..oauth import grants
 from ..resource_types import RESOURCE_TYPES
-from .shared import Body, ConnectionId, ItemsBody, Uuid, items_of, time_text
+from .shared import Body, ConnectionId, ItemsBody, Uuid, http_address, items_of
 
 PREFIX = "/api/bkn-connect/in/v1"
 
@@ -61,18 +60,6 @@ def _slot_exists(resource_type: str, slot: str) -> None:
         raise PydanticCustomError("unknown_slot", "unknown slot")
 
 
-def _http_address(value: str) -> str:
-    try:
-        url = urlsplit(value)
-        valid = url.scheme in ("http", "https") and bool(url.hostname) and url.port != 0
-    except ValueError:
-        valid = False
-    # A credential in the address would be stored and shown in clear.
-    if not valid or url.fragment or "@" in url.netloc or re.search(r"[\s\x00-\x1f\x7f]", value):
-        raise PydanticCustomError("not_an_http_address", "not an HTTP address")
-    return value
-
-
 # Ids, account names and keys are compared as they are and stored in ASCII columns.
 Ascii = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[!-~]+$")]
 Name = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")]
@@ -99,7 +86,7 @@ class ResourceBody(Body):
 
 class CreateBody(Body):
     name: Name
-    address: Annotated[str, Field(max_length=2048), AfterValidator(_http_address)]
+    address: Annotated[str, Field(max_length=2048), AfterValidator(http_address)]
     verify_tls: bool = True
     auth_type: AuthTypeId
     static_items: ItemsBody = Field(default_factory=list)
@@ -155,7 +142,7 @@ def _material(response: Response, issued: Material) -> dict:
         "generation": issued.generation,
         "headers": issued.headers,
         "query": issued.query,
-        "expires_at": time_text(issued.expires_at),
+        "expires_at": db.time_text(issued.expires_at),
     }
 
 
@@ -291,7 +278,7 @@ def router() -> APIRouter:
         resource_id: Annotated[list[Ascii] | None, Query(max_length=200)] = None,
     ) -> dict:
         state = request.app.state
-        entries = []
+        entries, counts = [], grants.counts(state.engine)
         for row in references.listed(
             state.engine, service=service, resource_type=resource_type, ids=resource_id or ()
         ):
@@ -305,6 +292,7 @@ def router() -> APIRouter:
                     "auth_type": row.f_auth_type,
                     "state": now.state,
                     "reason": now.reason,
+                    "grant_count": counts.get(row.f_connection_id, 0),
                 }
             )
         return {"entries": entries}

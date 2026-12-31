@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 # Set by the platform on its own calls, whatever the resource; the names are the ones the execution
 # factory never forwards (server/utils/external_headers.go).
@@ -45,12 +46,16 @@ _HTTP_HEADERS = frozenset(
 class ResourceType:
     # The versions of a resource that can use different connections.
     slots: frozenset[str]
+    # Those that others than its editors use.
+    public_slots: frozenset[str]
     # Its type in bkn-safe, and what one has to be allowed there to see and to change its connection.
     safe_type: str
     view: str
     modify: str
     # Its place in the platform's audit.
     audit_module: str
+    # The body of a request that a server refuses with 401 when somebody has to sign in.
+    probe: dict[str, Any]
     # Header names its client sets, in lower case, besides the general ones.
     client_headers: frozenset[str] = frozenset()
 
@@ -68,10 +73,21 @@ class ResourceType:
 RESOURCE_TYPES = {
     "mcp": ResourceType(
         slots=frozenset({"draft", "release"}),
+        public_slots=frozenset({"release"}),
         safe_type="mcp",
         view="view",
         modify="modify",
         audit_module="execution_factory",
+        probe={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "openbkn", "version": "1"},
+            },
+        },
         client_headers=frozenset({"mcp-session-id", "mcp-protocol-version", "last-event-id"}),
     ),
 }

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -27,17 +28,24 @@ from app import audit, config, crypto, db
 from app.auth_types import Item
 from app.connections import NewConnection, Resource
 from app.main import create_app
+from app.outbound import Outbound
 from app.peers import Peers
+
+from .mock_provider import Provider
+from .mock_provider.provider import MARK
 
 SERVICE = "agent-operator-integration"
 SERVICE_KEY = "service-key-MARK-0123456789abcdef"
 VALUE = "credential-MARK-5b1f"
 TOKEN = "ory_at_MARK_"
-MARKS = (SERVICE_KEY, VALUE, TOKEN)
+MARKS = (SERVICE_KEY, VALUE, TOKEN, MARK)
 AS_SERVICE = {"X-Service-Id": SERVICE, "X-Service-Key": SERVICE_KEY, "X-Account-Id": "u-admin"}
 IN = "/api/bkn-connect/in/v1"
 OUT = "/api/bkn-connect/v1"
 ADDRESS = "https://ticket.example.com/mcp"
+ISSUER = "https://login.example.net/realms/a"
+PUBLIC = "https://openbkn.example.com"
+STUDIO = PUBLIC + "/studio"
 DSN = "BKN_CONNECT_TEST_DSN"
 INIT = Path(__file__).parents[2] / "migrations/bkn-connect/mariadb/0.3.1/init.sql"
 
@@ -143,8 +151,39 @@ def platform():
     return Platform()
 
 
+class Internet:
+    """The MCP server and its authorization server, under names that only exist here."""
+
+    def __init__(self):
+        self.provider = Provider(ADDRESS, ISSUER)
+        self.addresses = {}  # host -> what it resolves to, when it is not the usual one
+        self.broken = {}  # host -> exception
+
+    def resolve(self, host, port, **_):
+        address = self.addresses.get(host, "203.0.113.7")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        host = request.headers["host"]
+        if host in self.broken:
+            raise self.broken[host]
+        url = f"{request.url.scheme}://{host}{request.url.raw_path.decode()}"
+        answer = self.provider.answer(request.method, url, dict(request.headers), request.content)
+        return httpx.Response(answer.status, headers=answer.headers, content=answer.body)
+
+
 @pytest.fixture
-def start(environ, engine, answers, platform):
+def internet():
+    return Internet()
+
+
+@pytest.fixture
+def provider(internet):
+    return internet.provider
+
+
+@pytest.fixture
+def start(environ, engine, answers, platform, internet):
     """Start the service with the keys that are in ``keys_dir`` now. Returns a client."""
     audits = []
 
@@ -152,7 +191,8 @@ def start(environ, engine, answers, platform):
         settings = config.load(environ)
         peers = Peers(settings.hydra_admin_url, settings.safe_url, httpx.MockTransport(platform))
         audits.append(audit.Audit(peers, platform, "test"))
-        app = create_app(settings, engine, peers, audits[-1])
+        outbound = Outbound(settings.internal_hosts, internet.resolve, httpx.MockTransport(internet))
+        app = create_app(settings, engine, peers, audits[-1], outbound)
         client = TestClient(app, raise_server_exceptions=False, headers=headers)
         client.event_hooks["response"].append(lambda r: answers.append((r, r.read())))
         return client
@@ -184,6 +224,21 @@ def signed_in(start):
     return lambda user="u-1": start(Authorization=f"Bearer {TOKEN}{user}")
 
 
+@pytest.fixture
+def public(environ):
+    """The deployment knows its own addresses, as OAuth needs it."""
+    environ |= {"CONNECT_PUBLIC_URL": PUBLIC, "CONNECT_STUDIO_URL": STUDIO}
+
+
+@pytest.fixture
+def editor(public, signed_in, platform):
+    """The browser of ``u-1``, who may change the resource ``m1``."""
+    platform.granted["u-1", "mcp", "m1"] = ["view", "modify"]
+    client = signed_in()
+    client.base_url = PUBLIC
+    return client
+
+
 def audited(client, platform):
     """The records for the audit, when all are sent."""
     client.app.state.audit._worker.submit(lambda: None).result()
@@ -207,7 +262,12 @@ def answers():
 def no_leak(caplog, engine, answers, platform):
     caplog.set_level(logging.DEBUG)
     yield
-    seen = [("log", record.getMessage() + str(record.exc_info or "")) for record in caplog.records]
+    seen = [
+        ("log", record.getMessage() + str(record.exc_info or ""))
+        for record in caplog.records
+        # The browser of a test, on its way back with a code.
+        if not (record.name == "httpx" and "/oauth/callback?" in record.getMessage())
+    ]
     # Handing the credential to the calling service is what these two are for.
     seen += [
         ("answer", f"{response.headers}{body!r}")

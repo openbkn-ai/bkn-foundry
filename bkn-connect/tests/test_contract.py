@@ -14,7 +14,9 @@ from app.auth_types import AUTH_TYPES
 from app.resource_types import RESOURCE_TYPES
 from app.routes import internal, public
 
-from .conftest import ADDRESS, IN, OUT, VALUE
+from . import oauth_steps
+from .conftest import ADDRESS, IN, ISSUER, OUT, VALUE
+from .oauth_steps import CLIENT, PAGE
 
 DOCS = Path(__file__).parents[2] / "docs/api/bkn-connect"
 LIMITS = ("type", "enum", "default", "minLength", "maxLength", "minItems", "maxItems", "additionalProperties")
@@ -91,9 +93,18 @@ def test_the_requests_are_as_documented(client, name):
 
 def check(spec, path, method, answer):
     """The answer is one that the document describes."""
-    schema = spec["paths"][path][method]["responses"][str(answer.status_code)]
-    schema = resolve(schema, spec)["content"]["application/json"]["schema"]
-    compare(schema, answer.json(), spec)
+    found = resolve(spec["paths"][path][method]["responses"][str(answer.status_code)], spec)
+    if "content" in found:
+        compare(found["content"]["application/json"]["schema"], answer.json(), spec)
+    else:
+        assert answer.content == b""
+
+
+def parts_of(schema, spec):
+    schema = resolve(schema, spec)
+    if "allOf" not in schema:
+        return [schema]
+    return [part for each in schema["allOf"] for part in parts_of(each, spec)]
 
 
 def compare(schema, value, spec):
@@ -101,7 +112,7 @@ def compare(schema, value, spec):
     if value is None:
         assert schema["nullable"] is True
         return
-    parts = [resolve(s, spec) for s in schema.get("allOf", [schema])]
+    parts = list(parts_of(schema, spec))
     properties = {k: v for part in parts for k, v in part.get("properties", {}).items()}
     if properties:
         required = {k for part in parts for k in part["required"]}
@@ -177,3 +188,69 @@ def test_the_public_answers_are_as_documented(api, start, signed_in, platform):
         answer = browser.request(method, OUT + path.replace("{connection_id}", created), json=body)
         check(spec, path, method, answer)
         assert answer.status_code == 503
+
+
+def test_the_oauth_answers_are_as_documented(api, editor, signed_in, internet, platform):
+    """One connection from its setup to its end, and what goes wrong on the way."""
+    spec, provider = documented("connections"), internet.provider
+    shared = oauth_steps.create(api)
+    personal = oauth_steps.create(api, "oauth_personal", "m2", "release")
+    platform.granted["u-1", "mcp", "m2"] = ["view", "modify"]
+    user, codes = signed_in("u-2"), []
+    user.base_url = editor.base_url
+
+    def call(client, path, method, body=None, **ids):
+        answer = client.request(method, OUT + path.format(**ids), json=body, follow_redirects=False)
+        check(spec, path, method, answer)
+        codes.append(answer.status_code)
+        return answer
+
+    find, save, leave = f"{ONE}/oauth/discover", f"{ONE}/oauth/client", f"{ONE}/authorize"
+    end, mine, grant = f"{ONE}/shared-grant", "/me/connections/{connection_id}", "/me/grants/{grant_id}"
+    away = {"return_to": PAGE}
+    for connection_id in (shared, personal):
+        this = {"connection_id": connection_id}
+        call(editor, find, "post", {}, **this)
+        call(editor, find, "post", {"authorization_server": ISSUER}, **this)
+        call(editor, leave, "post", away, **this)
+        call(editor, save, "put", CLIENT, **this)
+        call(user, find, "post", {}, **this)
+    assert codes == [200, 200, 409, 200, 403] * 2
+    codes.clear()
+
+    call(user, mine, "get", connection_id=personal)
+    for client, connection_id in ((editor, shared), (user, personal)):
+        departure = call(client, leave, "post", away, connection_id=connection_id)
+        back = client.get(oauth_steps.sign_in(provider, departure), follow_redirects=False)
+        check(spec, "/oauth/callback", "get", back)
+        assert oauth_steps.result(back) == "succeeded"
+        call(editor, ONE, "get", connection_id=connection_id)
+        call(editor, "/connections", "get")
+    call(user, mine, "get", connection_id=personal)
+    (one,) = call(user, "/me/grants", "get").json()["entries"]
+    call(editor, save, "put", {**CLIENT, "client_id": "other"}, connection_id=personal)
+    call(user, grant, "delete", grant_id=one["id"])
+    call(user, grant, "delete", grant_id=one["id"])
+    call(editor, end, "delete", connection_id=shared)
+    assert codes == [200] + [200, 200, 200] * 2 + [200, 200, 409, 204, 404, 204]
+    codes.clear()
+
+    call(editor, save, "put", {**CLIENT, "registration": "dynamic"}, connection_id=shared)
+    provider.options.pkce = False
+    call(editor, find, "post", {"authorization_server": ISSUER}, connection_id=shared)
+    call(editor, save, "put", CLIENT, connection_id=shared)
+    call(editor, "/oauth/client-metadata.json", "get")
+    assert codes == [400, 502, 502, 404]
+    states = api.get(f"{IN}/references/states")
+    check(documented("internal"), "/references/states", "get", states)
+    body = {"target": ADDRESS, "resource": RESOURCE}
+    material = api.post(f"{IN}/connections/{shared}/material", json=body)
+    check(documented("internal"), f"{ONE}/material", "post", material)
+    assert material.status_code == 501
+
+
+def test_the_published_client_is_as_documented(environ, public, start):
+    environ["CONNECT_CLIENT_METADATA_DOCUMENT"] = "true"
+    answer = start().get(f"{OUT}/oauth/client-metadata.json")
+    assert answer.status_code == 200
+    check(documented("connections"), "/oauth/client-metadata.json", "get", answer)

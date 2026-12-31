@@ -389,6 +389,9 @@ def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatc
         def new(self, items, resource_type, keys, aad):
             return {"f_generation": 7}
 
+        def holder(self, user):
+            return None
+
         def state(self, row, keys):
             return READY
 
@@ -410,7 +413,13 @@ def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatc
 
     monkeypatch.setitem(AUTH_TYPES, "fixed", Fixed())
     kind = SameHost(
-        frozenset({"only"}), safe_type="tool_box", view="read", modify="write", audit_module="tools"
+        slots=frozenset({"only"}),
+        public_slots=frozenset(),
+        safe_type="tool_box",
+        view="read",
+        modify="write",
+        audit_module="tools",
+        probe={},
     )
     monkeypatch.setitem(RESOURCE_TYPES, "toolbox", kind)
     resource = {"type": "toolbox", "id": "t1", "slot": "only"}

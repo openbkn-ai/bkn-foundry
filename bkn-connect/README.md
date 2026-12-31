@@ -16,12 +16,15 @@ The internal API hands out credentials. The chart refuses an Ingress path that
 would reach it.
 
 Both are described in [`docs/api/bkn-connect`](../docs/api/bkn-connect/):
-`connections.yaml` and `internal.yaml`. So far there are fixed credentials
-(`static`); OAuth follows.
+`connections.yaml` and `internal.yaml`. There are fixed credentials (`static`)
+and OAuth, with one account for all callers (`oauth_shared`) or one for each
+user (`oauth_personal`). OAuth can be set up and authorized; handing out its
+tokens follows, and until then the internal API answers 501 for it.
 
 A connection has no permissions of its own. Whoever may view or modify the
 resource that uses it, for example the MCP server, may view the connection or
-replace its credential. bkn-connect asks bkn-safe with every request and keeps
+replace its credential. Signing in for oneself needs no permission once the
+resource is published. bkn-connect asks bkn-safe with every request and keeps
 nothing; when it gets no answer, the request fails with 503.
 
 ## Layout
@@ -37,6 +40,10 @@ app/
   references.py      which resources use a connection; deleting with the last one
   material.py        handing out a credential, and what became of it
   state.py           ready, incomplete or invalid, and why
+  outbound.py        requests to addresses that others have named
+  oauth/             finding the authorization server (discovery.py, challenge.py),
+                     becoming its client (registration.py, client.py, setup.py),
+                     signing in (flow.py), what users have authorized (grants.py)
   auth_types/        one entry per way to authenticate
   resource_types.py  one entry per kind of resource that uses connections
   caller.py          who is signed in, for the public API
@@ -46,9 +53,11 @@ app/
   locale/            texts that people read
   errors.py          error answers: error_code, message, trace_id
   tracing.py         trace id of a request, request log
-  routes/            HTTP routes: public.py, and internal.py, which also checks the calling service
+  routes/            HTTP routes: public.py and oauth.py, and internal.py, which also checks the
+                     calling service
 charts/bkn-connect/
 tests/
+  mock_provider/     an MCP server with its authorization server, also as a process of its own
 ```
 
 A new way to authenticate or a new kind of resource is an entry in
@@ -70,7 +79,9 @@ Environment variables; the chart sets them from `values.yaml`.
 | `RDSPASS` | | |
 | `CONNECT_HOST`, `CONNECT_PORT` | `0.0.0.0`, `8080` | |
 | `CONNECT_PUBLIC_URL` | | public address of the platform's gateway, for OAuth callbacks |
-| `CONNECT_STUDIO_URL` | | public address of Studio |
+| `CONNECT_STUDIO_URL` | | public address of Studio, where users go after signing in |
+| `CONNECT_INTERNAL_HOSTS` | | where OAuth requests must not go, see below; the chart sets `*.svc,*.cluster.local` |
+| `CONNECT_CLIENT_METADATA_DOCUMENT` | `false` | `true` publishes the platform's description as an OAuth client; needs an https `CONNECT_PUBLIC_URL` |
 | `CONNECT_HYDRA_ADMIN_URL` | `http://bkn-safe-hydra-admin:4445` | checks access tokens |
 | `CONNECT_SAFE_URL` | `http://bkn-safe:3000` | permissions, names of accounts |
 | `CONNECT_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error` |
@@ -81,11 +92,61 @@ Environment variables; the chart sets them from `values.yaml`.
 A setting that is missing or wrong stops the start with one log line,
 `bkn-connect cannot start: …`, that names the setting and never its value.
 
+## OAuth
+
+OAuth needs `CONNECT_PUBLIC_URL` and `CONNECT_STUDIO_URL`. Without them nothing
+of it can be set up, and `redirect_uri` of a connection is null.
+
+An administrator names the authorization server and the client, then signs in
+for all (`oauth_shared`) or leaves that to the users (`oauth_personal`). The
+rules are those of the MCP specification of 2026-07-28; an authorization server
+has to use https and support PKCE with S256. There are three ways to become a
+client: entering one that was registered by hand, registering automatically
+(RFC 7591), and the platform's own description, whose address is then the client
+id. The last one is off by default, because the authorization server has to be
+able to read that address.
+
+`<CONNECT_PUBLIC_URL>/api/bkn-connect/v1/oauth/callback` is where users come
+back. When the public address changes, nobody can sign in at a connection
+until an administrator has entered the new address at the authorization server
+and saved the client again. Authorizations that exist go on.
+
+Another authorization server or client id ends every authorization of the
+connection. The administrator is told how many before it happens.
+
+Nothing is stored between leaving and coming back. What is needed then is in
+`state`, encrypted with the first of the `secret-keys`; it is valid for 10
+minutes, and only in the browser with the matching cookie. The request log
+leaves out queries, as the one of the callback has the code in it. The log of a
+gateway in front may have it: the code cannot be used without what is in
+`state`.
+
+### Where requests may go
+
+Addresses come from administrators and from external servers. `outbound.py`
+resolves a name once, checks every address it gets, and connects to exactly
+that one. It refuses this machine, link-local addresses, the metadata services
+of clouds and what `CONNECT_INTERNAL_HOSTS` lists: names (`mariadb`), all names
+under a domain (`*.svc`) and networks (`10.96.0.0/12`), separated by commas. A
+short name counts as the full name it resolves to. Names do not cover addresses
+that are entered as numbers: add the service and pod networks of the cluster
+for those. Other private networks are allowed, as most companies have their
+servers there.
+
+Redirects are not followed, an answer may have 1 MiB, and a request ends after
+15 seconds. Proxy settings of the environment are ignored: a proxy would resolve
+the name again. An authority of the company's own is added with `SSL_CERT_FILE`,
+which replaces the built-in list; or turn off checking for one connection.
+
+All of this is about the requests of bkn-connect itself. Calls to the external
+system are made by the calling service.
+
 ## Audit
 
-Creating and deleting a connection and replacing its credential are recorded in
-the platform's audit, over the Kafka topic `openbkn.audit.v1`; so is a
-replacement that was refused for lack of permission. A record names the
+Creating and deleting a connection, replacing its credential, saving its OAuth
+client, authorizing and revoking are recorded in the platform's audit, over the
+Kafka topic `openbkn.audit.v1`; so are those that were refused for lack of
+permission. A record names the
 connection and the account, and never says anything about the credential.
 Records are sent after the change is made: one that Kafka does not take within
 10 seconds is lost, does not fail the request, and leaves a line
@@ -148,4 +209,19 @@ with `test` in its name.
 In tests, credentials are the strings in `tests/conftest.py`'s `MARKS`. After
 every test a fixture looks for them in the logs, the answers, the database and
 the audit records, where none may appear. Hydra, bkn-safe and Kafka are stood in
-for by `Platform` in the same file.
+for by `Platform` in the same file, the MCP server and its authorization server
+by `tests/mock_provider`.
+
+The mock provider also runs on its own, for tests of other services:
+
+```bash
+python -m tests.mock_provider --address https://mock.example.com:9443 \
+  --cert cert.pem --key key.pem
+```
+
+The MCP server is at `/mcp`, with the tool `whoami`, and the authorization
+server at `/idp`. The client `bkn` with the secret `oauth-MARK-client-secret` is
+registered; signing in asks for any name, and `nobody` declines. `GET /control`
+shows the options and the requests so far, `PUT /control` changes options, for
+example `{"token_ttl": 5}` or `{"registrations": ["dynamic"]}`; they are
+described in `provider.py`.

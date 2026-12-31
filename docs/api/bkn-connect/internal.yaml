@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: 统一连接 · 内部 API（集群内部）
-  version: 0.1.0
+  version: 0.2.0
   description: |
     How a service of the platform registers a connection to an external system
     and gets the credential for one call. Reachable only inside the cluster:
@@ -203,6 +203,8 @@ paths:
           $ref: '#/components/responses/ReferenceNotFound'
         '409':
           $ref: '#/components/responses/CredentialInvalid'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /connections/{connection_id}/invalidate:
     parameters:
       - $ref: '#/components/parameters/ConnectionId'
@@ -247,6 +249,8 @@ paths:
           $ref: '#/components/responses/ReferenceNotFound'
         '409':
           $ref: '#/components/responses/CredentialInvalid'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /connections/{connection_id}/test-result:
     parameters:
       - $ref: '#/components/parameters/ConnectionId'
@@ -288,6 +292,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/ReferenceNotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /references:
     put:
       tags: [References]
@@ -519,6 +525,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    NotImplemented:
+      description: '`NOT_IMPLEMENTED`: tokens of the OAuth types are not handed out yet.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     CredentialInvalid:
       description: |
         `CREDENTIAL_INVALID`: the connection has no credential that can be
@@ -580,8 +592,12 @@ components:
       description: '`mcp`: an MCP server, with the slots `draft` and `release`.'
     AuthType:
       type: string
-      enum: [static]
-      description: '`static`: the same headers and query parameters for every caller.'
+      enum: [static, oauth_shared, oauth_personal]
+      description: |
+        `static`: the same headers and query parameters for every caller.
+        `oauth_shared`: OAuth, with one account for every caller.
+        `oauth_personal`: OAuth, where every user signs in with their own
+        account.
     State:
       type: string
       enum: [ready, incomplete, invalid]
@@ -591,12 +607,32 @@ components:
     StateReason:
       type: string
       nullable: true
-      enum: [credential_missing, credential_rejected, key_missing, null]
+      enum:
+        - credential_missing
+        - client_missing
+        - unauthorized
+        - not_tested
+        - test_failed
+        - credential_rejected
+        - client_rejected
+        - grant_expired
+        - scope_insufficient
+        - key_missing
+        - null
       description: |
-        Null when `ready`. `incomplete`: `credential_missing`, not entered yet,
-        as after an import. `invalid`: `credential_rejected`, the external
-        system answered 401; `key_missing`, the key the credential was
-        encrypted with is not configured, and putting it back is enough.
+        Null when `ready`.
+
+        `incomplete`: `credential_missing`, not entered yet, as after an
+        import; `client_missing`, OAuth is not set up; `unauthorized`, nobody
+        has signed in for the shared account; `not_tested`, not since the
+        settings were last changed; `test_failed`.
+
+        `invalid`: `credential_rejected`, the external system answered 401;
+        `client_rejected`, the authorization server did not accept the
+        platform's client; `grant_expired`, the shared account has to sign in
+        again; `scope_insufficient`, it has to sign in with more scopes;
+        `key_missing`, the key the credential was encrypted with is not
+        configured, and putting it back is enough.
     ConnectionId:
       type: object
       required: [id]
@@ -664,7 +700,7 @@ components:
           type: array
           minItems: 1
           maxItems: 32
-          description: Required for `static`.
+          description: Required for `static`, refused for the OAuth types.
           items:
             $ref: '#/components/schemas/StaticItem'
         resource:
@@ -798,7 +834,15 @@ components:
           description: The version of the resource that uses the connection.
     ReferenceState:
       type: object
-      required: [connection_id, resource_type, resource_id, slot, auth_type, state, reason]
+      required:
+        - connection_id
+        - resource_type
+        - resource_id
+        - slot
+        - auth_type
+        - state
+        - reason
+        - grant_count
       properties:
         connection_id:
           $ref: '#/components/schemas/Uuid'
@@ -814,6 +858,11 @@ components:
           $ref: '#/components/schemas/State'
         reason:
           $ref: '#/components/schemas/StateReason'
+        grant_count:
+          type: integer
+          description: |
+            How many authorizations can be used: for `oauth_personal` of how
+            many users, for `oauth_shared` 1 or 0, for `static` 0.
     Error:
       type: object
       required: [error_code, message, trace_id]
