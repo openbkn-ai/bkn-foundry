@@ -75,7 +75,7 @@ func TestCanonicalAuditFixturesHavePinnedDigestsAndExecutionFactoryIsAdmitted(t 
 	}
 	for file, expected := range map[string]string{
 		"schema.json":                   "5aa7018a4b0b93cb3e336e1507b0d58a3d9f828c5e7be25e79863e345ef1e01f",
-		"registry-runtime-v1.json":      "230d7201de117dd9b972fd666f3007a7edc72392fb004e709e2c00b4f009d744",
+		"registry-runtime-v1.json":      "b27e82ee58676c3c12ae6a3e4f51eeb480a2f80a641d16b841c93de65c78af04",
 		"audit-record-golden.json":      "fa5115dd176c2539a6ce94a329324d8b257211699e6e3ef020a9a91f56ddbcf3",
 		"audit-kafka-golden.json":       "8e6598557c196f536149404f28cb2113520b518543a9fc0ca648d22d7f8af29f",
 		"execution-factory-golden.json": "2f39af3735b13f96b8d3205dfd584974ed5c2ce5d53e7458039a9e4234d757d0",
@@ -342,6 +342,59 @@ func TestModelManagerManagementAttemptIsAdmitted(t *testing.T) {
 	}
 	if _, err := validator.Validate(context.Background(), record); err != nil {
 		t.Fatalf("registered Model Manager Audit must pass Writer validation: %v", err)
+	}
+}
+
+func TestConnectionManagementAuditIsAdmittedWithoutFurtherFacts(t *testing.T) {
+	validator, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile("assets/audit-record-golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	validate := func(action, targetType string, extra map[string]any) error {
+		var value map[string]any
+		if err := json.Unmarshal(content, &value); err != nil {
+			t.Fatal(err)
+		}
+		value["source_id"] = "bkn-connect"
+		value["event_name"] = "bkn_connect.operation.observed"
+		value["occurred_at"] = time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
+		value["target"] = map[string]any{"type": targetType, "id": "connection-1", "name": "ERP MCP"}
+		value["scope"] = map[string]any{
+			"business_module": "execution_factory", "environment": "test",
+			"platform_scope": true, "knowledge_network_ids": []string{},
+		}
+		value["request_context"] = map[string]any{"source_channel": "studio", "transport": "http", "method": "PUT"}
+		facts := map[string]any{"action": action, "decision": "allowed"}
+		for key, fact := range extra {
+			facts[key] = fact
+		}
+		value["facts"] = facts
+		payload, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = validator.Validate(context.Background(), auditconsumer.Record{
+			Topic: auditconsumer.Topic, Key: []byte("bkn-connect\x1f" + targetType + "\x1fconnection-1"),
+			Value: payload, BrokerTime: time.Now().UTC(),
+			Headers: []auditconsumer.Header{{Key: SchemaHeader, Value: []byte(SchemaVersion)}},
+		})
+		return err
+	}
+	for _, action := range []string{"create", "delete", "replace_credential", "update_client", "authorize", "revoke"} {
+		if err := validate(action, "connection", nil); err != nil {
+			t.Fatalf("connection action %q must pass Writer validation: %v", action, err)
+		}
+	}
+	if err := validate("create", "mcp", nil); !IsPermanentReason(err, "registry_mapping_rejected") {
+		t.Fatalf("bkn-connect must not report another service's targets, got %v", err)
+	}
+	// Names of changed settings could carry what a credential is called.
+	if err := validate("update_client", "connection", map[string]any{"changed_fields": []string{"client_secret"}}); !IsPermanentReason(err, "registry_mapping_rejected") {
+		t.Fatalf("an unregistered fact must be rejected, got %v", err)
 	}
 }
 
