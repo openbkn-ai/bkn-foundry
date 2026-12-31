@@ -50,6 +50,7 @@ type columnBinder struct {
 	origins   map[*sb.Column]columnOrigin
 	aliases   map[string]bool
 	nextAlias int
+	conn      interfaces.TableConnector
 }
 
 // BindColumns 校验并绑定 SQL 字段引用，原地改写查询树。
@@ -58,10 +59,16 @@ type columnBinder struct {
 // 调用方须先完成权限、资源和来源检查；含 View 的查询须在展开固定过滤之前调用一次。
 // 校验失败时查询树可能已被部分改写，调用方应丢弃该查询树。
 func BindColumns(query *sb.SelectBuilder, resources map[string]*interfaces.Resource) error {
+	return BindColumnsWithConnector(query, resources, nil)
+}
+
+// BindColumnsWithConnector 在绑定字段时应用连接器提供的函数返回类型。
+func BindColumnsWithConnector(query *sb.SelectBuilder, resources map[string]*interfaces.Resource, conn interfaces.TableConnector) error {
 	binder := columnBinder{
 		resources: resources,
 		origins:   make(map[*sb.Column]columnOrigin),
 		aliases:   make(map[string]bool),
+		conn:      conn,
 	}
 	binder.reserveAliases(query)
 	_, err := binder.selectQuery(query)
@@ -99,7 +106,11 @@ func (binder *columnBinder) relation(node sb.SqlNode) ([]relationColumns, error)
 				if interfaces.DataType_HasDatePart(field.Type) {
 					kind = calendarDate
 				}
-				column.temporal = calendarInfo{kind: kind, nativeType: field.OriginalType}
+				column.temporal = calendarInfo{
+					kind:             kind,
+					nativeType:       field.OriginalType,
+					outputNativeType: field.OriginalType,
+				}
 			}
 			columns = append(columns, column)
 		}
@@ -119,15 +130,9 @@ func (binder *columnBinder) relation(node sb.SqlNode) ([]relationColumns, error)
 		if len(left) != len(right) {
 			return nil, interfaces.NewConditionBuildError("UNION branches must have the same number of columns")
 		}
-		// 输出列名取首分支。只有非 NULL 分支都属于同一时间类别时才保留时间提示。
+		// 输出列名取首分支，类型提示需要结合两侧。
 		for i := range left {
-			leftKind, rightKind := left[i].temporal.kind, right[i].temporal.kind
-			switch {
-			case leftKind == calendarNull:
-				left[i].temporal = right[i].temporal
-			case rightKind != calendarNull && leftKind != rightKind:
-				left[i].temporal = calendarInfo{}
-			}
+			left[i].temporal = unionCalendar(left[i].temporal, right[i].temporal)
 		}
 		return []relationColumns{outputRelation(source.Alias, left)}, nil
 	case *sb.JoinedTable:
@@ -195,6 +200,8 @@ func (binder *columnBinder) selectQuery(query *sb.SelectBuilder) ([]outputColumn
 	if query == nil {
 		return nil, interfaces.NewConditionBuildError("SQL query is required")
 	}
+	query.OutputNativeTypes = nil
+	query.OutputNativeTypeCandidates = nil
 	relations, err := binder.relation(query.FromPart)
 	if err != nil {
 		return nil, err
@@ -264,7 +271,43 @@ func (binder *columnBinder) selectQuery(query *sb.SelectBuilder) ([]outputColumn
 			return nil, err
 		}
 	}
+	query.OutputNativeTypes, query.OutputNativeTypeCandidates = outputTypeHints(outputs)
 	return outputs, nil
+}
+
+func outputTypeHints(outputs []outputColumn) (map[string]string, map[string][]string) {
+	seen := make(map[string]bool)
+	var nativeTypes map[string]string
+	var nativeTypeCandidates map[string][]string
+	for _, output := range outputs {
+		if output.name == "" {
+			continue
+		}
+		if seen[output.name] {
+			delete(nativeTypes, output.name)
+			delete(nativeTypeCandidates, output.name)
+			continue
+		}
+		seen[output.name] = true
+		if output.temporal.outputNativeType != "" {
+			if nativeTypes == nil {
+				nativeTypes = make(map[string]string)
+			}
+			nativeTypes[output.name] = output.temporal.outputNativeType
+		} else if len(output.temporal.nativeTypeCandidates) > 0 {
+			if nativeTypeCandidates == nil {
+				nativeTypeCandidates = make(map[string][]string)
+			}
+			nativeTypeCandidates[output.name] = output.temporal.nativeTypeCandidates
+		}
+	}
+	if len(nativeTypes) == 0 {
+		nativeTypes = nil
+	}
+	if len(nativeTypeCandidates) == 0 {
+		nativeTypeCandidates = nil
+	}
+	return nativeTypes, nativeTypeCandidates
 }
 
 func bindProjection(projection []sb.SqlNode, scope columnScope) ([]sb.SqlNode, []outputColumn, error) {

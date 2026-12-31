@@ -86,6 +86,8 @@ type TemporalLiteral struct {
 	TargetNativeType string
 	// TargetNativeTypes 保留混合日期表达式提供的原生类型，由目标方言解释。
 	TargetNativeTypes []string
+	// ComparisonNativeTypeCandidates 保存比较目标表达式的候选类型，供方言确定共同类型。
+	ComparisonNativeTypeCandidates []string
 }
 
 // WallClockText 为需要文本绑定的方言返回无偏移日期时间，保留输入的小数秒位数。

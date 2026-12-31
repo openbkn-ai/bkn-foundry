@@ -193,12 +193,12 @@ func (rqs *rawQueryService) queryResources(ctx context.Context, resourceIDs []st
 	return resources, warnings, nil
 }
 
-func (rqs *rawQueryService) catalogForQueryResources(ctx context.Context, resources []*interfaces.Resource, decryptSensitiveFields bool) (*interfaces.Catalog, error) {
+func (rqs *rawQueryService) catalogForQueryResources(ctx context.Context, resources []*interfaces.Resource) (*interfaces.Catalog, error) {
 	catalogID, err := querySourcesCatalogID(resources)
 	if err != nil {
 		return nil, multiCatalogQueryError(ctx)
 	}
-	return rqs.loadQueryCatalog(ctx, catalogID, decryptSensitiveFields)
+	return rqs.loadQueryCatalog(ctx, catalogID, false)
 }
 
 func (rqs *rawQueryService) loadQueryCatalog(ctx context.Context, catalogID string, decryptSensitiveFields bool) (*interfaces.Catalog, error) {
@@ -284,7 +284,7 @@ func (rqs *rawQueryService) prepareSQLQuery(ctx context.Context, req *interfaces
 			return prepared, withRawQueryErrorResources(err, resourceIDs)
 		}
 	}
-	catalog, err := rqs.catalogForQueryResources(ctx, resources, true)
+	catalog, err := rqs.catalogForQueryResources(ctx, resources)
 	if err != nil {
 		return nil, withRawQueryErrorResources(err, resourceIDs)
 	}
@@ -326,15 +326,17 @@ func (rqs *rawQueryService) prepareSQLBuilder(ctx context.Context, query *sb.Sel
 		}
 		resources[resource.ID] = resource
 	}
+
+	conn, err := rqs.cs.PrepareTableConnectorForExecution(ctx, catalog)
+	if err != nil {
+		return nil, sqlTableConnectorPreparationError(ctx, err)
+	}
 	for _, table := range sqlBuilderTables(query) {
 		bindSQLTableMetadata(table, resources[table.ResourceID])
 	}
-	if err := binding.BindColumns(query, resources); err != nil {
+	if err := binding.BindColumnsWithConnector(query, resources, conn); err != nil {
+		_ = conn.Close(ctx)
 		return nil, sqlBuilderExecutionError(ctx, err)
-	}
-	connector, err := rqs.createSQLTableConnector(ctx, catalog)
-	if err != nil {
-		return nil, err
 	}
 
 	return &interfaces.PreparedSQLQuery{
@@ -342,7 +344,7 @@ func (rqs *rawQueryService) prepareSQLBuilder(ctx context.Context, query *sb.Sel
 		Resources: sources,
 		Sources:   sources,
 		Catalog:   catalog,
-		Conn:      connector,
+		Conn:      conn,
 		Warnings:  warnings,
 	}, nil
 }
@@ -386,16 +388,21 @@ func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query
 		}
 		return nil, sqlSourceReadError(ctx, err)
 	}
-	if prepared == nil || prepared.Query == nil || prepared.ViewBinding == nil {
+	if prepared == nil {
+		return nil, sqlBuilderQueryInvalid(ctx, "SQL source extension returned invalid query metadata")
+	}
+	if prepared.Query == nil || prepared.ViewBinding == nil {
+		closePreparedSQL(ctx, prepared)
 		return nil, sqlBuilderQueryInvalid(ctx, "SQL source extension returned invalid query metadata")
 	}
 	prepared.Resources = direct
 	prepared.Warnings = warnings
 	if err := bindPreparedSQL(ctx, prepared, declared, true); err != nil {
+		closePreparedSQL(ctx, prepared)
 		return nil, err
 	}
-	if err := rqs.prepareSQLViewConnector(ctx, prepared); err != nil {
-		return nil, err
+	if prepared.Conn == nil {
+		return nil, sqlBuilderQueryInvalid(ctx, "SQL source extension did not prepare a table connector")
 	}
 	return prepared, nil
 }

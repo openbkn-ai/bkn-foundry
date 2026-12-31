@@ -670,6 +670,20 @@ func (mr *MockTableConnectorMockRecorder) Ping(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Ping", reflect.TypeOf((*MockTableConnector)(nil).Ping), ctx)
 }
 
+// SQLFunctionReturnType mocks base method.
+func (m *MockTableConnector) SQLFunctionReturnType(function *sqlbuilder.Function) sqlbuilder.CastType {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SQLFunctionReturnType", function)
+	ret0, _ := ret[0].(sqlbuilder.CastType)
+	return ret0
+}
+
+// SQLFunctionReturnType indicates an expected call of SQLFunctionReturnType.
+func (mr *MockTableConnectorMockRecorder) SQLFunctionReturnType(function any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SQLFunctionReturnType", reflect.TypeOf((*MockTableConnector)(nil).SQLFunctionReturnType), function)
+}
+
 // SetEnabled mocks base method.
 func (m *MockTableConnector) SetEnabled(arg0 bool) {
 	m.ctrl.T.Helper()

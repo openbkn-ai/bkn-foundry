@@ -299,6 +299,21 @@ func (mr *MockCatalogServiceMockRecorder) PrepareCatalogForExecution(ctx, catalo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareCatalogForExecution", reflect.TypeOf((*MockCatalogService)(nil).PrepareCatalogForExecution), ctx, catalog)
 }
 
+// PrepareTableConnectorForExecution mocks base method.
+func (m *MockCatalogService) PrepareTableConnectorForExecution(ctx context.Context, catalog *interfaces.Catalog) (interfaces.TableConnector, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PrepareTableConnectorForExecution", ctx, catalog)
+	ret0, _ := ret[0].(interfaces.TableConnector)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PrepareTableConnectorForExecution indicates an expected call of PrepareTableConnectorForExecution.
+func (mr *MockCatalogServiceMockRecorder) PrepareTableConnectorForExecution(ctx, catalog any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareTableConnectorForExecution", reflect.TypeOf((*MockCatalogService)(nil).PrepareTableConnectorForExecution), ctx, catalog)
+}
+
 // SetEnabled mocks base method.
 func (m *MockCatalogService) SetEnabled(ctx context.Context, id string, enabled bool) (*interfaces.Catalog, error) {
 	m.ctrl.T.Helper()

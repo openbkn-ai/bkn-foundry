@@ -69,7 +69,7 @@ func (*queryViewService) ValidateSQLCursor(context.Context, []*interfaces.Resour
 	return errors.New("SQL cursor validation is not expected")
 }
 
-func (*queryViewService) ValidateSQLCursorSources(context.Context, []*interfaces.Resource, any, *interfaces.Catalog) error {
+func (*queryViewService) ValidateSQLCursorSources(context.Context, []*interfaces.Resource, any, *interfaces.Catalog, interfaces.TableConnector) error {
 	return errors.New("SQL cursor source validation is not expected")
 }
 

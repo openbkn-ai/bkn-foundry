@@ -46,7 +46,7 @@ type LogicalViewService interface {
 	// text is preserved.
 	QueryWithPaging(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 
-	// PrepareSQLQuery expands views using the authorized direct resources and returns the stored Catalog snapshot.
+	// PrepareSQLQuery expands views using authorized resources. The caller takes ownership of the prepared connector.
 	PrepareSQLQuery(ctx context.Context, query *sb.SelectBuilder, resources []*Resource) (*PreparedSQLQuery, error)
 
 	// PrepareDSLQuery binds the published fields and sets FixedFilter for the caller to merge using its IndexConnector.
@@ -55,8 +55,8 @@ type LogicalViewService interface {
 	// ValidateSQLCursor 根据首屏绑定复核已授权的视图及其许可，不读取 Catalog 或物理来源。
 	ValidateSQLCursor(ctx context.Context, resources []*Resource, binding any) error
 
-	// ValidateSQLCursorSources 在确认 Catalog 版本和连接器状态后，使用同一份 Catalog 快照复核视图依赖。
-	ValidateSQLCursorSources(ctx context.Context, resources []*Resource, binding any, catalog *Catalog) error
+	// ValidateSQLCursorSources 使用已校验的 Catalog 快照和游标持有的连接器复核视图依赖。
+	ValidateSQLCursorSources(ctx context.Context, resources []*Resource, binding any, catalog *Catalog, conn TableConnector) error
 
 	// NormalizeSQLViewData converts a saved view's result in place before the cursor advances.
 	NormalizeSQLViewData(ctx context.Context, view *Resource, result *ResourceDataQueryResult) error

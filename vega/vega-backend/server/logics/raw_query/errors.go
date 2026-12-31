@@ -64,6 +64,22 @@ func connectorInitializationError(ctx context.Context, err error) error {
 		WithErrorDetails("connector initialization failed")
 }
 
+func sqlTableConnectorPreparationError(ctx context.Context, err error) error {
+	switch {
+	case errors.Is(err, factory.ErrConnectorUnavailable):
+		return httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, verrors.VegaBackend_Resource_InternalError).
+			WithErrorDetails("source connector is unavailable")
+	case errors.Is(err, factory.ErrConnectorNotTable):
+		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+			WithErrorDetails("source connector is not a table connector")
+	}
+	var failure *interfaces.TableConnectorCreationError
+	if errors.As(err, &failure) {
+		return connectorInitializationError(ctx, failure.Err)
+	}
+	return err
+}
+
 func boundSQLPreparationHTTPError(ctx context.Context, err error, viewSQL bool) error {
 	var invalid invalidBoundSQLSourceError
 	var queryability *interfaces.ResourceQueryabilityError

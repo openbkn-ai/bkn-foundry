@@ -41,6 +41,10 @@ type SelectBuilder struct {
 	DistinctPart bool
 	LimitPart    *uint64
 	OffsetPart   uint64
+	// OutputNativeTypes 保存以结果列名为键、已确认的源端输出类型。
+	OutputNativeTypes map[string]string
+	// OutputNativeTypeCandidates 保存需要方言合并类型的投影，按结果列名索引。
+	OutputNativeTypeCandidates map[string][]string
 }
 
 // Table 保存资源引用及表别名。SourceIdentifier 直接使用已授权资源提供的

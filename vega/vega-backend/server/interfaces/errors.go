@@ -54,6 +54,12 @@ func NewResourceQueryabilityError(detail string, metadataUnavailable bool) *Reso
 
 func (e *ResourceQueryabilityError) Error() string { return e.detail }
 
+// TableConnectorCreationError distinguishes instance creation failures from Catalog preparation errors.
+type TableConnectorCreationError struct{ Err error }
+
+func (e *TableConnectorCreationError) Error() string { return "table connector creation failed" }
+func (e *TableConnectorCreationError) Unwrap() error { return e.Err }
+
 // SourceReadForbiddenError reports that a source account cannot read a resource.
 // Connectors return this error so callers can choose the appropriate response.
 type SourceReadForbiddenError struct{ Cause error }

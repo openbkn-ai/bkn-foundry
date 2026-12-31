@@ -18,6 +18,36 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
+func TestApplyResultField(t *testing.T) {
+	t.Run("trusted nanosecond projection retains the result name", func(t *testing.T) {
+		column := interfaces.ColumnInfo{Name: "driver_label", Type: interfaces.DataType_String, NativeType: "CHAR"}
+		ApplyResultField(&column, &interfaces.Property{
+			Name: "recorded", OriginalName: "source_time", Type: interfaces.DataType_Datetime, OriginalType: "timestamp_ns",
+			Attributes: map[string]any{"datetime_precision": 9},
+		})
+		assert.Equal(t, interfaces.ColumnInfo{
+			Name: "driver_label", Type: interfaces.DataType_Datetime, NativeType: "timestamp_ns", DatetimePrecision: new(9),
+		}, column)
+	})
+	t.Run("datetime precision zero is distinct from missing attributes", func(t *testing.T) {
+		column := interfaces.ColumnInfo{Name: "recorded", Type: interfaces.DataType_Datetime, NativeType: "DATETIME"}
+		ApplyResultField(&column, &interfaces.Property{})
+		assert.Nil(t, column.DatetimePrecision)
+		ApplyResultField(&column, &interfaces.Property{
+			Type: interfaces.DataType_Datetime, Attributes: map[string]any{"datetime_precision": 0},
+		})
+		ApplyResultField(&column, &interfaces.Property{Attributes: map[string]any{"datetime_precision": 10}})
+		assert.Equal(t, interfaces.ColumnInfo{
+			Name: "recorded", Type: interfaces.DataType_Datetime, NativeType: "DATETIME", DatetimePrecision: new(0),
+		}, column)
+	})
+	t.Run("missing projection precision preserves reported precision", func(t *testing.T) {
+		column := interfaces.ColumnInfo{DatetimePrecision: new(6)}
+		ApplyResultField(&column, &interfaces.Property{})
+		assert.Equal(t, interfaces.ColumnInfo{DatetimePrecision: new(6)}, column)
+	})
+}
+
 func TestPrepareQueryRowOptions(t *testing.T) {
 	columns := []interfaces.ColumnInfo{
 		{Name: "label", Type: interfaces.DataType_String},

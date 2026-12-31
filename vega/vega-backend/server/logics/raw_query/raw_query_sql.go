@@ -24,7 +24,6 @@ import (
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
@@ -51,12 +50,13 @@ func (rqs *rawQueryService) InternalExecuteSQL(ctx context.Context, prepared *in
 	execution := *prepared
 	release, err := rqs.prepareInitialSQLExecution(ctx, &execution, true)
 	if err != nil {
+		closePreparedSQL(ctx, &execution)
 		return nil, err
 	}
 	defer release()
 
-	if err := rqs.prepareSQLViewConnector(ctx, &execution); err != nil {
-		return nil, withRawQueryErrorResources(err, sqlResourceIDs(execution.Resources))
+	if err := rqs.ensureSQLTableConnector(ctx, &execution); err != nil {
+		return nil, withRawQueryErrorResources(sqlSourceReadError(ctx, err), sqlResourceIDs(execution.Resources))
 	}
 	return rqs.executePreparedSQL(ctx, &execution, execution.Resources[0])
 }
@@ -70,6 +70,9 @@ func (rqs *rawQueryService) RunSQLDraft(ctx context.Context, draft *interfaces.S
 		return sqlBuilderQueryInvalid(ctx, "SQL view draft is required")
 	}
 	probe := draft.Probe
+	if probe != nil {
+		defer closePreparedSQL(ctx, probe)
+	}
 	if err := requireSQLExecutionSources(ctx, probe); err != nil {
 		return err
 	}
@@ -82,11 +85,10 @@ func (rqs *rawQueryService) RunSQLDraft(ctx context.Context, draft *interfaces.S
 			WithErrorDetails("logical view service is unavailable")
 	}
 
-	execution := *probe
-	if err := rqs.prepareSQLViewConnector(ctx, &execution); err != nil {
-		return err
+	if err := rqs.ensureSQLTableConnector(ctx, probe); err != nil {
+		return sqlSourceReadError(ctx, err)
 	}
-	defer closePreparedSQL(ctx, &execution)
+	execution := *probe
 
 	probeResult, probeErr := rqs.executeSQLDraftStatement(ctx, execution)
 	followUp, err := service.ApplySQLViewProbe(ctx, draft, probeResult, probeErr)
@@ -447,7 +449,8 @@ func (rqs *rawQueryService) prepareSQLViewCursor(ctx context.Context, session *i
 	if err := rqs.ensureQueryConnectorAvailable(ctx, catalog); err != nil {
 		return nil, nil, nil, err
 	}
-	if err := service.ValidateSQLCursorSources(ctx, direct, session.ViewCursorBinding, catalog); err != nil {
+	conn, _ := session.ReadConnector.(interfaces.TableConnector)
+	if err := service.ValidateSQLCursorSources(ctx, direct, session.ViewCursorBinding, catalog, conn); err != nil {
 		return nil, nil, nil, sqlSourceReadError(ctx, err)
 	}
 	return catalog, direct, warnings, nil
@@ -560,7 +563,7 @@ func (rqs *rawQueryService) checkSameDataSource(ctx context.Context,
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	catalog, err := rqs.catalogForQueryResources(ctx, resources, false)
+	catalog, err := rqs.catalogForQueryResources(ctx, resources)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -681,37 +684,13 @@ func bindSQLTableMetadata(table *sb.Table, resource *interfaces.Resource) {
 	}
 }
 
-func (rqs *rawQueryService) createSQLTableConnector(ctx context.Context, catalog *interfaces.Catalog) (interfaces.TableConnector, error) {
-	instance, err := rqs.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
-	if err != nil {
-		if errors.Is(err, factory.ErrConnectorUnavailable) {
-			return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, verrors.VegaBackend_Resource_InternalError).
-				WithErrorDetails("source connector is unavailable")
-		}
-		return nil, connectorInitializationError(ctx, err)
+func (rqs *rawQueryService) ensureSQLTableConnector(ctx context.Context, prepared *interfaces.PreparedSQLQuery) error {
+	if prepared.Conn != nil {
+		return nil
 	}
-	conn, ok := instance.(interfaces.TableConnector)
-	if !ok {
-		if instance != nil {
-			_ = instance.Close(ctx)
-		}
-		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
-			WithErrorDetails("source connector is not a table connector")
-	}
-	return conn, nil
-}
-
-func (rqs *rawQueryService) prepareSQLViewConnector(ctx context.Context, prepared *interfaces.PreparedSQLQuery) error {
-	catalog, err := rqs.cs.PrepareCatalogForExecution(ctx, prepared.Catalog)
-	if err != nil {
-		return sqlSourceReadError(ctx, err)
-	}
-	connector, err := rqs.createSQLTableConnector(ctx, catalog)
-	if err != nil {
-		return sqlSourceReadError(ctx, err)
-	}
-	prepared.Conn = connector
-	return nil
+	var err error
+	prepared.Conn, err = rqs.cs.PrepareTableConnectorForExecution(ctx, prepared.Catalog)
+	return sqlTableConnectorPreparationError(ctx, err)
 }
 
 // executeSQLBuilder 将读取窗口合并到临时查询根节点，保留基础 Builder 的逻辑 LIMIT 和排序。

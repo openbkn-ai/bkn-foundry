@@ -9,11 +9,25 @@ package table
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
+
+// ApplyResultField 用已确认的时间投影字段补充结果列类型和精度，列名沿用驱动返回值。
+func ApplyResultField(column *interfaces.ColumnInfo, field *interfaces.Property) {
+	if field.Type != "" {
+		column.Type = field.Type
+	}
+	if field.OriginalType != "" && !strings.EqualFold(column.NativeType, field.OriginalType) {
+		column.NativeType = field.OriginalType
+	}
+	if precision, ok := common.NumberAsInt64(field.Attributes["datetime_precision"]); ok && precision >= 0 && precision <= 9 {
+		column.DatetimePrecision = new(int(precision))
+	}
+}
 
 // PrepareQueryRowOptions 按最终投影准备列下标。sourceColumns 为投影覆盖前的驱动列，省略时沿用 columns。
 func PrepareQueryRowOptions(columns, sourceColumns []interfaces.ColumnInfo, options interfaces.QueryRowOptions,

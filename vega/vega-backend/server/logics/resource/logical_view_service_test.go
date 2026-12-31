@@ -111,7 +111,7 @@ func (*prepareViewService) ValidateSQLCursor(context.Context, []*interfaces.Reso
 	return errors.New("SQL cursor validation is not expected")
 }
 
-func (*prepareViewService) ValidateSQLCursorSources(context.Context, []*interfaces.Resource, any, *interfaces.Catalog) error {
+func (*prepareViewService) ValidateSQLCursorSources(context.Context, []*interfaces.Resource, any, *interfaces.Catalog, interfaces.TableConnector) error {
 	return errors.New("SQL cursor source validation is not expected")
 }
 

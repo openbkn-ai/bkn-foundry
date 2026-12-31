@@ -6,6 +6,7 @@ package binding
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,304 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/compiler"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
+
+type functionTypeTestConnector struct{ interfaces.TableConnector }
+
+func (functionTypeTestConnector) SQLFunctionReturnType(function *sb.Function) sb.CastType {
+	if function.Name == "STR_TO_DATE" {
+		return sb.CastDateTime
+	}
+	return ""
+}
+
+func TestBindFilterNativeTypeCandidates(t *testing.T) {
+	column := &sb.Column{Qualifier: "view", Name: "recorded_at"}
+	literal := &sb.TemporalLiteral{
+		Time:              time.Date(2026, 8, 13, 9, 30, 0, 123456789, time.UTC),
+		FractionDigits:    9,
+		Inline:            true,
+		OffsetText:        "2026-08-13T09:30:00.123456789Z",
+		TargetNativeType:  "datetime",
+		TargetNativeTypes: []string{"datetime"},
+	}
+
+	t.Run("binds nested comparisons without changing shared operands", func(t *testing.T) {
+		candidates := []string{"timestamp_ns", "datetime(6)"}
+		otherCandidates := []string{"datetime(3)"}
+		equal := &sb.Eq{Left: column, Right: literal}
+		reversed := &sb.Gt{Left: literal, Right: column}
+		membership := &sb.In{Expr: column, Values: []sb.SqlNode{literal, literal}}
+		between := &sb.Between{Expr: column, Lower: literal, Upper: literal}
+		other := &sb.NotEq{Left: &sb.Column{Name: "checked_at"}, Right: literal}
+		predicate := &sb.And{equal, &sb.Or{reversed, membership}, &sb.Not{Expr: between}, other}
+
+		BindFilterNativeTypeCandidates(predicate, map[string][]string{"recorded_at": candidates, "checked_at": otherCandidates})
+
+		want := *literal
+		want.ComparisonNativeTypeCandidates = slices.Clone(candidates)
+		candidates[0] = "changed"
+		for _, bound := range []sb.SqlNode{equal.Right, reversed.Left, membership.Values[0], membership.Values[1], between.Lower, between.Upper} {
+			assert.Equal(t, &want, bound)
+			assert.NotSame(t, literal, bound)
+		}
+		want.ComparisonNativeTypeCandidates = otherCandidates
+		assert.Equal(t, &want, other.Right)
+		assert.Empty(t, literal.ComparisonNativeTypeCandidates)
+		assert.Same(t, column, reversed.Right)
+	})
+
+	t.Run("skips unsupported operands and missing candidates", func(t *testing.T) {
+		timeOnly := &sb.TemporalLiteral{TimeOnly: true}
+		param := &sb.Param{Value: literal.Time}
+		untargeted := &sb.Eq{Left: &sb.Column{Name: "unpublished"}, Right: literal}
+		unsupported := &sb.Eq{Left: &sb.Function{Name: "TRUNC", Args: []sb.SqlNode{column}}, Right: literal}
+		membership := &sb.In{Expr: column, Values: []sb.SqlNode{timeOnly, param}}
+		predicate := &sb.And{nil, untargeted, unsupported, membership}
+
+		BindFilterNativeTypeCandidates(nil, map[string][]string{"recorded_at": {"timestamp_ns"}})
+		BindFilterNativeTypeCandidates(predicate, nil)
+		BindFilterNativeTypeCandidates(predicate, map[string][]string{"recorded_at": {"timestamp_ns"}})
+
+		assert.Same(t, literal, untargeted.Right)
+		assert.Same(t, literal, unsupported.Right)
+		assert.Same(t, timeOnly, membership.Values[0])
+		assert.Same(t, param, membership.Values[1])
+	})
+}
+
+func TestBindColumnsTemporalExpressionsWithoutTimestampNS(t *testing.T) {
+	resources := map[string]*interfaces.Resource{"events": {
+		Category: interfaces.ResourceCategoryTable,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "observed", Type: interfaces.DataType_Datetime, OriginalType: "datetime"},
+			{Name: "label", Type: interfaces.DataType_String, OriginalType: "varchar"},
+		},
+	}}
+	for _, tc := range []struct{ expression, nativeType string }{
+		{"STR_TO_DATE(label, '%Y-%m-%d')", ""},
+		{"NULLIF(observed, NULL)", "datetime"},
+		{"CASE WHEN label IS NULL THEN observed ELSE NULL END", "datetime"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			query := mustParse(t, "SELECT "+tc.expression+" AS at FROM {{events}} WHERE "+tc.expression+" = '2026-08-13'")
+			require.NoError(t, BindColumnsWithConnector(query, resources, functionTypeTestConnector{}))
+			literal, ok := query.WherePart[0].(*sb.Eq).Right.(*sb.TemporalLiteral)
+			require.True(t, ok, "comparison should be bound as a temporal literal")
+			assert.True(t, literal.DateOnly)
+			assert.Empty(t, literal.ComparisonNativeTypeCandidates)
+			assert.Equal(t, tc.nativeType, query.OutputNativeTypes["at"])
+			assert.Empty(t, query.OutputNativeTypeCandidates)
+		})
+	}
+}
+
+func TestBindColumnsPreservesNativeTypeHintsForOrdinaryDates(t *testing.T) {
+	resources := map[string]*interfaces.Resource{"events": {
+		Category: interfaces.ResourceCategoryTable,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "observed", Type: interfaces.DataType_Datetime, OriginalType: "datetime(6)"},
+			{Name: "fallback", Type: interfaces.DataType_Date, OriginalType: "date"},
+		},
+	}}
+	query := mustParse(t, "SELECT observed AS direct, COALESCE(observed, fallback) AS combined FROM {{events}} "+
+		"WHERE COALESCE(observed, fallback) = '2026-08-13'")
+	require.NoError(t, BindColumns(query, resources))
+	assert.Equal(t, map[string]string{"direct": "datetime(6)"}, query.OutputNativeTypes)
+	want := []string{"date", "datetime(6)"}
+	assert.Equal(t, map[string][]string{"combined": want}, query.OutputNativeTypeCandidates)
+	literal, ok := query.WherePart[0].(*sb.Eq).Right.(*sb.TemporalLiteral)
+	require.True(t, ok)
+	assert.Equal(t, want, literal.ComparisonNativeTypeCandidates)
+}
+
+func TestBindColumnsOutputNativeTypes(t *testing.T) {
+	resources := map[string]*interfaces.Resource{"events": {
+		Category: interfaces.ResourceCategoryTable,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "observed", OriginalName: "event_time", Type: interfaces.DataType_Datetime, OriginalType: "timestamp_ns"},
+			{Name: "plain", Type: interfaces.DataType_Datetime, OriginalType: "datetime"},
+			{Name: "untyped", Type: interfaces.DataType_Datetime},
+			{Name: "label", Type: interfaces.DataType_String, OriginalType: "varchar"},
+		},
+	}}
+	for _, tc := range []struct {
+		name string
+		sql  string
+		want map[string]string
+	}{
+		{
+			name: "direct alias alongside text and explicit cast",
+			sql:  "SELECT observed AS at, label, CAST(observed AS CHAR) AS text_at FROM {{events}}",
+			want: map[string]string{"at": "timestamp_ns"},
+		},
+		{
+			name: "qualified star uses public column names",
+			sql:  "SELECT e.* FROM {{events}} e",
+			want: map[string]string{"observed": "timestamp_ns", "plain": "datetime"},
+		},
+		{
+			name: "aggregate preserves the source type through a subquery",
+			sql:  "SELECT MIN(q.at) AS earliest, MAX(q.at) AS latest FROM (SELECT observed AS at FROM {{events}}) q",
+			want: map[string]string{"earliest": "timestamp_ns", "latest": "timestamp_ns"},
+		},
+		{
+			name: "coalesce and ifnull preserve an unambiguous output type",
+			sql:  "SELECT COALESCE(observed, NULL) AS at, IFNULL(observed, observed) AS fallback FROM {{events}}",
+			want: map[string]string{"at": "timestamp_ns", "fallback": "timestamp_ns"},
+		},
+		{
+			name: "coalesce leaves mixed types to the dialect and non-temporal inputs to the source",
+			sql:  "SELECT COALESCE(observed, plain) AS mixed, IFNULL(observed, label) AS unknown FROM {{events}}",
+		},
+		{
+			name: "nullif inherits the first argument type",
+			sql:  "SELECT NULLIF(observed, plain) AS at, NULLIF(label, observed) AS text_at FROM {{events}}",
+			want: map[string]string{"at": "timestamp_ns"},
+		},
+		{
+			name: "case merges only its result expressions",
+			sql: "SELECT CASE label WHEN 'visible' THEN observed END AS implicit_null, " +
+				"CASE WHEN label = 'visible' THEN observed ELSE NULL END AS explicit_null, " +
+				"CASE WHEN label = 'visible' THEN observed ELSE CAST(observed AS CHAR) END AS mixed_text FROM {{events}}",
+			want: map[string]string{"implicit_null": "timestamp_ns", "explicit_null": "timestamp_ns"},
+		},
+		{
+			name: "union preserves identical types and null branches",
+			sql:  "SELECT NULL AS at FROM {{events}} UNION ALL SELECT observed FROM {{events}} UNION ALL SELECT observed FROM {{events}}",
+			want: map[string]string{"at": "timestamp_ns"},
+		},
+		{
+			name: "union preserves types across null-only branch expressions",
+			sql: "SELECT COALESCE(NULL, NULL) AS at FROM {{events}} UNION ALL SELECT IFNULL(NULL, NULL) FROM {{events}} " +
+				"UNION ALL SELECT CASE WHEN label = 'visible' THEN NULL END FROM {{events}} UNION ALL SELECT observed FROM {{events}}",
+			want: map[string]string{"at": "timestamp_ns"},
+		},
+		{
+			name: "mixed datetime types do not inherit the first branch type",
+			sql:  "SELECT q.at FROM (SELECT observed AS at FROM {{events}} UNION ALL SELECT plain FROM {{events}}) q",
+		},
+		{
+			name: "string branch clears the hint through a nested union",
+			sql:  "SELECT NULL AS at FROM {{events}} UNION ALL SELECT observed FROM {{events}} UNION ALL SELECT label FROM {{events}}",
+		},
+		{
+			name: "duplicate output names have no type hint",
+			sql:  "SELECT observed AS at, label AS at FROM {{events}}",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := mustParse(t, tc.sql)
+			require.NoError(t, BindColumns(query, resources))
+			if len(tc.want) == 0 {
+				assert.Empty(t, query.OutputNativeTypes)
+				return
+			}
+			assert.Equal(t, tc.want, query.OutputNativeTypes)
+		})
+	}
+	t.Run("failed binding clears previous hints", func(t *testing.T) {
+		query := mustParse(t, "SELECT observed FROM {{events}} WHERE absent = 0")
+		query.OutputNativeTypes = map[string]string{"observed": "timestamp_ns"}
+		query.OutputNativeTypeCandidates = map[string][]string{"mixed": {"datetime", "timestamp_ns"}}
+		require.Error(t, BindColumns(query, resources))
+		assert.Empty(t, query.OutputNativeTypes)
+		assert.Empty(t, query.OutputNativeTypeCandidates)
+	})
+	for _, tc := range []struct{ name, first, second, expr string }{
+		{"mixed union with datetime first", "plain", "observed", "u.at"},
+		{"mixed union with timestamp_ns first", "observed", "plain", "u.at"},
+		{"coalesce around a mixed union", "plain", "observed", "COALESCE(NULL, u.at)"},
+		{"coalesce around a mixed union with a typed fallback", "plain", "observed", "COALESCE(u.at, CAST('2020-01-01' AS DATETIME(6)))"},
+		{"ifnull around a mixed union", "plain", "observed", "IFNULL(u.at, u.at)"},
+		{"nullif around a mixed union", "plain", "observed", "NULLIF(u.at, NULL)"},
+		{"case around a mixed union", "plain", "observed", "CASE WHEN u.at IS NOT NULL THEN u.at ELSE NULL END"},
+		{"explicit cast in a union branch", "CAST(plain AS DATETIME(6))", "observed", "u.at"},
+		{"explicit cast inside a coalesce in a union branch", "COALESCE(CAST(plain AS DATETIME(6)), NULL)", "observed", "u.at"},
+		{"current timestamp in a union branch", "CURRENT_TIMESTAMP", "observed", "u.at"},
+		{"now with precision in a union branch", "NOW(6)", "observed", "u.at"},
+		{"current timestamp in a case branch", "observed", "observed", "CASE WHEN u.at IS NOT NULL THEN u.at ELSE CURRENT_TIMESTAMP END"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := mustParse(t, "SELECT "+tc.expr+" AS output_at FROM (SELECT "+tc.first+" AS at FROM {{events}} UNION ALL SELECT "+
+				tc.second+" FROM {{events}} UNION ALL SELECT NULL FROM {{events}}) u WHERE "+tc.expr+" = '2026-08-13 09:30:00.123456789'")
+			require.NoError(t, BindColumns(query, resources))
+			literal, ok := query.WherePart[0].(*sb.Eq).Right.(*sb.TemporalLiteral)
+			require.True(t, ok)
+			assert.Equal(t, []string{"datetime", "timestamp_ns"}, literal.ComparisonNativeTypeCandidates)
+			assert.Equal(t, 123456789, literal.Time.Nanosecond())
+			assert.Empty(t, query.OutputNativeTypes)
+			assert.Equal(t, map[string][]string{"output_at": {"datetime", "timestamp_ns"}}, query.OutputNativeTypeCandidates)
+		})
+	}
+	t.Run("date functions and DATE cast have the same union candidates", func(t *testing.T) {
+		for _, branch := range []string{"DATE(plain)", "CAST(plain AS DATE)", "CURDATE()"} {
+			query := mustParse(t, "SELECT q.at FROM (SELECT "+branch+" AS at FROM {{events}} UNION ALL SELECT observed FROM {{events}}) q "+
+				"WHERE q.at = '2026-08-13 09:30:00.123456789'")
+			require.NoError(t, BindColumns(query, resources))
+			literal, ok := query.WherePart[0].(*sb.Eq).Right.(*sb.TemporalLiteral)
+			require.True(t, ok)
+			assert.Equal(t, []string{"date", "timestamp_ns"}, literal.ComparisonNativeTypeCandidates)
+			assert.Equal(t, map[string][]string{"at": {"date", "timestamp_ns"}}, query.OutputNativeTypeCandidates)
+		}
+	})
+	for _, tc := range []struct {
+		name, sql  string
+		textResult bool
+	}{
+		{name: "literal date format", sql: "SELECT STR_TO_DATE(label, '%Y-%m-%d %%H') AS at FROM {{events}} UNION ALL SELECT observed FROM {{events}}"},
+		{name: "literal datetime format", sql: "SELECT STR_TO_DATE(label, '%Y-%m-%d %H:%i:%s') AS at FROM {{events}} UNION ALL SELECT observed FROM {{events}}"},
+		{name: "calculated format", sql: "SELECT STR_TO_DATE(label, CONCAT('%Y-%m-', '%d')) AS at FROM {{events}} UNION ALL SELECT observed FROM {{events}}"},
+		{name: "nested union with day of year", sql: "SELECT observed AS at FROM {{events}} UNION ALL SELECT STR_TO_DATE(label, '%Y-%j') FROM {{events}} UNION ALL SELECT plain FROM {{events}}"},
+		{name: "format column in case", sql: "SELECT CASE WHEN label IS NULL THEN observed ELSE STR_TO_DATE(label, label) END AS at FROM {{events}}"},
+		{name: "time format in coalesce", sql: "SELECT COALESCE(STR_TO_DATE(label, '%H:%i:%s'), NULL, observed) AS at FROM {{events}}"},
+		{name: "cast to text", sql: "SELECT CAST(STR_TO_DATE(label, '%Y-%m-%d') AS CHAR) AS at FROM {{events}} UNION ALL SELECT observed FROM {{events}}", textResult: true},
+	} {
+		t.Run("dialect return type for "+tc.name, func(t *testing.T) {
+			query := mustParse(t, "SELECT u.at FROM ("+tc.sql+") u WHERE u.at = '2026-08-13 09:30:00.123456789'")
+			require.NoError(t, BindColumnsWithConnector(query, resources, functionTypeTestConnector{}))
+			assert.Empty(t, query.OutputNativeTypes)
+			if tc.textResult {
+				assert.Empty(t, query.OutputNativeTypeCandidates)
+				return
+			}
+			want := []string{"datetime", "timestamp_ns"}
+			assert.Equal(t, map[string][]string{"at": want}, query.OutputNativeTypeCandidates)
+			literal, ok := query.WherePart[0].(*sb.Eq).Right.(*sb.TemporalLiteral)
+			require.True(t, ok)
+			assert.Equal(t, want, literal.ComparisonNativeTypeCandidates)
+		})
+	}
+	t.Run("dynamic function type is left to the source without a dialect resolver", func(t *testing.T) {
+		query := mustParse(t, "SELECT at FROM (SELECT STR_TO_DATE(label, label) AS at FROM {{events}} "+
+			"UNION ALL SELECT observed FROM {{events}}) u WHERE at = '2026-08-13 09:30:00.123456789'")
+		require.NoError(t, BindColumns(query, resources))
+		assert.Empty(t, query.OutputNativeTypes)
+		assert.Empty(t, query.OutputNativeTypeCandidates)
+		assert.IsType(t, &sb.Literal{}, query.WherePart[0].(*sb.Eq).Right)
+	})
+	t.Run("mixed coalesce keeps only verified temporal candidates", func(t *testing.T) {
+		query := mustParse(t, "SELECT COALESCE(observed, plain) AS result, "+
+			"IFNULL(plain, observed) AS reversed, COALESCE(observed, label) AS with_text, "+
+			"COALESCE(observed, NOW()) AS with_now, COALESCE(observed, untyped) AS unknown_type "+
+			"FROM {{events}} WHERE COALESCE(observed, plain) = '2026-08-13 09:30:00.123456789'")
+		require.NoError(t, BindColumns(query, resources))
+		literal, ok := query.WherePart[0].(*sb.Eq).Right.(*sb.TemporalLiteral)
+		require.True(t, ok)
+		assert.Equal(t, []string{"datetime", "timestamp_ns"}, literal.ComparisonNativeTypeCandidates)
+		assert.Empty(t, query.OutputNativeTypes)
+		assert.Equal(t, map[string][]string{
+			"result": {"datetime", "timestamp_ns"}, "reversed": {"datetime", "timestamp_ns"},
+			"with_now": {"datetime", "timestamp_ns"},
+		}, query.OutputNativeTypeCandidates)
+	})
+	t.Run("duplicate output names clear mixed union hints", func(t *testing.T) {
+		query := mustParse(t, "SELECT u.at AS duplicate, 'text' AS duplicate FROM "+
+			"(SELECT plain AS at FROM {{events}} UNION ALL SELECT observed FROM {{events}}) u")
+		require.NoError(t, BindColumns(query, resources))
+		assert.Empty(t, query.OutputNativeTypes)
+		assert.Empty(t, query.OutputNativeTypeCandidates)
+	})
+}
 
 func TestBindColumnsPreservesNativeTemporalPredicates(t *testing.T) {
 	resources := map[string]*interfaces.Resource{"events": {
@@ -440,13 +739,13 @@ func TestBindCalendarParameters(t *testing.T) {
 		},
 	}}
 	for _, tc := range []struct {
-		subject, target string
-		candidates      []string
+		subject, target              string
+		targetTypes, comparisonTypes []string
 	}{
-		{"observed", "datetimeoffset(7)", nil},
-		{"IFNULL(observed, fallback)", "datetimeoffset(7)", nil},
-		{"COALESCE(observed, local_time)", "", []string{"datetimeoffset(7)", "datetime2(7)"}},
-		{"MAX(observed)", "datetimeoffset(7)", nil},
+		{"observed", "datetimeoffset(7)", nil, nil},
+		{"IFNULL(observed, fallback)", "datetimeoffset(7)", nil, []string{"DATETIMEOFFSET(3)", "datetimeoffset(7)"}},
+		{"COALESCE(observed, local_time)", "", []string{"datetimeoffset(7)", "datetime2(7)"}, []string{"datetime2(7)", "datetimeoffset(7)"}},
+		{"MAX(observed)", "datetimeoffset(7)", nil, nil},
 	} {
 		t.Run(tc.subject, func(t *testing.T) {
 			query := mustParse(t, "SELECT observed FROM {{events}} WHERE "+tc.subject+" >= '2026-08-13T02:12:30.123456789Z'")
@@ -456,7 +755,8 @@ func TestBindCalendarParameters(t *testing.T) {
 			require.NoError(t, BindColumns(query, resources))
 			want := temporalTestLiteral(t, "2026-08-13T10:12:30.123456789", "Asia/Shanghai")
 			want.TargetNativeType = tc.target
-			want.TargetNativeTypes = tc.candidates
+			want.TargetNativeTypes = tc.targetTypes
+			want.ComparisonNativeTypeCandidates = tc.comparisonTypes
 			assert.Equal(t, want, condition.Right)
 		})
 	}

@@ -178,7 +178,7 @@ func (rqs *rawQueryService) continueOpenSearch(ctx context.Context, session *int
 		}
 	}
 
-	catalog, err := rqs.catalogForQueryResources(queryCtx, resources, false)
+	catalog, err := rqs.catalogForQueryResources(queryCtx, resources)
 	if err != nil {
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, resourceIDs)

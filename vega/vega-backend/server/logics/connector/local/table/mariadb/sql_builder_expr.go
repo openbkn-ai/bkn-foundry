@@ -14,6 +14,11 @@ import (
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 )
 
+// SQLFunctionReturnType leaves function type inference to MariaDB or MySQL.
+func (*MariaDBConnector) SQLFunctionReturnType(*sb.Function) sb.CastType {
+	return ""
+}
+
 func columnSql(c sb.Column) (string, []any, error) {
 	name, err := quoteIdentifier(c.Name)
 	if err != nil {

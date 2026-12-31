@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
@@ -50,7 +51,7 @@ type tableReadSession struct {
 }
 
 // OpenReadSession 保存查询并开启可选读事务。结构化查询可以提供方言确定的完整投影。
-// 未提供显式投影时使用资源字段生成已知列，表达式列使用驱动报告的类型。
+// 未提供显式投影的结构化查询使用资源字段生成已知列。原生 SQL 可提供部分列的类型提示，其余列沿用驱动类型。
 // 调用方提供事务和查询的执行上下文，并负责让其在需要跨页时保持有效。
 func OpenReadSession(ctx context.Context, connector tableSessionConnector, query SQLStatement,
 	count *SQLStatement, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams,
@@ -66,6 +67,7 @@ func OpenReadSession(ctx context.Context, connector tableSessionConnector, query
 		timeout:   timeout,
 		scanOptions: interfaces.QueryRowOptions{
 			RawSQL: params == nil,
+			Fields: resultFields,
 		},
 	}
 
@@ -78,7 +80,6 @@ func OpenReadSession(ctx context.Context, connector tableSessionConnector, query
 	if params != nil {
 		session.detailQuery = isDetailQuery(params)
 		session.declaredProjection = resultFields != nil
-		session.scanOptions.Fields = resultFields
 		if resultFields == nil {
 			session.scanOptions.Fields = StructuredResultFields(resource, params)
 		}
@@ -250,8 +251,12 @@ func (s *tableReadSession) openRows(ctx context.Context) error {
 		if field == nil && s.declaredProjection {
 			return errors.New("unexpected structured projection column")
 		}
-		if field != nil && field.Type != "" {
-			s.columns[i].Type = field.Type
+		if field != nil {
+			if (s.scanOptions.RawSQL || s.declaredProjection) && strings.EqualFold(field.OriginalType, "timestamp_ns") {
+				ApplyResultField(&s.columns[i], field)
+			} else if field.Type != "" {
+				s.columns[i].Type = field.Type
+			}
 			if s.detailQuery && (field.Type == interfaces.DataType_Json ||
 				field.Type == interfaces.DataType_Binary && s.scanOptions.BinaryMode == nil) {
 				s.normalizeColumns = append(s.normalizeColumns, i)
@@ -295,7 +300,7 @@ func (s *tableReadSession) Close() error {
 	return errors.Join(rowsErr, txErr)
 }
 
-// DescribeSQLRows 返回源端类型和 Vega 类型，并检查列名是否唯一。
+// DescribeSQLRows 返回源端类型、Vega 类型和驱动报告的精度，并检查列名是否唯一。
 func DescribeSQLRows(rows *sql.Rows, connector interfaces.TableConnector) ([]interfaces.ColumnInfo, error) {
 	types, err := rows.ColumnTypes()
 	if err != nil {
@@ -315,10 +320,17 @@ func DescribeSQLRows(rows *sql.Rows, connector interfaces.TableConnector) ([]int
 			NativeType: nativeType,
 			WallClock:  connector.IsWallClockType(nativeType),
 		}
-		if columns[i].Type == interfaces.DataType_Decimal {
+		switch columns[i].Type {
+		case interfaces.DataType_Decimal:
 			precision, scale, ok := connector.DecimalSize(column)
 			if ok && precision > 0 && precision <= math.MaxInt && scale >= math.MinInt && scale <= math.MaxInt {
 				columns[i].NumPrecision, columns[i].NumScale = int(precision), int(scale)
+			}
+		case interfaces.DataType_Datetime, interfaces.DataType_Timestamp, interfaces.DataType_Time:
+			// 支持时间精度的驱动通过 scale 返回小数秒位数。
+			_, scale, ok := column.DecimalSize()
+			if ok && scale >= 0 && scale <= 9 {
+				columns[i].DatetimePrecision = new(int(scale))
 			}
 		}
 	}
