@@ -277,6 +277,37 @@ async def test_work_started_on_a_page_is_added_once_and_merged_with_its_notifica
 
 
 @assistant_test
+async def test_a_reminder_that_was_closed_waits_no_more(client, patch):
+    patch.setattr(config, "BKN_NOTIFY_URL", "http://notify")
+    kind = registry.NotificationKind("paid.waits", "test.work", "needs_attention", lambda told: {"id": told["link"]})
+    registry.add_notification_kinds([kind], paid=True)
+    now = datetime.now(timezone.utc).isoformat()
+
+    async def call_(self, method, url, **kwargs):
+        return {"entries": [
+            {"kind": "paid.waits", "created_at": now, "fallback_title": id_, "link": id_, "closed_at": closed}
+            for id_, closed in (("open", None), ("over", now))
+        ]}
+
+    patch.setattr(registry.TaskContext, "call", call_)
+    try:
+        assert [t["title"] for t in (await client.get("/tasks"))["entries"]] == ["open"]
+        assert (await client.get("/tasks/summary"))["needs_attention"] == 1
+    finally:
+        registry.reset_paid()
+
+
+def test_what_waits_is_counted_by_the_bell_and_reaches_the_channels_for_todos(monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify, "_later", lambda path, body: sent.append(body))
+    notify.publish(notify.APPROVAL_PENDING, "a1", ["u1"], "Waiting", todo=True)
+    notify.publish(notify.GROUP_FINISHED, "g1", ["u1"], "Ended")
+    assert [body.get("channels") for body in sent] == [["email", "feishu"], None]
+    # The bell leaves out todo reminders, and nothing else in the top bar counts these.
+    assert not any("todo_reminder" in body for body in sent)
+
+
+@assistant_test
 async def test_what_cannot_be_started_here_is_said_and_starts_nothing(client, _):
     with adapter("test.page", level="L0", launch="page") as executor:
         client.script(

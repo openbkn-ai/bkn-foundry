@@ -356,6 +356,8 @@ async def _add_notified(account: Account, notifications: list[dict]) -> None:
         ref = kind.external_ref(told)
         if not ref or at < _now_ms() - _NOTIFIED_MS:
             continue
+        if kind.status == "needs_attention" and told.get("closed_at"):
+            continue  # What waited is over.
         await _add_found(
             account, kind.task_type, ref, title=told.get("fallback_title") or kind.task_type,
             state=registry.TaskState(status=kind.status, link=told.get("link")), at=at,
