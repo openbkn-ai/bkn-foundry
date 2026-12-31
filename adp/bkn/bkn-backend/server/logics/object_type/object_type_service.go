@@ -250,6 +250,9 @@ func (ots *objectTypeService) CreateObjectTypes(ctx context.Context, tx *sql.Tx,
 		}
 	}()
 
+	if err = refuseUnmadeDatasets(ctx, objectTypes...); err != nil {
+		return nil, err
+	}
 	currentTime := time.Now().UnixMilli()
 	storedKinds, err := ots.prepareSavedKinds(ctx, objectTypes, mode)
 	if err != nil {
@@ -1365,6 +1368,9 @@ func (ots *objectTypeService) updateObjectType(ctx context.Context, tx *sql.Tx,
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Update object type")
 	defer span.End()
 
+	if err := refuseUnmadeDatasets(ctx, objectType); err != nil {
+		return err
+	}
 	if err := permission.ValidateKNChildAuthorizationIDs(ctx, objectType.KNID, []string{objectType.OTID}); err != nil {
 		return err
 	}
@@ -1379,6 +1385,9 @@ func (ots *objectTypeService) updateObjectType(ctx context.Context, tx *sql.Tx,
 		objectType.KNID, objectType.OTID)
 	err = ots.ps.CheckPermission(ctx, resource, []string{interfaces.OPERATION_TYPE_MODIFY})
 	if err != nil {
+		return err
+	}
+	if err := ots.refuseBoundMeanwhile(ctx, tx, objectType); err != nil {
 		return err
 	}
 	var storedForKinds *interfaces.ObjectType

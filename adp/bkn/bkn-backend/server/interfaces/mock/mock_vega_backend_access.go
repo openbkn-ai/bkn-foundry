@@ -228,6 +228,21 @@ func (mr *MockVegaBackendAccessMockRecorder) GetResourcesByIDs(ctx, ids, isProxy
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetResourcesByIDs", reflect.TypeOf((*MockVegaBackendAccess)(nil).GetResourcesByIDs), ctx, ids, isProxyReq)
 }
 
+// HasResourceNamed mocks base method.
+func (m *MockVegaBackendAccess) HasResourceNamed(ctx context.Context, catalogID, name string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HasResourceNamed", ctx, catalogID, name)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HasResourceNamed indicates an expected call of HasResourceNamed.
+func (mr *MockVegaBackendAccessMockRecorder) HasResourceNamed(ctx, catalogID, name any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HasResourceNamed", reflect.TypeOf((*MockVegaBackendAccess)(nil).HasResourceNamed), ctx, catalogID, name)
+}
+
 // QueryResourceData mocks base method.
 func (m *MockVegaBackendAccess) QueryResourceData(ctx context.Context, resourceID string, params *interfaces.ResourceDataQueryParams, isProxyReq bool) (*interfaces.DatasetQueryResponse, error) {
 	m.ctrl.T.Helper()

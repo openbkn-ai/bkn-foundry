@@ -7,6 +7,9 @@
 package interfaces
 
 const (
+	// CatalogTypeLogical is a catalog that is no data source of its own; Datasets are kept in one.
+	CatalogTypeLogical = "logical"
+
 	// ResourceCategoryDataset is a resource whose data lives in its managed local index.
 	ResourceCategoryDataset = "dataset"
 	// ResourceCategoryAPI is a resource read through an HTTP API, paged by its paging rule.
@@ -46,6 +49,8 @@ type Property struct {
 	OriginalName string            `json:"original_name"`
 	Description  string            `json:"description"`
 	Features     []PropertyFeature `json:"features,omitempty"`
+	// Attributes are the settings of the field's type, such as the precision and scale of a decimal.
+	Attributes map[string]any `json:"attributes,omitempty"`
 	// Filterable is whether the resource data API accepts a condition on the field itself.
 	// vega-backend resolves a missing switch from the field type before returning a resource,
 	// so nil only means an older vega-backend that does not send it.

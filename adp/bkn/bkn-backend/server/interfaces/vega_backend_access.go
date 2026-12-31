@@ -90,6 +90,9 @@ type VegaBackendAccess interface {
 	// GetResourceSchema gets the minimal schema view after checking the exact operation.
 	GetResourceSchema(ctx context.Context, id, operation string, isProxyReq bool) (*VegaResource, error)
 
+	// HasResourceNamed reports whether a catalog has a resource of exactly this name that the caller may see.
+	HasResourceNamed(ctx context.Context, catalogID, name string) (bool, error)
+
 	// CreateResource creates a new resource
 	CreateResource(ctx context.Context, req *VegaResource) error
 

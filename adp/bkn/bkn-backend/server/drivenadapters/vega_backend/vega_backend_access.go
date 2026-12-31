@@ -101,14 +101,15 @@ func (vba *vegaBackendAccess) GetCatalogByID(ctx context.Context, id string) (*i
 	span.SetAttributes(attr.Key("catalog_id").String(id))
 	httpURL := vba.baseUrl + "/catalogs/" + url.PathEscape(id)
 	traceRequest(span, http.MethodGet, httpURL)
-	var catalog interfaces.Catalog
-	status, err := vba.call(ctx, span, "GetCatalogByID", false, func(headers map[string]string) (int, []byte, error) {
+	var found struct {
+		Entries []*interfaces.Catalog `json:"entries"`
+	}
+	if _, err := vba.call(ctx, span, "GetCatalogByID", false, func(headers map[string]string) (int, []byte, error) {
 		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, nil, headers)
-	}, &catalog, http.StatusOK, http.StatusNotFound)
-	if err != nil || status == http.StatusNotFound {
+	}, &found, http.StatusOK, http.StatusNotFound); err != nil || len(found.Entries) == 0 {
 		return nil, err
 	}
-	return &catalog, nil
+	return found.Entries[0], nil
 }
 
 func (vba *vegaBackendAccess) CreateCatalog(ctx context.Context, req *interfaces.CatalogRequest) (*interfaces.Catalog, error) {
@@ -273,7 +274,7 @@ func (vba *vegaBackendAccess) call(ctx context.Context, span trace.Span, name st
 	case *transportFailure:
 		return status, errors.New("vega dependency request failed")
 	case *interfaces.VegaRefusal:
-		return status, &interfaces.VegaStatusError{Operation: name, HTTPStatus: status}
+		return status, &interfaces.VegaStatusError{Operation: name, HTTPStatus: status, Details: refusalDetails(body)}
 	default:
 		return status, err
 	}
@@ -286,6 +287,21 @@ func (vba *vegaBackendAccess) call(ctx context.Context, span trace.Span, name st
 	}
 	oteltrace.AddHttpAttrs4Ok(span, status)
 	return status, nil
+}
+
+// refusalDetails is the reason in Vega's error answer, or empty when it gives none.
+func refusalDetails(body []byte) string {
+	var answer struct {
+		Details json.RawMessage `json:"error_details"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(answer.Details, &text) != nil {
+		return string(answer.Details)
+	}
+	return text
 }
 
 // read sends a resource read as `as` and decodes Vega's answer into out when
@@ -432,6 +448,30 @@ func dependencyKindForStatus(status int) interfaces.DependencyErrorKind {
 	default:
 		return interfaces.DependencyDownstreamError
 	}
+}
+
+// HasResourceNamed looks a name up in a catalog. Vega's name filter finds every name that contains
+// the given one, so the names are compared here.
+func (vba *vegaBackendAccess) HasResourceNamed(ctx context.Context, catalogID, name string) (bool, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Find resource by name")
+	defer span.End()
+	span.SetAttributes(attr.Key("catalog_id").String(catalogID))
+	httpURL := vba.resourceBaseURL(false)
+	traceRequest(span, http.MethodGet, httpURL)
+	var found resourceEntries
+	if _, err := vba.call(ctx, span, "HasResourceNamed", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, url.Values{
+			"catalog_id": []string{catalogID}, "name": []string{name}, "limit": []string{"-1"},
+		}, headers)
+	}, &found, http.StatusOK); err != nil {
+		return false, err
+	}
+	for _, resource := range found.Entries {
+		if resource.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (vba *vegaBackendAccess) CreateResource(ctx context.Context, req *interfaces.VegaResource) error {

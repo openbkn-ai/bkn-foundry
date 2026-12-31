@@ -56,6 +56,10 @@ func (vbs *vegaBackendService) GetResourceSchema(ctx context.Context, id, operat
 	return vbs.vba.GetResourceSchema(ctx, id, operation, isProxyReq)
 }
 
+func (vbs *vegaBackendService) HasResourceNamed(ctx context.Context, catalogID, name string) (bool, error) {
+	return vbs.vba.HasResourceNamed(ctx, catalogID, name)
+}
+
 func (vbs *vegaBackendService) CreateResource(ctx context.Context, req *interfaces.VegaResource) error {
 	return vbs.vba.CreateResource(ctx, req)
 }

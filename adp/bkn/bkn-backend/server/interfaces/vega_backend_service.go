@@ -23,6 +23,7 @@ type VegaBackendService interface {
 	GetResourceByID(ctx context.Context, id string) (*VegaResource, error)
 	GetResourcesByIDs(ctx context.Context, ids []string, isProxyReq bool) ([]*VegaResource, error)
 	GetResourceSchema(ctx context.Context, id, operation string, isProxyReq bool) (*VegaResource, error)
+	HasResourceNamed(ctx context.Context, catalogID, name string) (bool, error)
 	CreateResource(ctx context.Context, req *VegaResource) error
 	DeleteResource(ctx context.Context, id string) error
 

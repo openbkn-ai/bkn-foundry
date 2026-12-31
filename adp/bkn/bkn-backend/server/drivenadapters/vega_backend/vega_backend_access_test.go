@@ -1340,6 +1340,10 @@ func TestCatalogAndDocumentCallsKeepTheirContract(t *testing.T) {
 			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
 				return a.GetResourcesByIDs(ctx, []string{"r1", "r2"}, false)
 			}},
+		{"HasResourceNamed", "GET http://vega/resources?catalog_id=c1&limit=-1&name=orders", http.StatusOK, true, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return a.HasResourceNamed(ctx, "c1", "orders")
+			}},
 		{"CreateResource", "POST http://vega/resources", http.StatusCreated, true, false,
 			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
 				return nil, a.CreateResource(ctx, &interfaces.VegaResource{Name: "r"})
@@ -1399,5 +1403,50 @@ func TestCatalogAndDocumentCallsKeepTheirContract(t *testing.T) {
 				assert.NoError(t, err)
 			}
 		})
+	}
+}
+
+// Vega finds every name that contains the one asked for.
+func TestHasResourceNamedComparesWholeNames(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"entries":[{"name":"orders_2025"},{"name":"old orders"}],"total_count":2}`: false,
+		`{"entries":[{"name":"orders_2025"},{"name":"orders"}],"total_count":2}`:     true,
+		`{"entries":[],"total_count":0}`:                                             false,
+	} {
+		access := &vegaBackendAccess{httpClient: &cannedVega{status: http.StatusOK, body: body}, baseUrl: "http://vega"}
+		got, err := access.HasResourceNamed(resourceReadTestContext(t), "c1", "orders")
+		require.NoError(t, err)
+		assert.Equal(t, want, got, body)
+	}
+}
+
+// Vega answers a read by ID with a list, also for a single catalog.
+func TestGetCatalogByIDReadsTheCatalogInTheList(t *testing.T) {
+	access := &vegaBackendAccess{httpClient: &cannedVega{status: http.StatusOK,
+		body: `{"entries":[{"id":"c1","name":"Purchasing","type":"logical","enabled":true,"built_in":true}]}`}, baseUrl: "http://vega"}
+	catalog, err := access.GetCatalogByID(resourceReadTestContext(t), "c1")
+	require.NoError(t, err)
+	assert.Equal(t, &interfaces.Catalog{ID: "c1", Name: "Purchasing", Type: interfaces.CatalogTypeLogical, Enabled: true, Builtin: true}, catalog)
+
+	access.httpClient = &cannedVega{status: http.StatusOK, body: `{"entries":[]}`}
+	catalog, err = access.GetCatalogByID(resourceReadTestContext(t), "c1")
+	require.NoError(t, err)
+	assert.Nil(t, catalog)
+}
+
+// The caller of a write reads why Vega refused it; the error's own text stays free of Vega's answer.
+func TestVegaRefusalKeepsItsDetails(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"error_code":"VegaBackend.Resource.X","error_details":"duplicate display name"}`: "duplicate display name",
+		`{"error_details":{"field":"amount"}}`:                                             `{"field":"amount"}`,
+		`{"error_details":""}`:                                                             "",
+		`not JSON`:                                                                         "",
+	} {
+		access := &vegaBackendAccess{httpClient: &cannedVega{status: http.StatusBadRequest, body: body}, baseUrl: "http://vega"}
+		err := access.CreateResource(resourceReadTestContext(t), &interfaces.VegaResource{ID: "r1"})
+		var refusal *interfaces.VegaStatusError
+		require.ErrorAs(t, err, &refusal)
+		assert.Equal(t, want, refusal.Details, body)
+		assert.Equal(t, "CreateResource returned HTTP 400", err.Error())
 	}
 }

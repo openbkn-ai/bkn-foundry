@@ -243,6 +243,11 @@ type ResourceInfo struct {
 	ResultPath string `json:"result_path,omitempty" mapstructure:"result_path"`
 	// Statement is the read-only Cypher statement of a logic property whose type is cypher.
 	Statement string `json:"statement,omitempty" mapstructure:"statement"`
+	// CatalogID asks the save of an object type to make a Dataset named Name in this catalog and to
+	// bind the object type to it. It is read from requests only and never stored.
+	CatalogID string `json:"catalog_id,omitempty" mapstructure:"-"`
+	// NewDataset says that ID is a Dataset made for this save. It is neither read nor stored.
+	NewDataset bool `json:"-" mapstructure:"-"`
 }
 
 // Concept index ID format: kn_id + module_type + id + branch.

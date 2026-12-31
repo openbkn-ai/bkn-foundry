@@ -7,9 +7,11 @@ package driveradapters
 import (
 	"context"
 	"database/sql"
+	"slices"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/object_type"
 )
 
 func (r *restHandler) publishKNChildMutation(ctx context.Context, changes *interfaces.KN, mergeMode string,
@@ -48,6 +50,19 @@ func (r *restHandler) createConceptGroup(ctx context.Context, conceptGroup *inte
 
 func (r *restHandler) createObjectTypes(ctx context.Context, knID, branch string,
 	entries []*interfaces.ObjectType, mode string, strictMode bool) (ids []string, err error) {
+	if slices.ContainsFunc(entries, object_type.WantsNewDataset) {
+		finish, err := r.ots.CreateNewDatasets(ctx, entries, mode)
+		if err != nil {
+			return nil, err
+		}
+		ids, err = r.publishObjectTypes(ctx, knID, branch, entries, mode, strictMode)
+		return ids, finish(err)
+	}
+	return r.publishObjectTypes(ctx, knID, branch, entries, mode, strictMode)
+}
+
+func (r *restHandler) publishObjectTypes(ctx context.Context, knID, branch string,
+	entries []*interfaces.ObjectType, mode string, strictMode bool) (ids []string, err error) {
 	changes := &interfaces.KN{KNID: knID, Branch: branch, ObjectTypes: entries}
 	err = r.publishKNChildMutation(ctx, changes, mode, func(mutationCtx context.Context, tx *sql.Tx) error {
 		ids, err = r.ots.CreateObjectTypes(mutationCtx, tx, entries, mode, true, strictMode)
@@ -58,12 +73,18 @@ func (r *restHandler) createObjectTypes(ctx context.Context, knID, branch string
 
 func (r *restHandler) updateObjectType(ctx context.Context, objectType *interfaces.ObjectType,
 	strictMode bool) error {
-	changes := &interfaces.KN{
-		KNID: objectType.KNID, Branch: objectType.Branch, ObjectTypes: []*interfaces.ObjectType{objectType},
+	entries := []*interfaces.ObjectType{objectType}
+	finish := func(err error) error { return err }
+	if object_type.WantsNewDataset(objectType) {
+		var err error
+		if finish, err = r.ots.CreateNewDatasets(ctx, entries, interfaces.ImportMode_Overwrite); err != nil {
+			return err
+		}
 	}
-	return r.publishKNChildMutation(ctx, changes, interfaces.ImportMode_Overwrite, func(mutationCtx context.Context, tx *sql.Tx) error {
+	changes := &interfaces.KN{KNID: objectType.KNID, Branch: objectType.Branch, ObjectTypes: entries}
+	return finish(r.publishKNChildMutation(ctx, changes, interfaces.ImportMode_Overwrite, func(mutationCtx context.Context, tx *sql.Tx) error {
 		return r.ots.UpdateObjectType(mutationCtx, tx, objectType, strictMode)
-	})
+	}))
 }
 
 func (r *restHandler) deleteObjectTypes(ctx context.Context, knID, branch string, ids []string) error {
