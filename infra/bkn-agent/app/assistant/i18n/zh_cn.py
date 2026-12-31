@@ -147,7 +147,6 @@ MESSAGES = {
     "Allowed: ": "允许的范围：",
     "Also sent by: ": "提醒渠道：",
     "Expires: ": "到期：",
-    "Weekly budget: ": "每周预算：",
     ", later ones what is new since": "，之后从上次汇总起算",
     "Tells you after every run": "每次均通知",
     "Tells you only when it finds something or fails": "仅在发现问题或运行失败时通知",

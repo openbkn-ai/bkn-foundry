@@ -36,7 +36,6 @@ EXPIRY_NOTICE_MS = 7 * DAY_MS
 RESTORE_MS = DAY_MS
 MAX_OPTIMIZED_NETWORKS = 5
 MAX_FAILURES = 3
-WEEKLY_TOKENS = 500_000
 OPERATORS = {">=": operator.ge, ">": operator.gt, "<=": operator.le, "<": operator.lt}
 
 
@@ -196,7 +195,6 @@ class NewSchedule(_Times):
         None, description="goal: how the value is to compare. event: run when the value comes to compare so."
     )
     target: float | None = Field(None, description="With operator: the value to compare with.")
-    weekly_tokens: int = Field(WEEKLY_TOKENS, ge=1, description="goal: tokens a week.")
 
 
 def _edition_needed(edition: str) -> registry.Rejected:
@@ -384,7 +382,6 @@ async def prepare(account: Account, asked: NewSchedule) -> ScheduleRow:
         row.f_condition = {
             "name": watched.name, "params": params.model_dump(mode="json"), "operator": asked.operator,
             "target": asked.target, "last_value": reading.value, "last_text": reading.text, "checked_at": now,
-            "weekly_tokens": asked.weekly_tokens if asked.trigger == "goal" else None,
         }
         # An event is what is new from now on; a goal that is not met starts at once.
         row.f_cursor = {"mark": mark_of(row.f_condition, reading)} if asked.trigger == "event" else None
@@ -641,10 +638,6 @@ async def failed(row: ScheduleRow, reason: str) -> None:
         )))
 
 
-def week_of(row: ScheduleRow, at_ms: int) -> str:
-    return datetime.fromtimestamp(at_ms / 1000, ZoneInfo(row.f_timezone)).strftime("%G-%V")
-
-
 async def run_finished(task: AssistantTaskRow) -> None:
     """Told by app.assistant.background once a schedule's run ended, whatever the outcome."""
     async with db.SessionLocal() as session:
@@ -653,15 +646,10 @@ async def run_finished(task: AssistantTaskRow) -> None:
         return
     result = task.f_result or {}
     if row.f_trigger == "goal":
-        week, condition = week_of(row, _now_ms()), row.f_condition
-        spent = condition.get("week_tokens", 0) if condition.get("week") == week else 0
-        spent += (task.f_input_tokens or 0) + (task.f_output_tokens or 0)
-        change = {"week": week, "week_tokens": spent}
-        if task.f_status == "succeeded":
-            # The next look, at once, tells whether the run got the value closer.
-            change["judge"] = True
         row = await patch(
-            row.f_schedule_id, condition=change,
+            row.f_schedule_id,
+            # The next look, at once, tells whether the run got the value closer.
+            condition={"judge": True} if task.f_status == "succeeded" else None,
             **({"f_next_run_time": _now_ms()} if row.f_status == "active" else {}),
         )
     if row.f_status == "finished" and row.f_grant_id:  # The one run of a one-off schedule.
@@ -722,8 +710,7 @@ def out(row: ScheduleRow) -> dict:
         "scope": payload.get("scope"),
         "condition": {
             key: condition.get(key)
-            for key in ("name", "params", "operator", "target", "last_value", "last_text", "checked_at",
-                        "weekly_tokens", "week_tokens")
+            for key in ("name", "params", "operator", "target", "last_value", "last_text", "checked_at")
         } if condition else None,
         "next_run_time": row.f_next_run_time,
         "next_runs": next_runs(row),
