@@ -1,0 +1,17 @@
+{{- $origin := include "bkn-connect.accessOrigin" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  namespace: {{ .Release.Namespace }}
+data:
+  CONNECT_PORT: {{ .Values.service.ports.targetPort | toString | quote }}
+  CONNECT_KEYS_DIR: /etc/bkn-connect/keys
+  CONNECT_LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  CONNECT_PUBLIC_URL: {{ .Values.config.publicUrl | default $origin | quote }}
+  CONNECT_STUDIO_URL: {{ .Values.config.studioUrl | default (ternary (printf "%s/studio" $origin) "" (ne $origin "")) | quote }}
+  {{- $rds := .Values.depServices.rds }}
+  RDSHOST: {{ required "depServices.rds.host is required" $rds.host | quote }}
+  RDSPORT: {{ $rds.port | default 3306 | toString | quote }}
+  RDSUSER: {{ required "depServices.rds.user is required" $rds.user | quote }}
+  RDSDBNAME: {{ .Values.config.db.name | quote }}

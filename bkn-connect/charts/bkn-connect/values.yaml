@@ -1,0 +1,81 @@
+# Stateless: replicas share the database. An upgrade starts the new pod before
+# it stops the old one, so calls that need a credential are not interrupted.
+replicaCount: 1
+
+image:
+  registry: ghcr.io/openbkn-ai
+  repository: bkn-connect
+  tag: "__VERSION__"
+  pullPolicy: IfNotPresent
+  name: bkn-connect
+
+service:
+  type: ClusterIP
+  ports:
+    port: 8080
+    targetPort: 8080
+
+# Only the public API is routed; templates/service.yaml refuses other paths.
+# The internal API (/api/bkn-connect/in/v1) hands out credentials.
+ingress:
+  enabled: true
+  ingressClass: class-443
+  annotations: {}
+  paths:
+    - /api/bkn-connect/v1
+
+# Existing Secret with the keys. bkn-connect does not start without it, and the
+# chart does not create it: a new encryption key would leave every stored
+# credential unreadable, so keep the Secret and back it up with the database.
+#   secret-keys      <id>:<base64 of 32 bytes>, several separated by commas; the
+#                    first encrypts, all decrypt. The id is the first 8 hex
+#                    digits of the key's SHA-256. `python -m app.crypto` in the
+#                    image prints a new entry.
+#   <service id>     that calling service's keys, separated by commas, each at
+#                    least 32 characters; for example agent-operator-integration.
+# Keys are read at start: restart the Deployment after changing the Secret.
+keysSecret: bkn-connect-keys
+
+# Public address of the platform; the installer sets it. Without it, and
+# without publicUrl and studioUrl below, OAuth is not available.
+accessAddress:
+  scheme: https
+  host: ""
+  port: 443
+
+depServices:
+  # The tables live in the shared openbkn database and come from data-migrator.
+  rds:
+    host: mariadb-mariadb-master.resource.svc.cluster.local.
+    port: 3330
+    user: root
+    password: ""
+
+config:
+  db:
+    name: openbkn
+  # Override the addresses taken from accessAddress: of the gateway, for OAuth
+  # callbacks, and of Studio, for links to its pages.
+  publicUrl: ""
+  studioUrl: ""
+  logLevel: info
+
+# Default-deny ingress with an allow-list. Off by default, like bkn-safe's: a
+# list that misses a peer breaks calls. The gateway and the calling services
+# (agent-operator-integration) need port 8080.
+networkPolicy:
+  enabled: false
+  # NetworkPolicyIngressRule entries, verbatim.
+  ingress: []
+
+extraEnv: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+nodeSelector: {}

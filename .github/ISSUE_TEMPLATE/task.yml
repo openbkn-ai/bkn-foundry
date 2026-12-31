@@ -21,6 +21,7 @@ body:
         - bkn
         - bkn-safe
         - bkn-notify
+        - bkn-connect
         - context-loader
         - execution-factory
         - decision-agent

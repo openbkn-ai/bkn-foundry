@@ -1,0 +1,58 @@
+name: ci-bkn-connect
+
+# Lint, unit tests and chart checks for bkn-connect, plus the schema tests
+# against a real MariaDB: they compare the migration with the tables the code
+# uses. The image is built by release-bkn-connect.
+
+on:
+  pull_request:
+    paths:
+      - 'bkn-connect/**'
+      - 'migrations/bkn-connect/**'
+      - '.github/workflows/ci-bkn-connect.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-bkn-connect-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: bkn-connect
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: connect-ci-password
+          MARIADB_DATABASE: bkn_connect_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          pip install --require-hashes -r requirements.lock
+          pip install --require-hashes -r test-requirements.lock
+      - name: Lint
+        run: make lint
+      - name: Unit tests
+        run: make test
+      - name: Schema tests on MariaDB
+        env:
+          BKN_CONNECT_TEST_DSN: mysql+pymysql://root:connect-ci-password@127.0.0.1:3306/bkn_connect_test?charset=utf8mb4
+        run: make test-integration
+      - name: Chart
+        run: make test-chart

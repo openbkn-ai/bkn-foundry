@@ -24,6 +24,7 @@ jobs:
               'bkn':               { owner: 'kenlee1988',  label: 'bkn' },
               'bkn-safe':          { owner: 'sh00tg0a1',   label: 'bkn-safe' },
               'bkn-notify':        { owner: 'sh00tg0a1',   label: 'bkn-notify' },
+              'bkn-connect':       { owner: 'sh00tg0a1',   label: 'bkn-connect' },
               'context-loader':    { owner: 'criller',     label: 'context-loader' },
               'execution-factory': { owner: 'criller',     label: 'execution-factory' },
               'decision-agent':    { owner: 'guodawn',     label: 'decision-agent' },

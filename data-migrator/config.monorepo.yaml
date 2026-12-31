@@ -66,3 +66,7 @@ services:
   # ---- notify ----
   bkn-notify:
     path: migrations/bkn-notify
+
+  # ---- connect ----
+  bkn-connect:
+    path: migrations/bkn-connect

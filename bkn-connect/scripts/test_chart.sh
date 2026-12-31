@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Checks the chart as it renders. Run: bash scripts/test_chart.sh
+set -euo pipefail
+
+chart="$(cd "$(dirname "$0")/.." && pwd)/charts/bkn-connect"
+
+render() { helm template bkn-connect "$chart" --namespace openbkn "$@"; }
+fail() { echo "FAIL: $1" >&2; exit 1; }
+
+expect() { # <what> <text to find> <helm arguments…>
+  local what="$1" text="$2" out
+  shift 2
+  out="$(render "$@")" || fail "$what: does not render"
+  grep -qF -- "$text" <<<"$out" || fail "$what: no '$text'"
+}
+
+refuse() { # <what> <part of the message> <helm arguments…>
+  local what="$1" text="$2" out
+  shift 2
+  if out="$(render "$@" 2>&1)"; then fail "$what: renders"; fi
+  grep -qF -- "$text" <<<"$out" || fail "$what: another error: $out"
+}
+
+helm lint "$chart" >/dev/null || fail "helm lint"
+
+expect "public path" "path: /api/bkn-connect/v1"
+expect "keys come from the Secret" "secretName: bkn-connect-keys"
+expect "upgrade keeps a pod running" "maxUnavailable: 0"
+
+# The internal API hands out credentials: no route may reach it.
+for path in / /api/bkn-connect /api/bkn-connect/in/v1 /api/bkn-connect/v12; do
+  refuse "ingress path $path" "only the public API" --set "ingress.paths={$path}"
+done
+
+expect "default port left out" 'CONNECT_PUBLIC_URL: "https://bkn.example.com"' \
+  --set accessAddress.host=bkn.example.com
+expect "Studio address" 'CONNECT_STUDIO_URL: "http://10.0.0.1:8088/studio"' \
+  --set accessAddress.scheme=http,accessAddress.host=10.0.0.1,accessAddress.port=8088
+expect "no address, no OAuth" 'CONNECT_PUBLIC_URL: ""'
+expect "addresses can be overridden" 'CONNECT_PUBLIC_URL: "https://other.example.com"' \
+  --set accessAddress.host=bkn.example.com,config.publicUrl=https://other.example.com
+
+# `helm upgrade --reuse-values` keeps the old release's values, without keys
+# that are new in this chart.
+expect "values of an older release" "kind: Deployment" --set accessAddress=null,networkPolicy=null
+
+refuse "network policy without rules" "networkPolicy.ingress is empty" --set networkPolicy.enabled=true
+refuse "no keys Secret" "keysSecret is required" --set keysSecret=
+
+echo "chart: ok"
