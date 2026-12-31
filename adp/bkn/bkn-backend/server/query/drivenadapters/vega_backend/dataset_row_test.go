@@ -48,6 +48,15 @@ func TestDatasetRowsAreWrittenAsTheProxyForTheCaller(t *testing.T) {
 	require.NoError(t, access.DeleteDatasetRow(ctx, "resource-1", "PO/1"))
 }
 
+// Vega deletes every row a comma-separated ID names and trims each part: an ID it would read as
+// other rows is not sent.
+func TestADeleteNeverReachesOtherRows(t *testing.T) {
+	access := newTestAccess(rmock.NewMockHTTPClient(gomock.NewController(t)))
+	for _, id := range []string{"PO-1,PO-2", " PO-1", "PO-1\t", ""} {
+		require.Error(t, access.DeleteDatasetRow(writeContext(interfaces.PermissionOperationDataWrite), "resource-1", id), "%q", id)
+	}
+}
+
 // Only a binding that lets the action write this dataset does: nothing is sent otherwise.
 func TestDatasetRowsNeedTheWriteBindingOfThatDataset(t *testing.T) {
 	access := newTestAccess(rmock.NewMockHTTPClient(gomock.NewController(t)))

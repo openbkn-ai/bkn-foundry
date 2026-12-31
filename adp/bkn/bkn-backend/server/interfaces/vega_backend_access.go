@@ -9,6 +9,7 @@ package interfaces
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // Vega raw-query format and paging constants.
@@ -46,6 +47,12 @@ type RawQueryResponse struct {
 	Entries    []map[string]any          `json:"entries"`
 	TotalCount int64                     `json:"total_count"`
 	Paging     *ResourceDataPagingResult `json:"paging,omitzero"`
+}
+
+// IsSingleDocumentID reports whether Vega's delete reads docID as the ID of that one document. It
+// takes a comma-separated list of IDs and trims each, so any other ID would name other documents.
+func IsSingleDocumentID(docID string) bool {
+	return docID != "" && !strings.Contains(docID, ",") && strings.TrimSpace(docID) == docID
 }
 
 // VegaIdentity is who a resource call goes out as when its caller resolves
@@ -124,6 +131,7 @@ type VegaBackendAccess interface {
 	CloseResourceDataCursorAs(ctx context.Context, cursor string, as VegaIdentity) error
 	// WriteDatasetDocumentAs writes the whole document docID, replacing one already there.
 	WriteDatasetDocumentAs(ctx context.Context, datasetID, docID string, document map[string]any, as VegaIdentity) error
+	// DeleteDatasetDocumentAs deletes the document docID, for which IsSingleDocumentID must hold.
 	DeleteDatasetDocumentAs(ctx context.Context, datasetID, docID string, as VegaIdentity) error
 
 	// RawQuery runs a read-only statement using the caller and optional managed proxy from ctx.

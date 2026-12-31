@@ -81,3 +81,18 @@ func TestOptionalInputsOfAnAssignmentMayBeLeftOut(t *testing.T) {
 		t.Fatalf("missing=%v", got)
 	}
 }
+
+// The two types are read for assignments only: what a tool action asks for, and the keys events
+// were recorded under, stay as they were.
+func TestToolInputsKeepTheirSchema(t *testing.T) {
+	for _, declared := range []string{"unsigned integer", "timestamp"} {
+		if got, want := schemaForType(declared), (map[string]any{"type": "string"}); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %#v, want %#v", declared, got, want)
+		}
+	}
+	subject := &interfaces.ObjectType{ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+		DataProperties: []cond.DataProperty{{Name: "id", Type: "unsigned integer"}}}}
+	if got := typedKeyValue(subject, "id", "5"); got != "5" {
+		t.Errorf("key %#v, want the text", got)
+	}
+}

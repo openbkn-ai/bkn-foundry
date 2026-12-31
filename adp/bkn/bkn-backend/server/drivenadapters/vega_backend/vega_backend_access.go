@@ -719,6 +719,9 @@ func (vba *vegaBackendAccess) WriteDatasetDocumentAs(ctx context.Context, datase
 // DeleteDatasetDocumentAs deletes the document docID of a dataset as `as`. A
 // document that is not there is refused with a 404.
 func (vba *vegaBackendAccess) DeleteDatasetDocumentAs(ctx context.Context, datasetID, docID string, as interfaces.VegaIdentity) error {
+	if !interfaces.IsSingleDocumentID(docID) {
+		return errors.New("the document ID would name other documents")
+	}
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Delete dataset document")
 	defer span.End()
 	span.SetAttributes(attr.Key("dataset_id").String(datasetID))
