@@ -2211,7 +2211,7 @@ func Test_objectTypeAccess_ListObjectTypeSummaries(t *testing.T) {
 		ota, smock := MockNewObjectTypeAccess(appSetting)
 
 		sqlStr := fmt.Sprintf("SELECT ot.f_id, ot.f_name, ot.f_tags, ot.f_comment, ot.f_icon, ot.f_color, "+
-			"ot.f_kn_id, ot.f_branch, ot.f_data_source, ot.f_aliases, ot.f_lifecycle_status, ot.f_deprecation, "+
+			"ot.f_kn_id, ot.f_branch, ot.f_data_source, ot.f_primary_keys, ot.f_aliases, ot.f_lifecycle_status, ot.f_deprecation, "+
 			"ot.f_kinds, ot.f_event, "+
 			"ot.f_creator, ot.f_creator_type, ot.f_create_time, ot.f_updater, ot.f_updater_type, ot.f_update_time, "+
 			"ots.f_incremental_key, ots.f_incremental_value, ots.f_index, ots.f_index_available, "+
@@ -2221,7 +2221,7 @@ func Test_objectTypeAccess_ListObjectTypeSummaries(t *testing.T) {
 
 		columns := []string{
 			"ot.f_id", "ot.f_name", "ot.f_tags", "ot.f_comment", "ot.f_icon", "ot.f_color",
-			"ot.f_kn_id", "ot.f_branch", "ot.f_data_source", "ot.f_aliases", "ot.f_lifecycle_status", "ot.f_deprecation",
+			"ot.f_kn_id", "ot.f_branch", "ot.f_data_source", "ot.f_primary_keys", "ot.f_aliases", "ot.f_lifecycle_status", "ot.f_deprecation",
 			"ot.f_kinds", "ot.f_event",
 			"ot.f_creator", "ot.f_creator_type", "ot.f_create_time", "ot.f_updater", "ot.f_updater_type", "ot.f_update_time",
 			"ots.f_incremental_key", "ots.f_incremental_value", "ots.f_index", "ots.f_index_available",
@@ -2231,7 +2231,7 @@ func Test_objectTypeAccess_ListObjectTypeSummaries(t *testing.T) {
 		row := func(id string, aliases, status, deprecation any) []driver.Value {
 			return []driver.Value{
 				id, "Object Type", `"tag1"`, "comment", "icon", "color",
-				"kn1", "main", []byte(`{}`), aliases, status, deprecation, kinds, event,
+				"kn1", "main", []byte(`{}`), []byte(`["id"]`), aliases, status, deprecation, kinds, event,
 				"admin", "admin", testUpdateTime, "admin", "admin", testUpdateTime,
 				"", "", "index1", true, int64(0), int64(0), testUpdateTime,
 			}
@@ -2250,6 +2250,7 @@ func Test_objectTypeAccess_ListObjectTypeSummaries(t *testing.T) {
 			So(objectTypes[0].Aliases, ShouldResemble, []string{"Patient", "病人"})
 			So(objectTypes[0].Lifecycle, ShouldResemble,
 				&interfaces.Lifecycle{Status: "deprecated", Reason: "Merged", ReplacedBy: "ot2"})
+			So(objectTypes[0].PrimaryKeys, ShouldResemble, []string{"id"})
 			So(objectTypes[1].Aliases, ShouldBeNil)
 			So(objectTypes[1].Lifecycle, ShouldBeNil)
 			So(objectTypes[1].Kinds, ShouldBeNil)

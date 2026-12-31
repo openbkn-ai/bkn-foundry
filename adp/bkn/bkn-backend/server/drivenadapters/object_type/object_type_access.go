@@ -739,6 +739,7 @@ func (ota *objectTypeAccess) ListObjectTypeSummaries(ctx context.Context, tx *sq
 		"ot.f_kn_id",
 		"ot.f_branch",
 		"ot.f_data_source",
+		"ot.f_primary_keys",
 		"ot.f_aliases",
 		"ot.f_lifecycle_status",
 		"ot.f_deprecation",
@@ -797,7 +798,7 @@ func (ota *objectTypeAccess) ListObjectTypeSummaries(ctx context.Context, tx *sq
 			Status:     &interfaces.ObjectTypeStatus{},
 		}
 		var tags string
-		var dataSource, aliases, lifecycleStatus, deprecation, kinds, event []byte
+		var dataSource, primaryKeys, aliases, lifecycleStatus, deprecation, kinds, event []byte
 		if err := rows.Scan(
 			&item.OTID,
 			&item.OTName,
@@ -808,6 +809,7 @@ func (ota *objectTypeAccess) ListObjectTypeSummaries(ctx context.Context, tx *sq
 			&item.KNID,
 			&item.Branch,
 			&dataSource,
+			&primaryKeys,
 			&aliases,
 			&lifecycleStatus,
 			&deprecation,
@@ -831,6 +833,9 @@ func (ota *objectTypeAccess) ListObjectTypeSummaries(ctx context.Context, tx *sq
 		}
 		item.Tags = libCommon.TagString2TagSlice(tags)
 		if err := common.UnmarshalStoredJSON(dataSource, &item.DataSource); err != nil {
+			return nil, err
+		}
+		if err := common.UnmarshalStoredJSON(primaryKeys, &item.PrimaryKeys); err != nil {
 			return nil, err
 		}
 		// Lists tag deprecated object types and offer replacements by them, so they carry the

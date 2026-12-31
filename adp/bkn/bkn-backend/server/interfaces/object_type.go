@@ -130,6 +130,13 @@ type ObjectType struct {
 	// finishes rebuilding an index.
 	IndexStatus *ObjectTypeIndexStatus `json:"index_status,omitzero" mapstructure:"-"`
 
+	// Writable says whether instances of the object type can be created, changed and deleted, and
+	// ReadOnlyReason why not. Both are worked out from the bound resource while responding and never
+	// persisted; Writable is nil when that resource could not be read. They describe the object type,
+	// not what the caller may do.
+	Writable       *bool  `json:"writable,omitempty" mapstructure:"-"`
+	ReadOnlyReason string `json:"read_only_reason,omitempty" mapstructure:"-"`
+
 	// RowCount is Vega's exact measurement, exposed only with query_data permission and no row filter.
 	RowCount     *int64 `json:"row_count" mapstructure:"-"`
 	RowCountTime *int64 `json:"row_count_time,omitempty" mapstructure:"-"`
@@ -175,6 +182,22 @@ const (
 	ObjectTypeIndexStateUnknown         = "unknown"
 	ObjectTypeIndexStateResourceMissing = "resource_missing"
 	ObjectTypeIndexStateNotApplicable   = "not_applicable"
+)
+
+// Why the instances of an object type cannot be written.
+const (
+	// ObjectTypeReadOnlyNoData: the object type is bound to no data.
+	ObjectTypeReadOnlyNoData = "no_data"
+	// ObjectTypeReadOnlyResourceMissing: the bound resource was deleted.
+	ObjectTypeReadOnlyResourceMissing = "resource_missing"
+	// ObjectTypeReadOnlyPlatformData: the platform writes the data, as for an event class.
+	ObjectTypeReadOnlyPlatformData = "platform_data"
+	// ObjectTypeReadOnlySourceData: the bound resource is not a Dataset but a table, an index, a
+	// view or an API, which is only read.
+	ObjectTypeReadOnlySourceData = "read_only_data"
+	// ObjectTypeReadOnlyNoPrimaryKey: the Dataset is writable, but without a primary key an
+	// instance cannot be told from another.
+	ObjectTypeReadOnlyNoPrimaryKey = "no_primary_key"
 )
 
 // ObjectTypeIndexStatus describes the current ability to use the object type's bound resource
