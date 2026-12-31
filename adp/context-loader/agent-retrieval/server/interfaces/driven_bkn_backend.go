@@ -163,15 +163,20 @@ type ObjectType struct {
 	DataPropertyCount  int `json:"data_property_count,omitzero"`
 	LogicPropertyCount int `json:"logic_property_count,omitzero"`
 
-	// Status and DanglingReason mark an object type whose bound Vega resource no longer
-	// exists (#3436): it is listed with its summary and no properties. Status carries
-	// nothing else -- bkn-backend's own "status" object is read as empty here.
+	// Status says why instances of the object type cannot be read, and is empty when they can:
+	// "dangling" when the bound Vega resource no longer exists (#3436), with DanglingReason,
+	// the summary and no properties; "no_data" when it was never bound, with its properties.
+	// bkn-backend's own "status" object is read as empty here.
 	Status         ObjectTypeMark  `json:"status,omitempty"`
 	DanglingReason *DanglingReason `json:"dangling_reason,omitempty"`
 }
 
 // ObjectTypeStatusDangling is the Status of an object type bound to a missing resource.
 const ObjectTypeStatusDangling ObjectTypeMark = "dangling"
+
+// ObjectTypeStatusNoData is the Status of an object type that is bound to no data: a concept
+// with a definition and no instances to read.
+const ObjectTypeStatusNoData ObjectTypeMark = "no_data"
 
 // DanglingKindResourceNotFound is the DanglingReason.Kind of a Vega resource that is gone.
 const DanglingKindResourceNotFound = "resource_not_found"

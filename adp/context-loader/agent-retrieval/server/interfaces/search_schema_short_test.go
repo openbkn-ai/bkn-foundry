@@ -65,3 +65,15 @@ func TestShortSearchSchemaKeepsAnEmptyAnswer(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestShortSearchSchemaWritesTheDisplayNamesItIsGiven(t *testing.T) {
+	answer := map[string]any{"object_types": []any{map[string]any{"concept_id": "ot-1", "concept_name": "客户欠交", "status": "no_data",
+		"primary_keys": []any{"id"}, "data_properties": []any{
+			map[string]any{"name": "id", "type": "string", "display_name": "ID"},
+			map[string]any{"name": "qty", "type": "decimal", "display_name": "欠交数量", "comment": "订单数量减已交数量"}}}}}
+	want := []any{map[string]any{"concept_id": "ot-1", "concept_name": "客户欠交", "status": "no_data",
+		"properties": "id*:string, qty:decimal 欠交数量 (comment: 订单数量减已交数量)"}}
+	if got := ShortSearchSchema(answer)["object_types"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("object types = %v", got)
+	}
+}

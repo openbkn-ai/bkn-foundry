@@ -83,6 +83,13 @@ func (s *localSearchImpl) semanticInstanceRetrieval(
 		}, nil
 	}
 
+	// An object type without data has no instances to search, and an empty answer about it is
+	// not "no match".
+	objectTypes, noDataMessage := splitNoData(ctx, objectTypes)
+	if len(objectTypes) == 0 {
+		return &interfaces.KnSearchSemanticInstanceResult{Message: noDataMessage}, nil
+	}
+
 	objectTypes, err = s.filterAuthorizedObjectTypes(ctx, req.KnID, objectTypes)
 	if err != nil {
 		return nil, err
@@ -313,8 +320,31 @@ func (s *localSearchImpl) semanticInstanceRetrieval(
 		}
 		result.Message = localizedText
 	}
+	result.Message = joinMessages(result.Message, noDataMessage)
 
 	return result, nil
+}
+
+// splitNoData takes out the object types without data, and says which they were.
+func splitNoData(ctx context.Context, objectTypes []*interfaces.KnSearchObjectType) ([]*interfaces.KnSearchObjectType, string) {
+	kept := make([]*interfaces.KnSearchObjectType, 0, len(objectTypes))
+	var names []string
+	for _, objectType := range objectTypes {
+		if objectType != nil && objectType.Status == interfaces.ObjectTypeStatusNoData {
+			names = append(names, objectType.ConceptName)
+			continue
+		}
+		kept = append(kept, objectType)
+	}
+	if len(names) == 0 {
+		return kept, ""
+	}
+	text, err := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.InstanceSearchNoData",
+		map[string]any{"Arg1": strings.Join(names, ", ")})
+	if err != nil {
+		logger.Errorf("localized message rendering failed: %v", err)
+	}
+	return kept, text
 }
 
 // joinMessages combines the explanations retrieval has for one answer, skipping empty ones.

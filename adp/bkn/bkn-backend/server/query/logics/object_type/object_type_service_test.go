@@ -194,6 +194,33 @@ func TestObjectTypeSchemaSupportsLegacyResourceBindingWithoutType(t *testing.T) 
 	}
 }
 
+// The properties of an object type without data, and what the caller may see of them, are defined
+// all the same; there is only no resource to read them from.
+func TestObjectTypeSchemaWithoutADataSource(t *testing.T) {
+	for name, source := range map[string]*interfaces.ResourceInfo{"absent": nil, "without an id": {Type: interfaces.DATA_SOURCE_TYPE_RESOURCE}} {
+		ctrl := gomock.NewController(t)
+		models := omock.NewMockOntologyManagerAccess(ctrl)
+		proxy := &objectTypeProxyResolverStub{}
+		service := &objectTypeService{omAccess: models, vba: omock.NewMockVegaBackendAccess(ctrl), proxy: proxy,
+			propertyAccess: fullPropertyAccessStub{}, rowFilters: trueRowFilterStub{}}
+		models.EXPECT().GetObjectType(gomock.Any(), "kn-1", interfaces.MAIN_BRANCH, "ot-1").Return(
+			interfaces.ObjectType{
+				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+					OTID: "ot-1", DataSource: source, DataProperties: []cond.DataProperty{{Name: "id", Type: "string"}},
+				},
+				KNID: "kn-1", Branch: interfaces.MAIN_BRANCH,
+			}, true, nil)
+
+		got, err := service.GetObjectTypeSchema(context.Background(), "kn-1", interfaces.MAIN_BRANCH, "ot-1")
+		if err != nil {
+			t.Fatalf("%s: GetObjectTypeSchema() error = %v", name, err)
+		}
+		if got.SchemaDefinition == nil || len(got.SchemaDefinition) != 0 || len(got.EffectivePermissions) != 1 || len(proxy.bindings) != 0 {
+			t.Fatalf("%s: schema = %#v, proxy bindings = %#v", name, got, proxy.bindings)
+		}
+	}
+}
+
 func TestObjectTypeSampleDataUsesQueryDataProxyBinding(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	models := omock.NewMockOntologyManagerAccess(ctrl)

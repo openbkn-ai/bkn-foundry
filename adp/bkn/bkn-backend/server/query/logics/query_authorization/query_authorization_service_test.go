@@ -300,6 +300,38 @@ func TestAuthorizeObjectTypeSchemaRequiresViewDetail(t *testing.T) {
 	}
 }
 
+// Without data the schema is still behind view_detail, and the data itself still has nothing to
+// authorize. A binding of another kind is still refused.
+func TestAuthorizeObjectTypeSchemaWithoutADataSource(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	models := omock.NewMockOntologyManagerAccess(ctrl)
+	permissions := omock.NewMockPermissionService(ctrl)
+	service := &queryAuthorizationService{models: models, permissions: permissions}
+	unbound := publishedObjectType("kn-a", "orders", "")
+	unbound.DataSource = nil
+	models.EXPECT().GetObjectType(gomock.Any(), "kn-a", "main", "orders").Return(unbound, true, nil)
+	denied := errors.New("denied")
+	permissions.EXPECT().RequirePermissions(gomock.Any(), []interfaces.PermissionRequirement{{
+		ResourceType: interfaces.PermissionResourceTypeObjectType,
+		ResourceID:   "kn-a/orders",
+		Operation:    interfaces.PermissionOperationViewDetail,
+	}}).Return(denied)
+
+	if err := service.AuthorizeObjectTypeSchema(context.Background(), "kn-a", "main", "orders"); !errors.Is(err, denied) {
+		t.Fatalf("AuthorizeObjectTypeSchema() error = %v, want the refusal", err)
+	}
+	if _, err := objectTypeResources(context.Background(), "kn-a", unbound); err == nil {
+		t.Fatal("the data of an object type without data was authorized")
+	}
+
+	other := publishedObjectType("kn-a", "orders", "view-1")
+	other.DataSource.Type = "data_view"
+	models.EXPECT().GetObjectType(gomock.Any(), "kn-a", "main", "orders").Return(other, true, nil)
+	if err := service.AuthorizeObjectTypeSchema(context.Background(), "kn-a", "main", "orders"); err == nil {
+		t.Fatal("a binding of another kind was authorized")
+	}
+}
+
 func TestAuthorizeObjectMetricTrialUsesKnowledgeNetworkAndObjectResources(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	models := omock.NewMockOntologyManagerAccess(ctrl)

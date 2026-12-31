@@ -907,9 +907,14 @@ func (s *localSearchImpl) convertObjectTypesToLocal(objects []*interfaces.Object
 		var tags []string
 		// data_source is always retained, in brief as well.
 		dataSource := obj.DataSource
+		// With no data to query, the definitions are all there is to answer from, so brief
+		// does not shorten them.
+		noData := obj.Status == interfaces.ObjectTypeStatusNoData
+		if !brief || noData {
+			primaryKeys = obj.PrimaryKeys
+		}
 		if !brief {
 			conceptType = "object_type"
-			primaryKeys = obj.PrimaryKeys
 			tags = obj.Tags
 		} else {
 			// Platform markers stay in brief: a caller of search_instance (always
@@ -928,6 +933,7 @@ func (s *localSearchImpl) convertObjectTypesToLocal(objects []*interfaces.Object
 			Score:                obj.Score,
 			EffectivePermissions: obj.EffectivePermissions,
 			Lifecycle:            obj.Lifecycle.Inactive(),
+			Status:               obj.Status,
 
 			SearchCapabilitiesUnknown: obj.DataSourceMetadataUnavailable,
 			KeyProperties:             obj.PrimaryKeys,
@@ -936,7 +942,10 @@ func (s *localSearchImpl) convertObjectTypesToLocal(objects []*interfaces.Object
 		if len(obj.DataProperties) > 0 {
 			localObj.DataProperties = make([]*interfaces.KnSearchDataProperty, len(obj.DataProperties))
 			for j, prop := range obj.DataProperties {
-				p := convertDeclaredProperty(prop, brief)
+				p := convertDeclaredProperty(prop, brief && !noData)
+				if noData {
+					p.DisplayName = prop.DisplayName
+				}
 				p.ConditionOperations = prop.ConditionOperations
 				p.Filterable = interfaces.OnlyUnfilterable(prop.Filterable)
 				if includeColumns {

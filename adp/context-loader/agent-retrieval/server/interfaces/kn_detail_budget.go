@@ -84,8 +84,9 @@ func (d *KnowledgeNetworkDetail) IsNavigationShell() bool {
 // limit, but before that it drops the two parts that grow with the network: the object type
 // names, then each concept group's object type ids.
 //
-// A compact answer past the limit goes to the shell at once. An outline would cost its
-// caller nearly the limit on every later step and still not hold a property to query by.
+// A compact answer past the limit first loses the comments of object types without data, then
+// goes to the shell. An outline would cost its caller nearly the limit on every later step and
+// still not hold a property to query by.
 func (d *KnowledgeNetworkDetail) FitWithin(limit int, notice func(KnDetailReduction) string,
 	size func(*KnowledgeNetworkDetail) (int, error)) (KnDetailReduction, error) {
 	if d == nil {
@@ -96,6 +97,9 @@ func (d *KnowledgeNetworkDetail) FitWithin(limit int, notice func(KnDetailReduct
 		d.Notice = notice(KnDetailReductionNone)
 	}
 	n, err := size(d)
+	if err == nil && n > limit && compact && d.compact.dropComments() {
+		n, err = size(d)
+	}
 	if err != nil || n <= limit {
 		return KnDetailReductionNone, err
 	}
@@ -153,11 +157,20 @@ func (d *KnowledgeNetworkDetail) KnDetailNotice(reduction KnDetailReduction, det
 		"Arg4": MaxSummaryRelationTypes,
 		"Arg5": MaxKnDetailChars,
 	}
+	noData := 0
+	for _, o := range d.ObjectTypes {
+		if o != nil && o.Status == ObjectTypeStatusNoData {
+			noData++
+		}
+	}
+	args["Arg6"] = noData
 	switch {
 	case reduction == KnDetailReductionOutline:
 		return "KnDetailOutline", args
 	case detailLevel == DetailLevelBrief:
 		return "KnDetailBrief", args
+	case detailLevel == DetailLevelCompact && reduction == KnDetailReductionNone && noData > 0 && noData == len(d.ObjectTypes):
+		return "KnDetailCompactNoData", args
 	case detailLevel == DetailLevelCompact && reduction == KnDetailReductionNone && d.Scoped:
 		args["Arg1"], args["Arg2"] = len(d.ObjectTypes), len(d.RelationTypes)
 		return "KnDetailCompactScoped", args
