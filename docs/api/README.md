@@ -50,6 +50,7 @@ These directories remain in the repository but are not published on the site. Th
 | Directory | Reason |
 | --- | --- |
 | [`observability/`](observability/) | Contains only `observability.json`; it has no publishable YAML and would render as an empty group |
+| [`bkn-connect/`](bkn-connect/) | Only the cluster-internal API so far ([`internal.yaml`](bkn-connect/internal.yaml)): it registers connections to external systems and hands out their credentials to platform services. Linted |
 
 A published module can also publish only some of its files with `MODFILES_<module>` in the Makefile. `bkn-safe/` and `bkn-notify/` use this. For `bkn-safe/`, only `oauth-clients.yaml` is published, while its self-service reads and cluster-internal authorization and managed-proxy contracts are linted but not published as general integration APIs.
 

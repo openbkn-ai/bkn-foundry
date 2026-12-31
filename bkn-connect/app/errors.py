@@ -22,6 +22,12 @@ UNAUTHORIZED = "UNAUTHORIZED"
 RESOURCE_NOT_FOUND = "RESOURCE_NOT_FOUND"
 METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
 INTERNAL_ERROR = "INTERNAL_ERROR"
+IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
+REFERENCE_NOT_FOUND = "REFERENCE_NOT_FOUND"
+REFERENCE_CONFLICT = "REFERENCE_CONFLICT"
+TARGET_NOT_ALLOWED = "TARGET_NOT_ALLOWED"
+CREDENTIAL_INVALID = "CREDENTIAL_INVALID"
+KEY_MISSING = "KEY_MISSING"
 
 
 class RequestError(Exception):
@@ -35,7 +41,14 @@ class RequestError(Exception):
         self.extra = extra
 
 
+def invalid_parameter(field: str, reason: str) -> RequestError:
+    """For what a type cannot check, in the form of the framework's validation errors."""
+    details = [{"field": field, "reason": reason}]
+    return RequestError(400, INVALID_PARAMETER, f"Invalid parameter: {field}", details=details)
+
+
 def _response(request: Request, status: int, code: str, message: str, **extra: Any) -> JSONResponse:
+    request.state.error_code = code  # for the request log
     body = {"error_code": code, "message": message, "trace_id": request.state.trace_id, **extra}
     return JSONResponse(body, status_code=status)
 

@@ -1,14 +1,15 @@
 name: ci-bkn-connect
 
-# Lint, unit tests and chart checks for bkn-connect, plus the schema tests
-# against a real MariaDB: they compare the migration with the tables the code
-# uses. The image is built by release-bkn-connect.
+# Lint, unit tests and chart checks for bkn-connect. The tests then run again on
+# a real MariaDB with the tables of the migration, with those added that need
+# its row locks. The image is built by release-bkn-connect.
 
 on:
   pull_request:
     paths:
       - 'bkn-connect/**'
       - 'migrations/bkn-connect/**'
+      - 'docs/api/bkn-connect/**'
       - '.github/workflows/ci-bkn-connect.yml'
 
 permissions:
@@ -50,7 +51,7 @@ jobs:
         run: make lint
       - name: Unit tests
         run: make test
-      - name: Schema tests on MariaDB
+      - name: Tests on MariaDB
         env:
           BKN_CONNECT_TEST_DSN: mysql+pymysql://root:connect-ci-password@127.0.0.1:3306/bkn_connect_test?charset=utf8mb4
         run: make test-integration

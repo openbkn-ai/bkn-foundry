@@ -51,15 +51,17 @@ def install(app: FastAPI) -> None:
             # The type only: a message may quote what was being processed.
             frame = _last_frame(exc)
             log.error("request failed trace_id=%s error=%s at=%s", trace_id, type(exc).__name__, frame)
+            request.state.error_code = INTERNAL_ERROR
             body = {"error_code": INTERNAL_ERROR, "message": "Internal error.", "trace_id": trace_id}
             response = JSONResponse(body, status_code=500)
         response.headers[TRACE_HEADER] = trace_id
         if not request.url.path.startswith("/health/"):
             log.info(
-                "%s %s %d %dms trace_id=%s",
+                "%s %s %d %s %dms trace_id=%s",
                 request.method,
                 request.url.path,
                 response.status_code,
+                getattr(request.state, "error_code", "-"),
                 (time.monotonic() - started) * 1000,
                 trace_id,
             )

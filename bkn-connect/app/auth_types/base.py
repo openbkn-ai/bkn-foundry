@@ -1,0 +1,62 @@
+# Copyright openbkn.ai
+#
+# Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
+
+"""What a way to authenticate has to provide. Nothing outside this package asks which one it is.
+
+``row`` is a connection with its settings, as ``connections.find`` returns it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Protocol
+
+from sqlalchemy.engine import Engine, Row
+
+from ..crypto import KeyRing
+from ..resource_types import ResourceType
+from ..state import State
+
+
+@dataclass(frozen=True)
+class Item:
+    """A fixed header or query parameter. Without ``value``: the one that is stored, if any."""
+
+    place: str  # header or query
+    name: str
+    value: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class Material:
+    """What the calling service adds to its request, for one call."""
+
+    generation: int
+    headers: dict[str, str] = field(default_factory=dict, repr=False)
+    query: dict[str, str] = field(default_factory=dict, repr=False)
+    expires_at: datetime | None = None
+
+
+class AuthType(Protocol):
+    def new(
+        self, items: Sequence[Item], resource_type: ResourceType, keys: KeyRing, aad: str
+    ) -> dict[str, Any]:
+        """The columns of ``t_connection_env`` for a new connection."""
+
+    def replaced(
+        self, row: Row, items: Sequence[Item], resource_type: ResourceType, keys: KeyRing
+    ) -> dict[str, Any]:
+        """The columns that change when ``items`` replace the stored ones; none when nothing does."""
+
+    def state(self, row: Row, keys: KeyRing) -> State: ...
+
+    def material(self, engine: Engine, keys: KeyRing, row: Row) -> Material: ...
+
+    def rejected(self, engine: Engine, keys: KeyRing, row: Row, generation: int, status: int) -> None:
+        """The other side answered 401 or 403 to ``generation``. Raises, unless it is an old one."""
+
+    def tested(self, engine: Engine, row: Row, generation: int, error: str | None) -> bool:
+        """Keep the result of a test. False when it was of an old generation."""

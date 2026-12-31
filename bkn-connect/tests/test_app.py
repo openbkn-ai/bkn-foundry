@@ -115,7 +115,10 @@ def test_the_response_joins_the_callers_trace(client, headers, kept):
     trace = client.get("/nothing", headers=headers)
     assert trace.json()["trace_id"] == trace.headers["x-trace-id"]
     assert len(trace.headers["x-trace-id"]) == 32
-    assert kept is None or trace.headers["x-trace-id"] == kept
+    if kept is None:
+        assert trace.headers["x-trace-id"] not in headers.values()
+    else:
+        assert trace.headers["x-trace-id"] == kept
 
 
 def test_missing_tables_stop_the_start_and_are_named(tmp_path):

@@ -22,7 +22,7 @@ MODFILES_bkn-safe := oauth-clients capabilities
 MODFILES_bkn-notify := notifications
 # 暂不发布的模块目录（YAML 保留在仓库，只是不进站点；仍参与 lint）：
 #   observability 只有 observability.json，没有可发布的 YAML，渲染出来是空分组
-MODULES_UNPUBLISHED := observability
+MODULES_UNPUBLISHED := observability bkn-connect
 # 某模块实际发布的 YAML 列表（见 MODFILES_<module>）
 mod_yamls = $(if $(MODFILES_$(1)),$(foreach r,$(MODFILES_$(1)),$(API_DIR)/$(1)/$(r).yaml),$(wildcard $(API_DIR)/$(1)/*.yaml))
 # Unpublished modules are linted too, so service-to-service request and error

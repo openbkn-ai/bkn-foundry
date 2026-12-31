@@ -10,12 +10,14 @@ Times are UTC without a time zone.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    Connection,
     DateTime,
     Index,
     MetaData,
@@ -28,6 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import mysql
 from sqlalchemy.engine import URL, Engine
+from sqlalchemy.exc import OperationalError
 
 metadata = MetaData()
 
@@ -127,6 +130,21 @@ connection_notice = Table(
 def connect(url: URL) -> Engine:
     # Parameters stay out of error messages: they carry ciphertext and account names.
     return create_engine(url, pool_pre_ping=True, pool_recycle=1800, hide_parameters=True)
+
+
+# Lock wait timeout, deadlock: the transaction was rolled back and can be run again.
+_TRY_AGAIN = (1205, 1213)
+
+
+def transaction[T](engine: Engine, work: Callable[[Connection], T]) -> T:
+    for retry in (True, True, False):
+        try:
+            with engine.begin() as c:
+                return work(c)
+        except OperationalError as exc:
+            code = exc.orig.args[0] if exc.orig and exc.orig.args else None
+            if not retry or code not in _TRY_AGAIN:
+                raise
 
 
 def missing_tables(engine: Engine) -> list[str]:
