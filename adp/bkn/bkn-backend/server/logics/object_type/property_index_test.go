@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.uber.org/mock/gomock"
@@ -320,11 +321,15 @@ func TestSearchObjectTypePropertiesSearchesEachVisibleObjectTypeOnItsOwn(t *test
 	mfs.EXPECT().GetVector(gomock.Any(), gomock.Any(), []string{"客户等级"}).
 		Return([]*cond.VectorResp{{Vector: []float32{0.5}}}, nil).Times(1)
 
+	// The object types are searched at the same time.
+	var mu sync.Mutex
 	searched := map[string]bool{}
 	vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 			otID := searchedObjectType(params.FilterCondition)
+			mu.Lock()
 			searched[otID] = true
+			mu.Unlock()
 			knn := findKnn(params.FilterCondition)
 			if knn == nil || knn["limit_value"] != 8 {
 				t.Errorf("%s: knn = %#v, want k = limit_per_object", otID, knn)
