@@ -11,19 +11,19 @@ from __future__ import annotations
 
 import hmac
 import re
-from datetime import UTC, datetime
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from pydantic import AfterValidator, Field, model_validator
 from pydantic_core import PydanticCustomError
 
-from .. import connections, material, references
-from ..auth_types import AUTH_TYPES, Item, Material
+from .. import audit, connections, material, references
+from ..auth_types import AUTH_TYPES, Material
 from ..connections import NewConnection, Resource
 from ..errors import UNAUTHORIZED, RequestError
 from ..resource_types import RESOURCE_TYPES
+from .shared import Body, ConnectionId, ItemsBody, Uuid, items_of, time_text
 
 PREFIX = "/api/bkn-connect/in/v1"
 
@@ -75,18 +75,12 @@ def _http_address(value: str) -> str:
 
 # Ids, account names and keys are compared as they are and stored in ASCII columns.
 Ascii = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[!-~]+$")]
-Uuid = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
 Name = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")]
 ResourceTypeId = Annotated[str, _registered(RESOURCE_TYPES)]
 AuthTypeId = Annotated[str, _registered(AUTH_TYPES)]
 
-ConnectionId = Annotated[Uuid, Path()]
 # The user whose request the calling service handles. Recorded, not checked: the service is trusted.
 Account = Annotated[Ascii, Header(alias="X-Account-Id")]
-
-
-class Body(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
 
 class ResourceBody(Body):
@@ -101,19 +95,6 @@ class ResourceBody(Body):
 
     def of(self, service: str) -> Resource:
         return Resource(service, self.type, self.id, self.slot)
-
-
-class ItemBody(Body):
-    place: Literal["header", "query"] = Field(alias="in")
-    name: Annotated[str, Field(min_length=1, max_length=256)]
-    value: Annotated[str, Field(min_length=1, max_length=8192)] | None = Field(default=None, repr=False)
-
-
-ItemsBody = Annotated[list[ItemBody], Field(min_length=1, max_length=32)]
-
-
-def _items(items: list[ItemBody]) -> list[Item]:
-    return [Item(item.place, item.name, item.value) for item in items]
 
 
 class CreateBody(Body):
@@ -168,17 +149,13 @@ class ReconcileBody(Body):
     references: Annotated[list[ReferenceBody], Field(max_length=20_000)]
 
 
-def _time(value: datetime | None) -> str | None:
-    return value and value.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z")
-
-
 def _material(response: Response, issued: Material) -> dict:
     response.headers["Cache-Control"] = "no-store"
     return {
         "generation": issued.generation,
         "headers": issued.headers,
         "query": issued.query,
-        "expires_at": _time(issued.expires_at),
+        "expires_at": time_text(issued.expires_at),
     }
 
 
@@ -196,13 +173,15 @@ def router() -> APIRouter:
     ) -> dict:
         state = request.app.state
         new = NewConnection(
-            body.name, body.address, body.verify_tls, body.auth_type, _items(body.static_items)
+            body.name, body.address, body.verify_tls, body.auth_type, items_of(body.static_items)
         )
-        connection_id, is_new = connections.create(
+        connection, is_new = connections.create(
             state.engine, state.settings.secret_keys, new, body.resource.of(service), idempotency_key, account
         )
+        if is_new:
+            state.audit.record(request, audit.sent_by(service, account), audit.CREATE, connection, 201)
         response.status_code = 201 if is_new else 200
-        return {"id": connection_id}
+        return {"id": connection.f_connection_id}
 
     @api.patch("/connections/{connection_id}")
     def change_connection(
@@ -214,7 +193,7 @@ def router() -> APIRouter:
     ) -> dict:
         state = request.app.state
         keys = state.settings.secret_keys
-        row = connections.change(
+        row, replaced = connections.change(
             state.engine,
             keys,
             connection_id,
@@ -222,8 +201,11 @@ def router() -> APIRouter:
             account,
             name=body.name,
             verify_tls=body.verify_tls,
-            items=None if body.static_items is None else _items(body.static_items),
+            items=None if body.static_items is None else items_of(body.static_items),
         )
+        if replaced:
+            actor = audit.sent_by(service, account)
+            state.audit.record(request, actor, audit.REPLACE_CREDENTIAL, row, 200)
         now = AUTH_TYPES[row.f_auth_type].state(row, keys)
         return {
             "id": connection_id,
@@ -287,15 +269,19 @@ def router() -> APIRouter:
         resource_id: Annotated[Ascii, Query()],
         slot: Annotated[Ascii | None, Query()] = None,
         connection_id: Annotated[Uuid | None, Query()] = None,
+        account: Annotated[Ascii | None, Header(alias="X-Account-Id")] = None,
     ) -> None:
-        references.remove(
-            request.app.state.engine,
+        state = request.app.state
+        _, deleted = references.remove(
+            state.engine,
             service,
             resource_type,
             resource_id,
             slot=slot,
             connection_id=connection_id,
         )
+        for connection in deleted:
+            state.audit.record(request, audit.sent_by(service, account), audit.DELETE, connection, 204)
 
     @api.get("/references/states")
     def list_reference_states(
@@ -306,7 +292,9 @@ def router() -> APIRouter:
     ) -> dict:
         state = request.app.state
         entries = []
-        for row in references.listed(state.engine, service, resource_type, resource_id or ()):
+        for row in references.listed(
+            state.engine, service=service, resource_type=resource_type, ids=resource_id or ()
+        ):
             now = AUTH_TYPES[row.f_auth_type].state(row, state.settings.secret_keys)
             entries.append(
                 {
@@ -323,9 +311,12 @@ def router() -> APIRouter:
 
     @api.post("/references/reconcile")
     def reconcile_references(request: Request, service: CallingService, body: ReconcileBody) -> dict:
-        added, removed, refused = references.reconcile(
-            request.app.state.engine, service, [(r.connection_id, r.of(service)) for r in body.references]
+        state = request.app.state
+        added, removed, refused, deleted = references.reconcile(
+            state.engine, service, [(r.connection_id, r.of(service)) for r in body.references]
         )
+        for connection in deleted:
+            state.audit.record(request, audit.sent_by(service, None), audit.DELETE, connection, 200)
         return {
             "added": added,
             "removed": removed,

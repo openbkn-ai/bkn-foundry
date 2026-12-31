@@ -40,9 +40,26 @@ expect "no address, no OAuth" 'CONNECT_PUBLIC_URL: ""'
 expect "addresses can be overridden" 'CONNECT_PUBLIC_URL: "https://other.example.com"' \
   --set accessAddress.host=bkn.example.com,config.publicUrl=https://other.example.com
 
+expect "Hydra" 'CONNECT_HYDRA_ADMIN_URL: "http://bkn-safe-hydra-admin:4445"'
+expect "bkn-safe" 'CONNECT_SAFE_URL: "https://safe.other:3001"' \
+  --set depServices.bkn-safe.protocol=https,depServices.bkn-safe.host=safe.other,depServices.bkn-safe.port=3001
+
+audit=auditPublisher.enabled=true,auditPublisher.environment=production
+audit+=,auditPublisher.brokers=kafka:9092,auditPublisher.credentialsSecretName=kafka-audit
+for text in 'value: "kafka:9092"' 'value: "production"' 'name: "kafka-audit"' 'key: "password"' 'name: EXTRA'; do
+  expect "audit" "$text" --set "$audit,extraEnv[0].name=EXTRA,extraEnv[0].value=x"
+done
+expect "extra variables without audit" "name: EXTRA" --set 'extraEnv[0].name=EXTRA,extraEnv[0].value=x'
+if render | grep -q BKN_AUDIT; then fail "audit is off by default"; fi
+for name in environment brokers credentialsSecretName; do
+  refuse "audit without $name" "auditPublisher.$name is required" --set "$audit,auditPublisher.$name="
+done
+
 # `helm upgrade --reuse-values` keeps the old release's values, without keys
 # that are new in this chart.
-expect "values of an older release" "kind: Deployment" --set accessAddress=null,networkPolicy=null
+expect "values of an older release" "kind: Deployment" \
+  --set accessAddress=null,networkPolicy=null,auditPublisher=null \
+  --set depServices.hydra-admin=null,depServices.bkn-safe=null
 
 refuse "network policy without rules" "networkPolicy.ingress is empty" --set networkPolicy.enabled=true
 refuse "no keys Secret" "keysSecret is required" --set keysSecret=

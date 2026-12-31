@@ -1,0 +1,441 @@
+openapi: 3.0.3
+info:
+  title: 统一连接 · 连接 API
+  version: 0.1.0
+  description: |
+    The connections of the platform to external systems, as the people who
+    manage them see them: which there are, whether their credentials work, and
+    replacing a fixed credential.
+
+    A connection belongs to the resource it was created for, for example an MCP
+    server, and has no permissions of its own. Whoever may view that resource
+    may view the connection, and whoever may modify it may replace the
+    credential. Connections are created and deleted together with their
+    resource, not here.
+
+    **No answer contains the value of a credential**, whatever the permissions.
+    The query of an address is left out, as it can hold one.
+
+    Only an OAuth access token of a user is accepted: no API key (`bak_…`) and
+    no token of an application account.
+
+    Every response carries `x-trace-id`; an error body's `trace_id` equals it.
+    Ignore fields of an answer you do not know, and expect further values of
+    `type`, `auth_type` and `reason`.
+servers:
+  - url: /api/bkn-connect/v1
+security:
+  - BearerAuth: []
+tags:
+  - name: Connections
+paths:
+  /connections:
+    get:
+      tags: [Connections]
+      operationId: listConnections
+      summary: List the connections I may view
+      description: |
+        All of them, without pages. The list is complete or there is none: when
+        the permissions cannot be determined, the answer is 503.
+      parameters:
+        - name: keyword
+          in: query
+          description: Keeps the connections with this text in the name or the shown address, ignoring case.
+          schema:
+            type: string
+            maxLength: 255
+            default: ''
+        - name: state
+          in: query
+          schema:
+            $ref: '#/components/schemas/State'
+        - name: sort
+          in: query
+          description: |
+            Names are compared by code point, times by millisecond, and equal
+            ones by `id` in the same direction. The list of data catalogs in
+            `vega` has the same order, so the two can be merged.
+          schema:
+            type: string
+            enum: [name, create_time, update_time]
+            default: update_time
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+      responses:
+        '200':
+          description: The connections.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries, total]
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Connection'
+                  total:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /connections/{connection_id}:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    get:
+      tags: [Connections]
+      operationId: getConnection
+      summary: Show one connection
+      responses:
+        '200':
+          $ref: '#/components/responses/Details'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /connections/{connection_id}/static-items:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    put:
+      tags: [Connections]
+      operationId: replaceStaticItems
+      summary: Replace the fixed credential
+      description: |
+        Needs the permission to modify the resource. The list is complete: an
+        item that is not in it is removed, and an item without `value` keeps
+        the stored one. Takes effect with the next call to the external system,
+        also for a published version of the resource.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [static_items]
+              properties:
+                static_items:
+                  type: array
+                  minItems: 1
+                  maxItems: 32
+                  items:
+                    $ref: '#/components/schemas/NewStaticItem'
+            example:
+              static_items:
+                - in: header
+                  name: Authorization
+                  value: Bearer example-2
+                - in: query
+                  name: tenant
+      responses:
+        '200':
+          $ref: '#/components/responses/Details'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            `KEY_MISSING`: an item without `value` is to keep its stored one,
+            but the platform no longer has the key it was encrypted with. Send
+            every value.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    ConnectionId:
+      name: connection_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+  headers:
+    TraceID:
+      description: |
+        The trace of the request: the caller's, from `x-trace-id` or
+        `traceparent`, or a new one.
+      schema:
+        type: string
+        pattern: ^[0-9a-f]{32}$
+  responses:
+    Details:
+      description: The connection.
+      headers:
+        x-trace-id:
+          $ref: '#/components/headers/TraceID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ConnectionDetails'
+          example:
+            id: 6f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b
+            name: 工单系统
+            type: mcp
+            auth_type: static
+            address: https://ticket.example.com/mcp
+            state: invalid
+            reason: credential_rejected
+            references:
+              - resource_type: mcp
+                resource_id: 0f8c1d6e-6a0b-4a51-9a3e-2b6d1a7c9e10
+                slot: release
+            operations: [view, modify]
+            create_time: '2026-12-31T08:00:00.000Z'
+            update_time: '2026-12-31T08:00:00.000Z'
+            verify_tls: true
+            creator:
+              id: 2c1f0a9e-7a55-4f0e-8a54-6d1f3f0f7c11
+              name: 李雷
+            last_test:
+              time: '2026-12-31T08:00:00.000Z'
+              error: null
+            rejected_time: '2026-12-31T09:30:00.000Z'
+            static_items:
+              - in: header
+                name: Authorization
+    InvalidParameter:
+      description: '`INVALID_PARAMETER`: nothing was changed. `details` names the fields, never their values.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error_code: INVALID_PARAMETER
+            message: 'Invalid parameter: static_items.0.name'
+            trace_id: 4bf92f3577b34da6a3ce929d0e0e4736
+            details:
+              - field: static_items.0.name
+                reason: reserved_name
+    Unauthorized:
+      description: '`UNAUTHORIZED`: there is no access token of a signed-in user, or it is no longer valid.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: '`FORBIDDEN`: you do not have the permission for this on the resource of the connection.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: '`RESOURCE_NOT_FOUND`: there is no such connection, or it was deleted with its resource.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    IdentityUnavailable:
+      description: |
+        `IDENTITY_UNAVAILABLE`: the sign-in or the permissions could not be
+        checked. Nothing was changed; repeat the request later.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      description: In lower case.
+    ResourceType:
+      type: string
+      enum: [mcp]
+      description: '`mcp`: an MCP server, with the slots `draft` and `release`.'
+    AuthType:
+      type: string
+      enum: [static]
+      description: '`static`: the same headers and query parameters for every caller.'
+    State:
+      type: string
+      enum: [ready, incomplete, invalid]
+      description: |
+        Whether the credential can be used, as far as is known. It does not say
+        that the external system is reachable.
+    StateReason:
+      type: string
+      nullable: true
+      enum: [credential_missing, credential_rejected, key_missing, null]
+      description: |
+        Null when `ready`. `incomplete`: `credential_missing`, not entered yet,
+        as after an import. `invalid`: `credential_rejected`, the external
+        system answered 401; `key_missing`, the platform no longer has the key
+        the credential was encrypted with.
+    StaticItem:
+      type: object
+      required: [in, name]
+      properties:
+        in:
+          type: string
+          enum: [header, query]
+        name:
+          type: string
+    NewStaticItem:
+      type: object
+      additionalProperties: false
+      required: [in, name]
+      properties:
+        in:
+          type: string
+          enum: [header, query]
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: |
+            Unique among the items; header names regardless of case. Headers the
+            platform or the client of the resource sets itself are refused with
+            `reserved_name`.
+        value:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 8192
+          description: Without it, the stored value stays.
+    Reference:
+      type: object
+      required: [resource_type, resource_id, slot]
+      properties:
+        resource_type:
+          $ref: '#/components/schemas/ResourceType'
+        resource_id:
+          type: string
+        slot:
+          type: string
+          description: The version of the resource that uses the connection.
+    Connection:
+      type: object
+      required:
+        [id, name, type, auth_type, address, state, reason, references, operations, create_time, update_time]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/ResourceType'
+        auth_type:
+          $ref: '#/components/schemas/AuthType'
+        address:
+          type: string
+          description: Without its query.
+        state:
+          $ref: '#/components/schemas/State'
+        reason:
+          $ref: '#/components/schemas/StateReason'
+        references:
+          type: array
+          description: What uses the connection. All entries are of one resource.
+          items:
+            $ref: '#/components/schemas/Reference'
+        operations:
+          type: array
+          description: What you may do with the connection.
+          items:
+            type: string
+            enum: [view, modify]
+        create_time:
+          type: string
+          format: date-time
+          description: In UTC, always with milliseconds.
+        update_time:
+          type: string
+          format: date-time
+          description: Of the last change, a replaced credential included. In UTC, always with milliseconds.
+    ConnectionDetails:
+      allOf:
+        - $ref: '#/components/schemas/Connection'
+        - type: object
+          required: [verify_tls, creator, last_test, rejected_time, static_items]
+          properties:
+            verify_tls:
+              type: boolean
+              description: Whether the certificate of the external system is checked.
+            creator:
+              type: object
+              required: [id, name]
+              properties:
+                id:
+                  type: string
+                name:
+                  type: string
+                  nullable: true
+                  description: Null when the account no longer exists or the name cannot be read now.
+            last_test:
+              type: object
+              nullable: true
+              description: The last connection test of the present credential. Null when there was none.
+              required: [time, error]
+              properties:
+                time:
+                  type: string
+                  format: date-time
+                error:
+                  type: string
+                  nullable: true
+                  enum: [credential_rejected, scope_insufficient, forbidden, protocol_error, null]
+                  description: |
+                    Null when the test passed. `credential_rejected`: 401;
+                    `scope_insufficient`: 403 with that reason; `forbidden`: any
+                    other 403; `protocol_error`: an answer that is not the
+                    expected protocol.
+            rejected_time:
+              type: string
+              format: date-time
+              nullable: true
+              description: |
+                When the external system last answered 401 to the present
+                credential. Null when it has not, or a test has passed since.
+            static_items:
+              type: array
+              description: The items of the fixed credential, without their values.
+              items:
+                $ref: '#/components/schemas/StaticItem'
+    Error:
+      type: object
+      required: [error_code, message, trace_id]
+      properties:
+        error_code:
+          type: string
+        message:
+          type: string
+          description: For logs. Does not repeat anything from the request.
+        trace_id:
+          type: string
+        details:
+          type: array
+          items:
+            type: object
+            required: [field, reason]
+            properties:
+              field:
+                type: string
+              reason:
+                type: string

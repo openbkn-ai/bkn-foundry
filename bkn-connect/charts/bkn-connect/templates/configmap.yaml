@@ -15,3 +15,9 @@ data:
   RDSPORT: {{ $rds.port | default 3306 | toString | quote }}
   RDSUSER: {{ required "depServices.rds.user is required" $rds.user | quote }}
   RDSDBNAME: {{ .Values.config.db.name | quote }}
+  {{- with index .Values.depServices "hydra-admin" }}
+  CONNECT_HYDRA_ADMIN_URL: {{ printf "%s://%s:%v" (.protocol | default "http") .host .port | quote }}
+  {{- end }}
+  {{- with index .Values.depServices "bkn-safe" }}
+  CONNECT_SAFE_URL: {{ printf "%s://%s:%v" (.protocol | default "http") .host .port | quote }}
+  {{- end }}

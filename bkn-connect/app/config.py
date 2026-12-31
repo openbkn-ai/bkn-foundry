@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -33,6 +33,16 @@ class ConfigError(Exception):
 
 
 @dataclass(frozen=True)
+class Audit:
+    """Where the records for the platform's audit go."""
+
+    brokers: str
+    username: str
+    password: str = field(repr=False)
+    environment: str
+
+
+@dataclass(frozen=True)
 class Settings:
     database: URL = field(repr=False)
     secret_keys: KeyRing = field(repr=False)
@@ -43,6 +53,9 @@ class Settings:
     # Public addresses of the platform's gateway and of Studio; unset, OAuth is not available.
     public_url: str | None = None
     studio_url: str | None = None
+    hydra_admin_url: str = "http://bkn-safe-hydra-admin:4445"
+    safe_url: str = "http://bkn-safe:3000"
+    audit: Audit | None = None
 
 
 def load(environ: Mapping[str, str] | None = None) -> Settings:
@@ -72,6 +85,24 @@ def load(environ: Mapping[str, str] | None = None) -> Settings:
         log_level=_log_level(env),
         public_url=_url(env, "CONNECT_PUBLIC_URL"),
         studio_url=_url(env, "CONNECT_STUDIO_URL"),
+        hydra_admin_url=_url(env, "CONNECT_HYDRA_ADMIN_URL") or Settings.hydra_admin_url,
+        safe_url=_url(env, "CONNECT_SAFE_URL") or Settings.safe_url,
+        audit=_audit(env, required),
+    )
+
+
+def _audit(env: Mapping[str, str], required: Callable[[str], str]) -> Audit | None:
+    # The names other services of the platform use as well.
+    if not env.get("BKN_AUDIT_KAFKA_BROKERS"):
+        return None
+    environment = required("BKN_AUDIT_ENVIRONMENT")
+    if environment not in ("development", "test", "staging", "production"):
+        raise ConfigError("BKN_AUDIT_ENVIRONMENT is not development, test, staging or production")
+    return Audit(
+        brokers=required("BKN_AUDIT_KAFKA_BROKERS"),
+        username=required("BKN_AUDIT_KAFKA_USERNAME"),
+        password=required("BKN_AUDIT_KAFKA_PASSWORD"),
+        environment=environment,
     )
 
 

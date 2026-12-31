@@ -45,6 +45,12 @@ _HTTP_HEADERS = frozenset(
 class ResourceType:
     # The versions of a resource that can use different connections.
     slots: frozenset[str]
+    # Its type in bkn-safe, and what one has to be allowed there to see and to change its connection.
+    safe_type: str
+    view: str
+    modify: str
+    # Its place in the platform's audit.
+    audit_module: str
     # Header names its client sets, in lower case, besides the general ones.
     client_headers: frozenset[str] = frozenset()
 
@@ -62,6 +68,10 @@ class ResourceType:
 RESOURCE_TYPES = {
     "mcp": ResourceType(
         slots=frozenset({"draft", "release"}),
+        safe_type="mcp",
+        view="view",
+        modify="modify",
+        audit_module="execution_factory",
         client_headers=frozenset({"mcp-session-id", "mcp-protocol-version", "last-event-id"}),
     ),
 }

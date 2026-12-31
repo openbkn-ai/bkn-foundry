@@ -10,6 +10,8 @@ on:
       - 'bkn-connect/**'
       - 'migrations/bkn-connect/**'
       - 'docs/api/bkn-connect/**'
+      # The audit accepts only what these files allow; tests/test_audit.py reads them.
+      - 'bkn-trace/agent-observability/src/drivenadapter/kafkaaccess/auditvalidator/assets/**'
       - '.github/workflows/ci-bkn-connect.yml'
 
 permissions:

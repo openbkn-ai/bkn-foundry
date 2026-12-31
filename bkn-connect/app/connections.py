@@ -71,21 +71,21 @@ def find(c: Connection, connection_id: str, service: str, resource: Resource | N
     return row
 
 
-def lock(c: Connection, connection_id: str) -> bool:
-    """Hold the connection until the transaction ends. False when it does not exist.
+def lock(c: Connection, connection_id: str) -> Row | None:
+    """Hold the connection until the transaction ends. None when it does not exist.
 
     To be the first statement: what the transaction reads afterwards is then what others committed
     before. Every change of the references goes through here, so that a connection is not deleted for
     want of references while one is being added.
     """
-    con = db.connection.c.f_connection_id
-    return c.execute(select(con).where(con == connection_id).with_for_update()).first() is not None
+    con = db.connection
+    return c.execute(select(con).where(con.c.f_connection_id == connection_id).with_for_update()).first()
 
 
 def create(
     engine: Engine, keys: KeyRing, new: NewConnection, resource: Resource, idempotency_key: str, account: str
-) -> tuple[str, bool]:
-    """The connection's id, and whether it is new.
+) -> tuple[Row, bool]:
+    """The connection, and whether it is new.
 
     The connection and its first reference are written together. The same key again returns the same
     connection, whatever its credentials are now.
@@ -93,7 +93,7 @@ def create(
     resource_type, auth_type = RESOURCE_TYPES[resource.type], AUTH_TYPES[new.auth_type]
     con = db.connection.c
 
-    def insert_new(c: Connection) -> str:
+    def insert_new(c: Connection) -> Row:
         connection_id, now = str(uuid.uuid4()), db.utcnow()
         changed = {"f_updated_by": account, "f_updated_at": now}
         settings = auth_type.new(new.items, resource_type, keys, env_aad(connection_id, db.PROD))
@@ -120,11 +120,11 @@ def create(
             )
         )
         refer(c, connection_id, resource)
-        return connection_id
+        return find(c, connection_id, resource.service)
 
-    def reuse(c: Connection, connection_id: str) -> bool:
+    def reuse(c: Connection, connection_id: str) -> Row | None:
         if not lock(c, connection_id):
-            return False
+            return None
         try:
             row = find(c, connection_id, resource.service)
             refer(c, connection_id, resource)
@@ -134,13 +134,14 @@ def create(
             raise RequestError(
                 409, IDEMPOTENCY_CONFLICT, "This Idempotency-Key was used for another connection."
             )
-        return True
+        return row
 
     for retry in (True, True, False):
         with engine.connect() as c:
             existing = c.scalar(select(con.f_connection_id).where(con.f_idempotency_key == idempotency_key))
-        if existing and db.transaction(engine, lambda c, found=existing: reuse(c, found)):
-            return existing, False
+        row = existing and db.transaction(engine, lambda c, found=existing: reuse(c, found))
+        if row:
+            return row, False
         try:
             return db.transaction(engine, insert_new), True
         except IntegrityError:
@@ -197,18 +198,20 @@ def change(
     name: str | None = None,
     verify_tls: bool | None = None,
     items: Sequence[Item] | None = None,
-) -> Row:
-    """Change what may change in place. The address and the way to authenticate may not: whoever
-    changed the address would receive the credential meant for the old one."""
+) -> tuple[Row, bool]:
+    """Change what may change in place, and whether the credential did. The address and the way to
+    authenticate may not: whoever changed the address would receive the credential meant for the old
+    one."""
     con, env = db.connection, db.connection_env
 
-    def work(c: Connection) -> Row:
+    def work(c: Connection) -> tuple[Row, bool]:
         if not lock(c, connection_id):
             raise not_found()
         row = find(c, connection_id, service)
         settings = {}
         if items is not None:
             settings = AUTH_TYPES[row.f_auth_type].replaced(row, items, RESOURCE_TYPES[row.f_type], keys)
+        replaced = bool(settings)
         if verify_tls is not None and verify_tls != row.f_verify_tls:
             settings["f_verify_tls"] = verify_tls
         changed = {"f_updated_by": account, "f_updated_at": db.utcnow()}
@@ -218,7 +221,7 @@ def change(
         if settings or name not in (None, row.f_name):
             this = con.c.f_connection_id == connection_id
             c.execute(update(con).where(this).values(f_name=name or row.f_name, **changed))
-        return find(c, connection_id, service)
+        return find(c, connection_id, service), replaced
 
     return db.transaction(engine, work)
 

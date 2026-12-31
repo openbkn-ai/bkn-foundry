@@ -13,10 +13,10 @@ from sqlalchemy import func, select, update
 from app import crypto, db
 from app.auth_types import AUTH_TYPES, Item, Material
 from app.resource_types import RESOURCE_TYPES, ResourceType
-from app.routes.internal import ItemBody
+from app.routes.shared import ItemBody
 from app.state import READY
 
-from .conftest import ADDRESS, AS_SERVICE, IN, SERVICE_KEY, VALUE
+from .conftest import ADDRESS, AS_SERVICE, IN, OUT, SERVICE_KEY, VALUE
 
 HEADER = {"in": "header", "name": "Authorization", "value": VALUE}
 QUERY = {"in": "query", "name": "api_key", "value": VALUE + "&é"}
@@ -384,7 +384,7 @@ def test_a_failure_to_issue_is_in_the_log(api, caplog):
     assert f"/{connection_id}/material 403 TARGET_NOT_ALLOWED" in lines[-1]
 
 
-def test_new_kinds_need_no_change_elsewhere(api, monkeypatch):
+def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatch):
     class Fixed:
         def new(self, items, resource_type, keys, aad):
             return {"f_generation": 7}
@@ -401,12 +401,18 @@ def test_new_kinds_need_no_change_elsewhere(api, monkeypatch):
         def tested(self, engine, row, generation, error):
             return True
 
+        def shown(self, row):
+            return {"fixed": True}
+
     class SameHost(ResourceType):
         def allows(self, target, address):
             return target.startswith(address)
 
     monkeypatch.setitem(AUTH_TYPES, "fixed", Fixed())
-    monkeypatch.setitem(RESOURCE_TYPES, "toolbox", SameHost(slots=frozenset({"only"})))
+    kind = SameHost(
+        frozenset({"only"}), safe_type="tool_box", view="read", modify="write", audit_module="tools"
+    )
+    monkeypatch.setitem(RESOURCE_TYPES, "toolbox", kind)
     resource = {"type": "toolbox", "id": "t1", "slot": "only"}
     body = {"name": "t", "address": "https://t.example.com/", "auth_type": "fixed", "resource": resource}
     connection_id = api.post(f"{IN}/connections", json=body, headers={"Idempotency-Key": "t"}).json()["id"]
@@ -416,6 +422,9 @@ def test_new_kinds_need_no_change_elsewhere(api, monkeypatch):
     assert api.post(f"{path}/invalidate", json={**call, "generation": 7, "status": 401}).status_code == 200
     assert api.post(f"{path}/test-result", json={"generation": 7, "error": None}).json() == {"recorded": True}
     assert states(api, resource_type="toolbox") == [("t1", "only", "ready", None)]
+    platform.granted["u-1", "tool_box", "t1"] = ["read", "write"]
+    shown = signed_in().get(f"{OUT}/connections/{connection_id}").json()
+    assert (shown["type"], shown["operations"], shown["fixed"]) == ("toolbox", ["view", "modify"], True)
 
 
 def test_credentials_are_not_in_representations(api):

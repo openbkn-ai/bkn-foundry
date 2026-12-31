@@ -50,6 +50,28 @@ depServices:
     port: 3330
     user: root
     password: ""
+  # Checks the access tokens of people who use the public API.
+  hydra-admin:
+    host: bkn-safe-hydra-admin
+    port: 4445
+    protocol: http
+  # Knows who may view and modify a resource, and the names of accounts.
+  bkn-safe:
+    host: bkn-safe
+    port: 3000
+    protocol: http
+
+# Records of who created or deleted a connection or replaced its credential, for
+# the platform's audit. The same settings as bkn-safe's; the Secret holds the
+# Kafka account. Off, nothing is recorded.
+auditPublisher:
+  enabled: false
+  # development, test, staging or production
+  environment: ""
+  brokers: ""
+  credentialsSecretName: ""
+  usernameSecretKey: username
+  passwordSecretKey: password
 
 config:
   db:

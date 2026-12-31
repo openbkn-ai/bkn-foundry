@@ -53,6 +53,9 @@ class AuthType(Protocol):
 
     def state(self, row: Row, keys: KeyRing) -> State: ...
 
+    def shown(self, row: Row) -> dict[str, Any]:
+        """What the users of the connection see of it, besides the state. No secret."""
+
     def material(self, engine: Engine, keys: KeyRing, row: Row) -> Material: ...
 
     def rejected(self, engine: Engine, keys: KeyRing, row: Row, generation: int, status: int) -> None:

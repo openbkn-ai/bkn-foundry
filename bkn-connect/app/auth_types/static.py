@@ -71,6 +71,9 @@ class Static:
             return state.invalid(state.KEY_MISSING)
         return state.invalid(state.CREDENTIAL_REJECTED) if row.f_rejected_at else state.READY
 
+    def shown(self, row: Row) -> dict[str, Any]:
+        return {"static_items": json.loads(row.f_static_items)}
+
     def material(self, engine: Engine, keys: KeyRing, row: Row) -> Material:
         """Also after a rejection: some servers answer 401 to single tools only."""
         if row.f_secret is None:

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
@@ -15,20 +17,30 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import config, db, errors, tracing
-from .routes import internal
+from . import audit, config, db, errors, tracing
+from .peers import Peers
+from .routes import internal, public
 
 log = logging.getLogger("bkn_connect")
 
 
-def create_app(settings: config.Settings, engine: Engine) -> FastAPI:
+def create_app(settings: config.Settings, engine: Engine, peers: Peers, auditor: audit.Audit) -> FastAPI:
+    @asynccontextmanager
+    async def running(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        auditor.close()
+        peers.close()
+
     # No interactive documentation: the contract is docs/api/bkn-connect.
-    app = FastAPI(title="bkn-connect", openapi_url=None)
+    app = FastAPI(title="bkn-connect", openapi_url=None, lifespan=running)
     app.state.settings = settings
     app.state.engine = engine
+    app.state.peers = peers
+    app.state.audit = auditor
     errors.install(app)
     tracing.install(app)
     app.include_router(internal.router())
+    app.include_router(public.router())
 
     @app.get("/health/alive")
     def alive() -> dict[str, str]:
@@ -75,8 +87,12 @@ def main() -> None:
         log.error("bkn-connect cannot start: %s", exc)
         sys.exit(1)
     log.setLevel(settings.log_level)
+    # One line for each request to Hydra and bkn-safe, otherwise.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    peers = Peers(settings.hydra_admin_url, settings.safe_url)
+    app = create_app(settings, engine, peers, audit.connect(settings.audit, peers))
     # tracing writes the request log; uvicorn's own would include query strings.
-    uvicorn.run(create_app(settings, engine), host=settings.host, port=settings.port, access_log=False)
+    uvicorn.run(app, host=settings.host, port=settings.port, access_log=False)
 
 
 if __name__ == "__main__":
