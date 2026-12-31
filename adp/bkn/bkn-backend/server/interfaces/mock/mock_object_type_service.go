@@ -118,6 +118,21 @@ func (mr *MockObjectTypeServiceMockRecorder) CreateObjectTypes(ctx, tx, objectTy
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateObjectTypes", reflect.TypeOf((*MockObjectTypeService)(nil).CreateObjectTypes), ctx, tx, objectTypes, mode, needCreateConceptGroupRelation, strictMode)
 }
 
+// DatasetToDelete mocks base method.
+func (m *MockObjectTypeService) DatasetToDelete(ctx context.Context, knID, branch, otID string) (*interfaces.BoundDataset, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DatasetToDelete", ctx, knID, branch, otID)
+	ret0, _ := ret[0].(*interfaces.BoundDataset)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DatasetToDelete indicates an expected call of DatasetToDelete.
+func (mr *MockObjectTypeServiceMockRecorder) DatasetToDelete(ctx, knID, branch, otID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DatasetToDelete", reflect.TypeOf((*MockObjectTypeService)(nil).DatasetToDelete), ctx, knID, branch, otID)
+}
+
 // DeleteObjectTypesByIDs mocks base method.
 func (m *MockObjectTypeService) DeleteObjectTypesByIDs(ctx context.Context, tx *sql.Tx, knID, branch string, otIDs []string) error {
 	m.ctrl.T.Helper()
@@ -144,6 +159,20 @@ func (m *MockObjectTypeService) DeleteObjectTypesByKnID(ctx context.Context, tx 
 func (mr *MockObjectTypeServiceMockRecorder) DeleteObjectTypesByKnID(ctx, tx, knID, branch any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteObjectTypesByKnID", reflect.TypeOf((*MockObjectTypeService)(nil).DeleteObjectTypesByKnID), ctx, tx, knID, branch)
+}
+
+// DeleteUnusedDataset mocks base method.
+func (m *MockObjectTypeService) DeleteUnusedDataset(ctx context.Context, dataset *interfaces.BoundDataset) *interfaces.DeletedDataset {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteUnusedDataset", ctx, dataset)
+	ret0, _ := ret[0].(*interfaces.DeletedDataset)
+	return ret0
+}
+
+// DeleteUnusedDataset indicates an expected call of DeleteUnusedDataset.
+func (mr *MockObjectTypeServiceMockRecorder) DeleteUnusedDataset(ctx, dataset any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteUnusedDataset", reflect.TypeOf((*MockObjectTypeService)(nil).DeleteUnusedDataset), ctx, dataset)
 }
 
 // FilterObjectTypesForRead mocks base method.
@@ -174,6 +203,36 @@ func (m *MockObjectTypeService) GetAllObjectTypesByKnID(ctx context.Context, knI
 func (mr *MockObjectTypeServiceMockRecorder) GetAllObjectTypesByKnID(ctx, knID, branch any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAllObjectTypesByKnID", reflect.TypeOf((*MockObjectTypeService)(nil).GetAllObjectTypesByKnID), ctx, knID, branch)
+}
+
+// GetBoundDataset mocks base method.
+func (m *MockObjectTypeService) GetBoundDataset(ctx context.Context, knID, branch, otID string) (*interfaces.BoundDataset, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetBoundDataset", ctx, knID, branch, otID)
+	ret0, _ := ret[0].(*interfaces.BoundDataset)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetBoundDataset indicates an expected call of GetBoundDataset.
+func (mr *MockObjectTypeServiceMockRecorder) GetBoundDataset(ctx, knID, branch, otID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetBoundDataset", reflect.TypeOf((*MockObjectTypeService)(nil).GetBoundDataset), ctx, knID, branch, otID)
+}
+
+// GetDataResourceUsages mocks base method.
+func (m *MockObjectTypeService) GetDataResourceUsages(ctx context.Context, resourceID string) (*interfaces.DataResourceUsages, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetDataResourceUsages", ctx, resourceID)
+	ret0, _ := ret[0].(*interfaces.DataResourceUsages)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetDataResourceUsages indicates an expected call of GetDataResourceUsages.
+func (mr *MockObjectTypeServiceMockRecorder) GetDataResourceUsages(ctx, resourceID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetDataResourceUsages", reflect.TypeOf((*MockObjectTypeService)(nil).GetDataResourceUsages), ctx, resourceID)
 }
 
 // GetObjectTypeByID mocks base method.

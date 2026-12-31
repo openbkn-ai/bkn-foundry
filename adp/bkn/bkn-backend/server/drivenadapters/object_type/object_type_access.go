@@ -2154,6 +2154,44 @@ func (ota *objectTypeAccess) ListHandlingEventClasses(ctx context.Context, knID 
 	return result, rows.Err()
 }
 
+// ListDataResourceUsages lists the object types of every network and branch that are bound to the
+// data resource. The text match narrows the rows, the decoded binding decides.
+func (ota *objectTypeAccess) ListDataResourceUsages(ctx context.Context, resourceID string) ([]*interfaces.DataResourceUsage, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "ListObjectTypeDataResourceUsages")
+	defer span.End()
+
+	sqlStr, vals, err := sq.Select("f_kn_id", "f_branch", "f_id", "f_name", "f_data_source").From(OT_TABLE_NAME).
+		Where(sq.Like{"f_data_source": "%" + resourceID + "%"}).
+		OrderBy("f_kn_id", "f_id", "f_branch").
+		ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := ota.db.Query(sqlStr, vals...)
+	if err != nil {
+		common.LogSafeError(ctx, "Query object types bound to a data resource failed", err)
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var result []*interfaces.DataResourceUsage
+	for rows.Next() {
+		usage := &interfaces.DataResourceUsage{Kind: interfaces.MODULE_TYPE_OBJECT_TYPE}
+		var stored []byte
+		if err = rows.Scan(&usage.KNID, &usage.Branch, &usage.ID, &usage.Name, &stored); err != nil {
+			return nil, err
+		}
+		var source *interfaces.ResourceInfo
+		if err = common.UnmarshalStoredJSON(stored, &source); err != nil {
+			return nil, err
+		}
+		if source != nil && source.ID == resourceID {
+			result = append(result, usage)
+		}
+	}
+	span.SetStatus(codes.Ok, "")
+	return result, rows.Err()
+}
+
 func (ota *objectTypeAccess) ListDeprecatedObjectTypes(ctx context.Context, knID string, branch string) ([]*interfaces.ObjectType, error) {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "ListDeprecatedObjectTypes")
 	defer span.End()

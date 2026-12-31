@@ -221,6 +221,21 @@ func (mr *MockRelationTypeAccessMockRecorder) GetRelationTypesTotal(ctx, query a
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetRelationTypesTotal", reflect.TypeOf((*MockRelationTypeAccess)(nil).GetRelationTypesTotal), ctx, query)
 }
 
+// ListDataResourceUsages mocks base method.
+func (m *MockRelationTypeAccess) ListDataResourceUsages(ctx context.Context, resourceID string) ([]*interfaces.DataResourceUsage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListDataResourceUsages", ctx, resourceID)
+	ret0, _ := ret[0].([]*interfaces.DataResourceUsage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListDataResourceUsages indicates an expected call of ListDataResourceUsages.
+func (mr *MockRelationTypeAccessMockRecorder) ListDataResourceUsages(ctx, resourceID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListDataResourceUsages", reflect.TypeOf((*MockRelationTypeAccess)(nil).ListDataResourceUsages), ctx, resourceID)
+}
+
 // ListDeprecatedOrFallbackRelationTypeIDs mocks base method.
 func (m *MockRelationTypeAccess) ListDeprecatedOrFallbackRelationTypeIDs(ctx context.Context, knID, branch string) ([]string, error) {
 	m.ctrl.T.Helper()

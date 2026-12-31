@@ -801,6 +801,45 @@ func (rta *relationTypeAccess) GetRelationTypesByIDs(ctx context.Context, knID s
 	return relationTypes, nil
 }
 
+// ListDataResourceUsages lists the relation types of every network and branch whose links are rows of
+// the data resource. The text match narrows the rows, the decoded mapping decides.
+func (rta *relationTypeAccess) ListDataResourceUsages(ctx context.Context, resourceID string) ([]*interfaces.DataResourceUsage, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "ListRelationTypeDataResourceUsages")
+	defer span.End()
+
+	sqlStr, vals, err := sq.Select("f_kn_id", "f_branch", "f_id", "f_name", "f_mapping_rules").From(RT_TABLE_NAME).
+		Where(sq.Eq{"f_type": interfaces.RELATION_TYPE_INDIRECT}).
+		Where(sq.Like{"f_mapping_rules": "%" + resourceID + "%"}).
+		OrderBy("f_kn_id", "f_id", "f_branch").
+		ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := rta.db.Query(sqlStr, vals...)
+	if err != nil {
+		common.LogSafeError(ctx, "Query relation types backed by a data resource failed", err)
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var result []*interfaces.DataResourceUsage
+	for rows.Next() {
+		usage := &interfaces.DataResourceUsage{Kind: interfaces.MODULE_TYPE_RELATION_TYPE}
+		var stored []byte
+		if err = rows.Scan(&usage.KNID, &usage.Branch, &usage.ID, &usage.Name, &stored); err != nil {
+			return nil, err
+		}
+		var rules interfaces.InDirectMapping
+		if err = common.UnmarshalStoredJSON(stored, &rules); err != nil {
+			return nil, err
+		}
+		if rules.BackingDataSource != nil && rules.BackingDataSource.ID == resourceID {
+			result = append(result, usage)
+		}
+	}
+	span.SetStatus(codes.Ok, "")
+	return result, rows.Err()
+}
+
 func (rta *relationTypeAccess) UpdateRelationType(ctx context.Context, tx *sql.Tx, relationType *interfaces.RelationType) error {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "UpdateRelationType")
 	defer span.End()

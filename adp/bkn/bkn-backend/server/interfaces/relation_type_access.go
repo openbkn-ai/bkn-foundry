@@ -27,6 +27,8 @@ type RelationTypeAccess interface {
 	// ListDeprecatedOrFallbackRelationTypeIDs lists the IDs of the relation types of the branch that
 	// are deprecated or are a fallback path.
 	ListDeprecatedOrFallbackRelationTypeIDs(ctx context.Context, knID string, branch string) ([]string, error)
+	// ListDataResourceUsages lists the relation types of every network and branch whose links are rows of the data resource.
+	ListDataResourceUsages(ctx context.Context, resourceID string) ([]*DataResourceUsage, error)
 	UpdateRelationType(ctx context.Context, tx *sql.Tx, relationType *RelationType) error
 	UpdateRelationTypes(ctx context.Context, tx *sql.Tx, relationTypes []*RelationType) error
 	DeleteRelationTypesByIDs(ctx context.Context, tx *sql.Tx, knID string, branch string, rtIDs []string) (int64, error)

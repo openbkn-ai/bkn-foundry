@@ -2277,3 +2277,24 @@ func Test_objectTypeAccess_ListObjectTypeSummaries(t *testing.T) {
 		})
 	})
 }
+
+func Test_objectTypeAccess_ListDataResourceUsages(t *testing.T) {
+	Convey("ListDataResourceUsages reads the object types bound to exactly the resource, in every network and branch\n", t, func() {
+		ota, smock := MockNewObjectTypeAccess(&common.AppSetting{})
+		smock.ExpectQuery("SELECT f_kn_id, f_branch, f_id, f_name, f_data_source FROM t_object_type WHERE f_data_source LIKE ? ORDER BY f_kn_id, f_id, f_branch").
+			WithArgs("%ds1%").
+			WillReturnRows(sqlmock.NewRows([]string{"f_kn_id", "f_branch", "f_id", "f_name", "f_data_source"}).
+				AddRow("kn1", "main", "order", "采购单", `{"type":"resource","id":"ds1","name":"采购单"}`).
+				// The text matched another resource, and a resource of that name.
+				AddRow("kn1", "main", "line", "采购明细", `{"type":"resource","id":"ds10"}`).
+				AddRow("kn2", "main", "copy", "副本", `{"type":"resource","id":"other","name":"ds1"}`).
+				AddRow("kn2", "v3", "order", "采购单", `{"type":"resource","id":"ds1"}`))
+		usages, err := ota.ListDataResourceUsages(testCtx, "ds1")
+		So(err, ShouldBeNil)
+		So(usages, ShouldResemble, []*interfaces.DataResourceUsage{
+			{Kind: "object_type", KNID: "kn1", Branch: "main", ID: "order", Name: "采购单"},
+			{Kind: "object_type", KNID: "kn2", Branch: "v3", ID: "order", Name: "采购单"},
+		})
+		So(smock.ExpectationsWereMet(), ShouldBeNil)
+	})
+}

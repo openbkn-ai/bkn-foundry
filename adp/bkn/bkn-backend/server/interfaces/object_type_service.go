@@ -34,6 +34,18 @@ type ObjectTypeService interface {
 	// UpdateDataProperties persists data properties after request validation.
 	UpdateDataProperties(ctx context.Context, objectType *ObjectType, dataProperties []*DataProperty, strictMode bool) error
 	DeleteObjectTypesByIDs(ctx context.Context, tx *sql.Tx, knID string, branch string, otIDs []string) error
+	// GetBoundDataset is the Dataset the object type is bound to and whether the caller can delete it
+	// together with the object type; nil when it has none.
+	GetBoundDataset(ctx context.Context, knID string, branch string, otID string) (*BoundDataset, error)
+	// DatasetToDelete is GetBoundDataset for deleting the object type and its Dataset. It refuses when
+	// the Dataset cannot be deleted.
+	DatasetToDelete(ctx context.Context, knID string, branch string, otID string) (*BoundDataset, error)
+	// DeleteUnusedDataset deletes, as the caller, the Dataset of an object type that has just been
+	// deleted, and keeps it when something uses it by now.
+	DeleteUnusedDataset(ctx context.Context, dataset *BoundDataset) *DeletedDataset
+	// GetDataResourceUsages lists the object types and relation types that use the data resource and
+	// that the caller may see.
+	GetDataResourceUsages(ctx context.Context, resourceID string) (*DataResourceUsages, error)
 
 	GetObjectTypeByID(ctx context.Context, tx *sql.Tx, knID string, branch string, otID string) (*ObjectType, error)
 	GetAllObjectTypesByKnID(ctx context.Context, knID string, branch string) (map[string]*ObjectType, error)

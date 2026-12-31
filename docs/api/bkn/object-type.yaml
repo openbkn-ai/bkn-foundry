@@ -1363,7 +1363,19 @@ paths:
           in: path
           required: true
         - name: force_delete
-          description: Whether to force deletion. Defaults to false. When false, returns a 400 error if a relation type binds the object type; when true, deletes it without that validation.
+          description: Whether to force deletion. Defaults to false. When false, returns a 400 error if a relation type or an action type binds the object type; when true, deletes it without that validation.
+          schema:
+            type: boolean
+            default: false
+          in: query
+        - name: delete_dataset
+          description: |
+            Whether to delete the Dataset the object type is bound to, with all its rows. Defaults to false, which
+            keeps the Dataset. Takes a single object type ID. Read the deletion impact first and let the person confirm:
+            the rows cannot be restored.
+
+            The Dataset is checked before anything is deleted. The object type is deleted first, then the Dataset, as
+            the caller. If that second step fails, the object type stays deleted and the answer says that the Dataset is kept.
           schema:
             type: boolean
             default: false
@@ -1375,11 +1387,29 @@ paths:
             default: main
           in: query
       responses:
+        "200":
+          description: The object type is deleted. Answered instead of 204 with `delete_dataset=true`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dataset]
+                properties:
+                  dataset:
+                    $ref: "#/components/schemas/DeletedDataset"
         "204":
           description: ok
         "400":
           description: |
-            BknBackend.ObjectType.ObjectTypeBoundByRelationType: without `force_delete=true`, a relation type is still bound to an object type to delete; `error_details` names the relation types. An invalid `force_delete` value answers BknBackend.ObjectType.InvalidParameter.
+            BknBackend.ObjectType.ObjectTypeBoundByRelationType: without `force_delete=true`, a relation type is still bound to an object type to delete; `error_details` names the relation types. BknBackend.ObjectType.ObjectTypeBoundByActionType: the same for action types. BknBackend.ObjectType.InvalidParameter: `force_delete` or `delete_dataset` is not a boolean, or `delete_dataset=true` was sent for several object types or for one that is not bound to a Dataset the caller may see.
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
+        "403":
+          description: |
+            The caller may not delete the object type. BknBackend.ObjectType.DatasetNotDeletable: with
+            `delete_dataset=true`, the caller may not delete the Dataset; nothing is deleted.
           content:
             application/json:
               schema:
@@ -1395,6 +1425,9 @@ paths:
             BknBackend.ObjectType.StillReferenced: an object type to delete is still the lifecycle replaced_by of a deprecated object type
             that this request does not delete. `error_details.references` lists each reference; change or remove them
             first, or delete the referring definitions in the same request.
+
+            BknBackend.ObjectType.DatasetNotDeletable: with `delete_dataset=true`, the Dataset is kept by the platform, or
+            others still use it, which includes other knowledge networks and versions that are not purged. Nothing is deleted.
           content:
             application/json:
               schema:
@@ -1475,6 +1508,82 @@ paths:
           description: Resource schema dependency failed.
         '503':
           description: Proxy or resource schema dependency unavailable.
+  /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/deletion-impact:
+    get:
+      tags:
+        - ObjectType
+      summary: Read what deleting an object type affects
+      operationId: getObjectTypeDeletionImpact
+      description: |
+        Requires view_detail on the object type. Lists the relation types and action types that name the object type,
+        and the Dataset it is bound to with its row count, so that a person can decide before the deletion. In a
+        network with versions the draft is judged, because a deletion changes the draft; this requires modify on the network.
+
+        Deleting the object type keeps its Dataset unless the request says `delete_dataset=true`.
+      parameters:
+        - name: kn_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: ot_ids
+          in: path
+          required: true
+          description: A single object type ID.
+          schema:
+            type: string
+        - name: branch
+          in: query
+          description: Branch. Defaults to main.
+          schema:
+            type: string
+        - name: kn_version
+          in: query
+          description: |
+            `draft`, which is also what a network with versions is judged by without this parameter. Other versions
+            are refused with 400.
+          schema:
+            type: string
+            enum: [draft]
+      responses:
+        '200':
+          description: What the deletion affects.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectTypeDeletionImpact'
+        '400':
+          description: The request names a version other than the draft.
+        '403':
+          description: The caller may not see the object type, or may not read the draft of a network with versions.
+        '404':
+          description: The object type does not exist.
+        '502':
+          description: The data the object type is bound to could not be read.
+  /api/bkn-backend/v1/data-resources/{resource_id}/usages:
+    get:
+      tags:
+        - ObjectType
+      summary: List the object types and relation types that use a data resource
+      operationId: getDataResourceUsages
+      description: |
+        Looks in every knowledge network and version, for example before a Dataset is deleted from its catalog.
+        Lists only what the caller may see; `has_hidden` says that there are more. A resource that nobody uses, or
+        that does not exist, answers an empty list.
+      parameters:
+        - name: resource_id
+          in: path
+          required: true
+          description: Data resource ID.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The usages.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataResourceUsages'
   /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/sample-data:
     get:
       tags:
@@ -1721,6 +1830,122 @@ components:
     OAuth2:
       $ref: '../_shared/auth.yaml#/components/securitySchemes/OAuth2'
   schemas:
+    ObjectTypeDeletionImpact:
+      description: What deleting an object type affects.
+      type: object
+      required: [relation_types, action_types]
+      properties:
+        relation_types:
+          description: The relation types that connect the object type.
+          type: array
+          items:
+            $ref: '#/components/schemas/ObjectTypeUser'
+        action_types:
+          description: |
+            The action types that act on the object type or declare in `impact_contracts` that they change it.
+            Empty in editions without action types.
+          type: array
+          items:
+            $ref: '#/components/schemas/ObjectTypeUser'
+        dataset:
+          $ref: '#/components/schemas/BoundDataset'
+    ObjectTypeUser:
+      type: object
+      required: [id, name, blocks_deletion]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        blocks_deletion:
+          description: Whether the object type can be deleted only after this one, or with `force_delete=true`.
+          type: boolean
+    BoundDataset:
+      description: |
+        The Dataset the object type is bound to. Absent when the object type is not bound to a Dataset, when the
+        platform keeps its data, as for an event class, or when the caller may not know of the data.
+      type: object
+      required: [id, name, deletable, usages]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        catalog_id:
+          description: Absent when the caller has no permission on the Dataset itself.
+          type: string
+        catalog_name:
+          description: Absent when the caller may not see the catalog.
+          type: string
+        row_count:
+          description: |
+            Rows now in the Dataset. Absent when the caller has no permission on the Dataset itself or the count
+            failed. Treat an absent count as "has data".
+          type: integer
+          format: int64
+        deletable:
+          description: Whether `delete_dataset=true` is accepted.
+          type: boolean
+        kept_reason:
+          description: |
+            Why the Dataset cannot be deleted together with the object type; absent when it can.
+            forbidden: the caller has no delete permission on it.
+            platform_data: the platform keeps it.
+            in_use: others use it, see `usages`.
+          type: string
+          enum: [forbidden, platform_data, in_use]
+        usages:
+          description: Who else uses the Dataset, this object type in other versions of the network included.
+          allOf:
+            - $ref: '#/components/schemas/DataResourceUsages'
+    DataResourceUsages:
+      description: The object types and relation types that read their data from a data resource.
+      type: object
+      required: [entries, has_hidden]
+      properties:
+        entries:
+          description: Those the caller may see.
+          type: array
+          items:
+            type: object
+            required: [kind, kn_id, kn_name, branch, id, name]
+            properties:
+              kind:
+                type: string
+                enum: [object_type, relation_type]
+              kn_id:
+                type: string
+              kn_name:
+                type: string
+              branch:
+                description: main, or in a network with versions `draft` or `v` and the version number.
+                type: string
+              id:
+                description: Object type ID or relation type ID.
+                type: string
+              name:
+                type: string
+        has_hidden:
+          description: Whether there are more that the caller may not see.
+          type: boolean
+    DeletedDataset:
+      description: What became of the Dataset of an object type deleted with `delete_dataset=true`.
+      type: object
+      required: [id, name, deleted]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        deleted:
+          type: boolean
+        kept_reason:
+          description: |
+            Why the Dataset is still there; absent when it is deleted.
+            in_use: something was bound to it during the deletion.
+            failed: its deletion failed or was not confirmed. Check the Dataset in its catalog.
+          type: string
+          enum: [in_use, failed]
     BasicInfo:
       description: Basic resource information containing an ID and name
       required:

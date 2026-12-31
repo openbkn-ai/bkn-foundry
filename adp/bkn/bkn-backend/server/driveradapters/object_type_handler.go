@@ -768,24 +768,7 @@ func (r *restHandler) DeleteObjectTypes(c *gin.Context) {
 	// When force_delete is false, verify that no relation type references the object type.
 	if !forceDelete {
 		// Query relation types to check whether the object type is referenced.
-		// Query relation types that use the object type as their source.
-		relationTypes, _, err := r.rts.ListRelationTypes(ctx, interfaces.RelationTypesQueryParams{
-			KNID:               knID,
-			Branch:             branch,
-			BoundObjectTypeIDs: otIDs,
-			PaginationQueryParameters: interfaces.PaginationQueryParameters{
-				Limit: -1,
-			},
-		})
-		if err != nil {
-			httpErr := err.(*httperrors.HTTPError)
-			oteltrace.AddHttpAttrs4HttpError(span, httpErr)
-			rest.ReplyError(c, httpErr)
-			return
-		}
-
-		// A relation type a kind keeps for an object type being deleted goes with it.
-		relationTypes, err = r.withoutKindRelations(ctx, knID, branch, otIDs, relationTypes)
+		relationTypes, err := r.boundRelationTypes(ctx, knID, branch, otIDs)
 		if err != nil {
 			httpErr := err.(*httperrors.HTTPError)
 			oteltrace.AddHttpAttrs4HttpError(span, httpErr)
@@ -853,6 +836,13 @@ func (r *restHandler) DeleteObjectTypes(c *gin.Context) {
 		}
 	}
 
+	// Refuse before anything is deleted when the Dataset cannot go with the object type.
+	dataset, err := r.datasetToDelete(ctx, c, knID, branch, otIDs)
+	if err != nil {
+		replyKNVersionError(c, err)
+		return
+	}
+
 	// Delete object types in batch.
 	err = r.deleteObjectTypes(ctx, knID, branch, otIDs)
 	if err != nil {
@@ -875,6 +865,10 @@ func (r *restHandler) DeleteObjectTypes(c *gin.Context) {
 	c.Set("operation_audit_target_names", auditNames)
 	logger.Debug("Handler DeleteObjectTypes Success")
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
+	if dataset != nil {
+		rest.ReplyOK(c, http.StatusOK, gin.H{"dataset": r.ots.DeleteUnusedDataset(ctx, dataset)})
+		return
+	}
 	rest.ReplyOK(c, http.StatusNoContent, nil)
 }
 
