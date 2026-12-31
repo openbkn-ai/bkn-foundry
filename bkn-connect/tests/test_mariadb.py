@@ -258,3 +258,21 @@ def test_people_who_come_back_at_the_same_time_make_one_grant(engine, pool, edit
         "succeeded"
     ] * 10
     assert grant(engine).f_status == grants.ACTIVE
+
+
+def test_a_grant_that_is_revoked_while_it_is_renewed_is_there_afterwards(
+    engine, editor, provider, returning, monkeypatch
+):
+    connection_id, back = returning
+    assert result(come_back(editor, back)) == "succeeded"
+    again = sign_in(provider, leave(editor, connection_id))
+    original = grants._account
+
+    def revoked_meanwhile(id_token):
+        # After the grant there is was looked for, and before it is written.
+        assert grants.remove(engine, *grants.shared(connection_id))
+        return original(id_token)
+
+    monkeypatch.setattr(grants, "_account", revoked_meanwhile)
+    assert result(come_back(editor, again)) == "succeeded"
+    assert grant(engine).f_status == grants.ACTIVE

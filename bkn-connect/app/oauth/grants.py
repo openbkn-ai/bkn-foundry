@@ -91,8 +91,8 @@ def store(
         "f_authorized_at": now,
         "f_last_used_at": None,
     }
-    if before is not None:
-        c.execute(update(_grant).where(*where).values(values))
+    # Its owner may have revoked it since: ``remove`` does not wait for the lock.
+    if before is not None and c.execute(update(_grant).where(*where).values(values)).rowcount:
         return
     this = {"f_connection_id": row.f_connection_id, "f_env": row.f_env, "f_holder": holder}
     c.execute(insert(_grant).values(f_grant_id=str(uuid.uuid4()), **this, **values))
