@@ -80,6 +80,9 @@ func TestObjectDataSourceOutputSchema(t *testing.T) {
 						if value, present := unbound["data_source"]; !present || value != nil {
 							t.Fatalf("absent binding must remain JSON null: %v", unbound)
 						}
+						if unbound["status"] != "no_data" {
+							t.Fatalf("an object type without data must say so: %v", unbound)
+						}
 						bound := objects[1].(map[string]any)["data_source"].(map[string]any)
 						if bound["id"] != "view" || bound["type"] != "resource" || bound["name"] != "View" {
 							t.Fatalf("binding changed: %v", bound)

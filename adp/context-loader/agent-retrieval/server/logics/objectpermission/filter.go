@@ -140,10 +140,10 @@ queue:
 		if objectType == nil {
 			continue
 		}
-		// ontology-query can only build a property plan for a published resource
-		// binding. Keep an unbound object discoverable, but expose no properties.
-		if objectType.DataSource == nil || strings.TrimSpace(objectType.DataSource.ID) == "" ||
-			(strings.TrimSpace(objectType.DataSource.Type) != "" && objectType.DataSource.Type != "resource") {
+		// ontology-query builds no property plan for a binding of another kind. Keep the
+		// object type discoverable, but expose no properties.
+		noData := objectType.DataSource == nil || strings.TrimSpace(objectType.DataSource.ID) == ""
+		if !noData && strings.TrimSpace(objectType.DataSource.Type) != "" && objectType.DataSource.Type != "resource" {
 			filtered[i] = filterObjectType(objectType, nil)
 			continue
 		}
@@ -182,6 +182,13 @@ queue:
 				schema, err = access.GetObjectTypeSchema(readCtx, knID, objectType.ID)
 			}
 			cancelRead()
+			if noData {
+				defer func() {
+					if filtered[i] != nil {
+						filtered[i].Status = interfaces.ObjectTypeStatusNoData
+					}
+				}()
+			}
 			var goneErr *interfaces.ObjectTypeSchemaGoneError
 			switch {
 			case err != nil && keepGone && errors.As(err, &goneErr) && goneErr.DataSourceGone:
@@ -199,6 +206,11 @@ queue:
 					gone.index, gone.err = i, err
 				}
 				mu.Unlock()
+				return
+			case noData && refused(err):
+				// An ontology-query from before object types without data had a schema refuses
+				// every one of them, and the object type is still worth listing.
+				filtered[i] = filterObjectType(objectType, nil)
 				return
 			case err != nil && readTimeout > 0 && ctx.Err() == nil && transientReadFailure(err):
 				filtered[i] = filterObjectType(objectType, nil)
@@ -284,6 +296,12 @@ func transientReadFailure(err error) bool {
 	return httpErr.HTTPCode >= 500 && errors.As(err, &dependency) && dependency.Body != nil
 }
 
+// refused reports a read ontology-query answered with a 4xx.
+func refused(err error) bool {
+	status, ok := infraErr.HTTPStatus(err)
+	return ok && status >= 400 && status < 500
+}
+
 func filterObjectType(source *interfaces.ObjectType,
 	permissions map[string]interfaces.PropertyAccessLevel) *interfaces.ObjectType {
 	filtered := *source
@@ -361,9 +379,8 @@ func clonePermissions(source map[string]interfaces.PropertyAccessLevel) map[stri
 // schema, masked or absent entry is the one that tells the caller something, and
 // it is kept whole.
 //
-// Absence therefore means "nothing here is restricted for you", which is also
-// what an unbound object type's absent map means. The two are told apart by the
-// properties beside it: an unbound object type publishes none.
+// Absence therefore means "nothing here is restricted for you", or that there are
+// no properties beside it to restrict.
 //
 // REST and MCP both call this helper, for the same reason they both call
 // TrimObjectTypesToIndexBackedOps: one service answering one question about one

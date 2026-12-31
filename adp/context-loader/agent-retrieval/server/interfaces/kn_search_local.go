@@ -226,6 +226,8 @@ type KnSearchObjectType struct {
 	// Lifecycle is omitted while the object type is active. Recall leaves deprecated object types
 	// out, so it shows on one the caller pinned by id, saying what replaces it.
 	Lifecycle *Lifecycle `json:"lifecycle,omitempty"`
+	// Status is "no_data" on an object type bound to no data, which has no instances to read.
+	Status ObjectTypeMark `json:"status,omitempty"`
 	// Score is concept recall's relevance score for this object type, kept off the wire (json:"-").
 	//
 	// It exists so instance recall can skip object types the query has nothing to do with, before
@@ -246,7 +248,9 @@ type KnSearchDataProperty struct {
 	// data resource. It can differ from Name
 	// (logical), and one resource may back several object types with different
 	// logical names. Only populated when the request sets include_columns=true.
-	Column              string            `json:"column,omitempty"`
+	Column string `json:"column,omitempty"`
+	// DisplayName is only set on an object type without data.
+	DisplayName         string            `json:"display_name,omitempty"`
 	Comment             string            `json:"comment,omitempty"`
 	Type                string            `json:"type,omitempty"`
 	ConditionOperations []KnOperationType `json:"condition_operations,omitempty"`

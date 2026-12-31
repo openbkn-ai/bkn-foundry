@@ -134,7 +134,7 @@
             },
             "comment": {
               "type": "string",
-              "description": "说明；仅 detail_level=full 时出现——默认的 summary 只给骨架与 name+type 的属性表，照这一条去取会拿到 None，要完整字段映射改调 get_object_types"
+              "description": "说明；仅 detail_level=full，或 compact 下 status=no_data 的对象类才出现——默认的 summary 只给骨架与 name+type 的属性表，照这一条去取会拿到 None，要完整字段映射改调 get_object_types"
             },
             "data_source": {
               "type": [
@@ -182,9 +182,10 @@
             "status": {
               "type": "string",
               "enum": [
-                "dangling"
+                "dangling",
+                "no_data"
               ],
-              "description": "仅在对象类绑定的数据资源已不存在时出现，值为 dangling。此时该对象类只保留摘要、不含任何属性，按它查询实例会失败；先修复或恢复资源。其余对象类不带此字段。"
+              "description": "仅在对象类没有实例可查时出现。no_data：还没有接入数据，属性和主键照常返回，只能回答定义，不要查询它的实例。dangling：绑定的数据资源已不存在，只保留摘要、不含任何属性，按它查询实例会失败；先修复或恢复资源。其余对象类不带此字段。"
             },
             "dangling_reason": {
               "type": "object",
@@ -206,7 +207,7 @@
             },
             "properties": {
               "type": "string",
-              "description": "仅 compact：全部数据属性，写作「属性名:类型 显示名」，逗号分隔。属性名后带 * 的是主键；显示名与属性名只差大小写或分隔符时省略；(masked) 只能读到脱敏值，(value hidden) 只见字段不见值，(not filterable) 能返回但不能用来过滤。没有这个字段的对象类没有可查的属性。"
+              "description": "仅 compact：全部数据属性，写作「属性名:类型 显示名」，逗号分隔。属性名后带 * 的是主键；显示名与属性名只差大小写或分隔符时省略；(masked) 只能读到脱敏值，(value hidden) 只见字段不见值，(not filterable) 能返回但不能用来过滤。status=no_data 的对象类，括号里还有属性说明。没有这个字段的对象类没有可查的属性。"
             },
             "logic_property_names": {
               "type": "array",

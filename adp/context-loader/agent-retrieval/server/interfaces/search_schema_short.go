@@ -102,6 +102,7 @@ func shortProperties(properties any, primaryKeys []any, access map[string]any) s
 		if kind := textOf(p["type"]); kind != "" {
 			text += ":" + kind
 		}
+		text += shownName(name, textOf(p["display_name"]))
 		var notes []string
 		switch PropertyAccessLevel(textOf(access[name])) {
 		case PropertyAccessMasked:
@@ -111,7 +112,7 @@ func shortProperties(properties any, primaryKeys []any, access map[string]any) s
 		}
 		for _, key := range slices.Sorted(maps.Keys(p)) {
 			switch value := p[key]; key {
-			case "name", "type":
+			case "name", "type", "display_name":
 			case "indexed":
 				if value == true {
 					notes = append(notes, "indexed")

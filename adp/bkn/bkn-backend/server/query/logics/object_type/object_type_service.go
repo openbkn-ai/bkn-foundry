@@ -105,9 +105,15 @@ func (ots *objectTypeService) GetObjectTypeSchema(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	if objectType.DataSource == nil || strings.TrimSpace(objectType.DataSource.ID) == "" ||
-		(strings.TrimSpace(objectType.DataSource.Type) != "" &&
-			objectType.DataSource.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE) {
+	if !logics.HasDataSource(objectType.DataSource) {
+		// There is no resource schema to read, but what the caller may see of the properties does
+		// not depend on one.
+		return &interfaces.ResourceSchemaResponse{
+			SchemaDefinition: []map[string]any{}, EffectivePermissions: plan.effective,
+		}, nil
+	}
+	if strings.TrimSpace(objectType.DataSource.Type) != "" &&
+		objectType.DataSource.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest,
 			oerrors.OntologyQuery_ObjectType_InvalidParameter).WithErrorDetails("object type has no published resource data source")
 	}

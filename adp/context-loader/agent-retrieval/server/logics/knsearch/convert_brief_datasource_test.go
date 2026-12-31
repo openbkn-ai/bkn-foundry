@@ -50,3 +50,15 @@ func TestConvertObjectTypesToLocal_BriefKeepsDataSource(t *testing.T) {
 		convey.So(full[0].DataProperties[0].Comment, convey.ShouldEqual, "金额")
 	})
 }
+
+// Without data the definitions are all there is to answer from, so brief keeps them.
+func TestConvertObjectTypesToLocal_BriefKeepsTheDefinitionsWithoutData(t *testing.T) {
+	got := (&localSearchImpl{}).convertObjectTypesToLocal([]*interfaces.ObjectType{{
+		ID: "ot_backlog", Name: "backlog", Status: interfaces.ObjectTypeStatusNoData, PrimaryKeys: []string{"id"},
+		DataProperties: []*interfaces.DataProperty{{Name: "qty", DisplayName: "欠交数量", Type: "decimal", Comment: "订单数量减已交数量"}},
+	}}, true, false)[0]
+	p := got.DataProperties[0]
+	if got.Status != interfaces.ObjectTypeStatusNoData || len(got.PrimaryKeys) != 1 || p.DisplayName != "欠交数量" || p.Comment != "订单数量减已交数量" {
+		t.Fatalf("object type = %+v, property = %+v", got, p)
+	}
+}

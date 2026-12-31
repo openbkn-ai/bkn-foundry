@@ -2,6 +2,7 @@ package knsearch
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
@@ -135,6 +136,35 @@ func TestSemanticInstanceRetrieval_MainFlow(t *testing.T) {
 			res, err := svc.semanticInstanceRetrieval(context.Background(), tt.req, tt.objectTypes, mockConfig)
 			tt.checkResult(t, res, err)
 		})
+	}
+}
+
+// An object type without data is not searched, and the answer says so instead of "no match".
+func TestSemanticInstanceRetrievalNamesTheObjectTypesWithoutData(t *testing.T) {
+	noData := &interfaces.KnSearchObjectType{ConceptID: "ot1", ConceptName: "客户欠交", Status: interfaces.ObjectTypeStatusNoData}
+	bound := &interfaces.KnSearchObjectType{ConceptID: "ot2", ConceptName: "订单", DataProperties: []*interfaces.KnSearchDataProperty{
+		{Name: "title", Type: "text", ConditionOperations: []interfaces.KnOperationType{interfaces.KnOperationTypeMatch}}}}
+	for name, tc := range map[string]struct {
+		objectTypes []*interfaces.KnSearchObjectType
+		searched    bool
+	}{
+		"all":  {[]*interfaces.KnSearchObjectType{noData}, false},
+		"some": {[]*interfaces.KnSearchObjectType{noData, bound}, true},
+	} {
+		query := &mockOntologyQuery{instancesResp: &interfaces.QueryObjectInstancesResp{
+			Data: []any{map[string]any{"instance_name": "found", "_score": 0.8}}}}
+		svc := &localSearchImpl{logger: &mockLogger{}, ontologyQuery: query, authorizer: allowAllQueryCandidateAuthorizer{}}
+		res, err := svc.semanticInstanceRetrieval(context.Background(),
+			&interfaces.KnSearchLocalRequest{KnID: "129", Query: "test"}, tc.objectTypes, DefaultRetrievalConfig())
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !strings.Contains(res.Message, "客户欠交") || strings.Contains(res.Message, "订单") {
+			t.Errorf("%s: message = %q", name, res.Message)
+		}
+		if (query.calls() > 0) != tc.searched || (len(res.Nodes) > 0) != tc.searched {
+			t.Errorf("%s: %d queries, %d nodes", name, query.calls(), len(res.Nodes))
+		}
 	}
 }
 

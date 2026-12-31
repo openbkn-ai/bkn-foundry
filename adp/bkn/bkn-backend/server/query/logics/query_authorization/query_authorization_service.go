@@ -74,8 +74,14 @@ func (s *queryAuthorizationService) AuthorizeObjectTypeSchema(ctx context.Contex
 	if err != nil {
 		return err
 	}
-	if _, err := objectTypeResources(ctx, knID, objectType); err != nil {
+	if _, err := objectTypeResource(ctx, knID, objectType); err != nil {
 		return err
+	}
+	// An object type without data has a schema all the same: the properties it defines.
+	if logics.HasDataSource(objectType.DataSource) {
+		if _, err := objectTypeResources(ctx, knID, objectType); err != nil {
+			return err
+		}
 	}
 	if s == nil || s.permissions == nil {
 		return dependencyResolutionFailed(ctx, fmt.Errorf("permission service is not configured"))
@@ -746,21 +752,30 @@ func (s *queryAuthorizationService) filter(ctx context.Context,
 	return allowed, nil
 }
 
-func objectTypeResources(ctx context.Context, knID string,
-	objectType interfaces.ObjectType) ([]interfaces.PermissionResource, error) {
+// objectTypeResource is the object type itself, whether or not it is bound to data.
+func objectTypeResource(ctx context.Context, knID string,
+	objectType interfaces.ObjectType) (interfaces.PermissionResource, error) {
 	if err := validateResourceID(knID, objectType.OTID); err != nil {
-		return nil, invalidQuery(ctx, err.Error())
+		return interfaces.PermissionResource{}, invalidQuery(ctx, err.Error())
 	}
 	if objectType.KNID != "" && objectType.KNID != knID {
-		return nil, invalidQuery(ctx, "object type belongs to another knowledge network")
+		return interfaces.PermissionResource{}, invalidQuery(ctx, "object type belongs to another knowledge network")
 	}
-	resources := []interfaces.PermissionResource{
-		interfaces.KNChildPermissionResource(interfaces.PermissionResourceTypeObjectType, knID, objectType.OTID),
+	return interfaces.KNChildPermissionResource(interfaces.PermissionResourceTypeObjectType, knID, objectType.OTID), nil
+}
+
+// objectTypeResources is what reading the object type's data takes.
+func objectTypeResources(ctx context.Context, knID string,
+	objectType interfaces.ObjectType) ([]interfaces.PermissionResource, error) {
+	resource, err := objectTypeResource(ctx, knID, objectType)
+	if err != nil {
+		return nil, err
 	}
+	resources := []interfaces.PermissionResource{resource}
 	// A missing or non-resource binding is the published model's state, not an
 	// authorization outage: answer the same 400 the data read would, so clients
 	// do not retry a query that can never succeed. Nothing is read either way.
-	if objectType.DataSource == nil || strings.TrimSpace(objectType.DataSource.ID) == "" {
+	if !logics.HasDataSource(objectType.DataSource) {
 		return nil, logics.MissingObjectTypeDataSourceError(ctx, objectType.OTID)
 	}
 	if sourceType := strings.TrimSpace(objectType.DataSource.Type); sourceType != "" &&
