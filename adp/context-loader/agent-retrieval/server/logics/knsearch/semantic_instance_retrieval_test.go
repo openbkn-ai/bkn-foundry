@@ -146,14 +146,16 @@ func TestSemanticInstanceRetrievalNamesTheObjectTypesWithoutData(t *testing.T) {
 		{Name: "title", Type: "text", ConditionOperations: []interfaces.KnOperationType{interfaces.KnOperationTypeMatch}}}}
 	for name, tc := range map[string]struct {
 		objectTypes []*interfaces.KnSearchObjectType
+		authorizer  interfaces.QueryCandidateAuthorizer
 		searched    bool
 	}{
-		"all":  {[]*interfaces.KnSearchObjectType{noData}, false},
-		"some": {[]*interfaces.KnSearchObjectType{noData, bound}, true},
+		"all":                  {[]*interfaces.KnSearchObjectType{noData}, allowAllQueryCandidateAuthorizer{}, false},
+		"some":                 {[]*interfaces.KnSearchObjectType{noData, bound}, allowAllQueryCandidateAuthorizer{}, true},
+		"the rest is withheld": {[]*interfaces.KnSearchObjectType{noData, bound}, &stubQueryCandidateAuthorizer{}, false},
 	} {
 		query := &mockOntologyQuery{instancesResp: &interfaces.QueryObjectInstancesResp{
 			Data: []any{map[string]any{"instance_name": "found", "_score": 0.8}}}}
-		svc := &localSearchImpl{logger: &mockLogger{}, ontologyQuery: query, authorizer: allowAllQueryCandidateAuthorizer{}}
+		svc := &localSearchImpl{logger: &mockLogger{}, ontologyQuery: query, authorizer: tc.authorizer}
 		res, err := svc.semanticInstanceRetrieval(context.Background(),
 			&interfaces.KnSearchLocalRequest{KnID: "129", Query: "test"}, tc.objectTypes, DefaultRetrievalConfig())
 		if err != nil {

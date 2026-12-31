@@ -195,7 +195,7 @@ func compactProperties(o *ObjectType, comments bool) string {
 			notes = append(notes, "not filterable")
 		}
 		if comment := strings.Join(strings.Fields(p.Comment), " "); comments && comment != "" {
-			notes = append(notes, comment)
+			notes = append(notes, "comment: "+comment)
 		}
 		parts = append(parts, text+compactNotes(notes))
 	}

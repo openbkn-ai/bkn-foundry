@@ -217,7 +217,7 @@ func TestCompactKeepsTheCommentsOfAnObjectTypeWithoutData(t *testing.T) {
 	d := noDataFixture()
 	d.Slim(DetailLevelCompact)
 	want := []any{map[string]any{"id": "ot-backlog", "name": "客户欠交", "comment": "下单未交的数量", "status": "no_data",
-		"properties": "id*:string, qty:decimal 欠交数量 (订单数量减 已交数量)"}}
+		"properties": "id*:string, qty:decimal 欠交数量 (comment: 订单数量减 已交数量)"}}
 	if got := marshalled(t, d)["object_types"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("object types = %v", got)
 	}
