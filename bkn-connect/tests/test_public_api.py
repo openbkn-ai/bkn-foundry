@@ -61,6 +61,7 @@ def test_what_a_viewer_sees(api, browser, platform):
         "address": "https://ticket.example.com:8443/mcp",
         "state": "ready",
         "reason": None,
+        "grant_count": 0,
         "references": [
             {"resource_type": "mcp", "resource_id": "m1", "slot": "draft"},
             {"resource_type": "mcp", "resource_id": "m1", "slot": "release"},
@@ -76,6 +77,9 @@ def test_what_a_viewer_sees(api, browser, platform):
         "last_test": None,
         "rejected_time": None,
         "static_items": [{"in": "header", "name": "Authorization"}, {"in": "query", "name": "api_key"}],
+        "redirect_uri": None,
+        "oauth": None,
+        "shared_grant": None,
     }
 
 

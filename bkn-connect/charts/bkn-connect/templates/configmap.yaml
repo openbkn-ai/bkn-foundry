@@ -10,6 +10,11 @@ data:
   CONNECT_LOG_LEVEL: {{ .Values.config.logLevel | quote }}
   CONNECT_PUBLIC_URL: {{ .Values.config.publicUrl | default $origin | quote }}
   CONNECT_STUDIO_URL: {{ .Values.config.studioUrl | default (ternary (printf "%s/studio" $origin) "" (ne $origin "")) | quote }}
+  {{- /* An older release's values have neither of the two. */}}
+  {{- $outbound := .Values.outbound | default dict }}
+  {{- $hosts := hasKey $outbound "internalHosts" | ternary $outbound.internalHosts (list "*.svc" "*.cluster.local") }}
+  CONNECT_INTERNAL_HOSTS: {{ join "," $hosts | quote }}
+  CONNECT_CLIENT_METADATA_DOCUMENT: {{ (.Values.oauth | default dict).clientMetadataDocument | default false | toString | quote }}
   {{- $rds := .Values.depServices.rds }}
   RDSHOST: {{ required "depServices.rds.host is required" $rds.host | quote }}
   RDSPORT: {{ $rds.port | default 3306 | toString | quote }}

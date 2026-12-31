@@ -137,7 +137,7 @@ MODDESC_vega              := 数据可观测：目录 / 资源 / 连接器 / 构
 
 MODDESC_bkn-safe               := MCP 客户端自注册（RFC 7591）/ 已连接客户端查看与断开 / 管理员清理 / 平台版本与能力
 MODDESC_bkn-notify             := 当前用户的通知列表 / 未看过数与未读数 / 看过、已读、删除、恢复与彻底删除
-MODDESC_bkn-connect            := 外部系统连接：连接列表与状态 / 连接详情 / 更换固定凭据
+MODDESC_bkn-connect            := 外部系统连接：连接列表与状态 / 连接详情 / 更换固定凭据 / OAuth 授权
 
 # 资源中文名（侧栏显示用；未列出的回落为文件名）
 RESNAME_bkn-agent                 := Agent 运行时

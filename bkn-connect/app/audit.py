@@ -2,7 +2,7 @@
 #
 # Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-"""Records for the platform's audit: who created or deleted a connection or replaced its credential.
+"""Records for the platform's audit: who created, changed, authorized or deleted a connection.
 
 They go to Kafka. The change is already made when a record is sent, so a record that cannot be sent
 is lost and logged; it does not fail the request. A record names the connection and never says
@@ -42,6 +42,9 @@ DELIVERY = 10
 CREATE = "create"
 DELETE = "delete"
 REPLACE_CREDENTIAL = "replace_credential"
+UPDATE_CLIENT = "update_client"
+AUTHORIZE = "authorize"
+REVOKE = "revoke"
 
 
 @dataclass(frozen=True)

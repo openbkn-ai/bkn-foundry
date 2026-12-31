@@ -51,6 +51,10 @@ class AuthType(Protocol):
     ) -> dict[str, Any]:
         """The columns that change when ``items`` replace the stored ones; none when nothing does."""
 
+    def holder(self, user: str) -> str | None:
+        """Whose grant ``user`` makes by signing in to the other side. None: there is nothing to sign
+        in to."""
+
     def state(self, row: Row, keys: KeyRing) -> State: ...
 
     def shown(self, row: Row) -> dict[str, Any]:

@@ -5,6 +5,7 @@
 import pytest
 
 from app import config, crypto
+from app.outbound import Internal
 
 
 def test_defaults(environ):
@@ -102,3 +103,23 @@ def test_the_audit_is_off_or_complete(environ):
     for name, value in (*((name, "") for name in list(complete)[1:]), ("BKN_AUDIT_ENVIRONMENT", "live")):
         with pytest.raises(config.ConfigError, match=name):
             config.load({**environ, **complete, name: value})
+
+
+def test_what_no_connection_may_lead_to(environ):
+    assert config.load(environ).internal_hosts == Internal()
+    given = config.load({**environ, "CONNECT_INTERNAL_HOSTS": "*.svc, mariadb ,10.96.0.0/12"})
+    assert given.internal_hosts == Internal.parse("*.svc,mariadb,10.96.0.0/12")
+    for bad in ("10.96.0.0/33", "*svc", "http://mariadb"):
+        with pytest.raises(config.ConfigError, match="CONNECT_INTERNAL_HOSTS"):
+            config.load({**environ, "CONNECT_INTERNAL_HOSTS": bad})
+
+
+def test_the_client_document_needs_an_https_address(environ):
+    assert config.load(environ).client_metadata_document is False
+    asked = {**environ, "CONNECT_CLIENT_METADATA_DOCUMENT": "true"}
+    assert config.load({**asked, "CONNECT_PUBLIC_URL": "https://bkn.example.com"}).client_metadata_document
+    for bad in ("", "http://bkn.example.com"):
+        with pytest.raises(config.ConfigError, match="needs an https CONNECT_PUBLIC_URL"):
+            config.load({**asked, "CONNECT_PUBLIC_URL": bad})
+    with pytest.raises(config.ConfigError, match="is not true or false"):
+        config.load({**asked, "CONNECT_CLIENT_METADATA_DOCUMENT": "yes"})

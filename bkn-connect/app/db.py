@@ -43,6 +43,11 @@ def utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def time_text(value: datetime | None) -> str | None:
+    """Always with three decimals, so that the texts sort like the times."""
+    return value and value.replace(tzinfo=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 connection = Table(
     "t_connection",
     metadata,

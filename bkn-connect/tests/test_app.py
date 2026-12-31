@@ -10,6 +10,7 @@ from sqlalchemy import create_engine
 
 from app import config, db, main
 from app.audit import Audit
+from app.outbound import Outbound
 from app.peers import Peers
 from app.routes import internal
 
@@ -48,7 +49,8 @@ def test_health(client):
 def test_not_ready_without_the_database(environ, answers):
     settings = config.load({**environ, "RDSHOST": "127.0.0.1", "RDSPORT": "1"})
     peers = Peers(settings.hydra_admin_url, settings.safe_url)
-    client = TestClient(main.create_app(settings, db.connect(settings.database), peers, Audit(peers)))
+    engine, outbound = db.connect(settings.database), Outbound(settings.internal_hosts)
+    client = TestClient(main.create_app(settings, engine, peers, Audit(peers), outbound))
     response = client.get("/health/ready")
     assert (response.status_code, response.json()["error_code"]) == (503, "DATABASE_UNAVAILABLE")
     assert client.get("/health/alive").status_code == 200
@@ -95,7 +97,7 @@ def test_the_query_is_not_logged(client, caplog):
     client.get(f"/api/bkn-connect/v1/oauth/callback?code={VALUE}")
     # The client library of the tests logs the address itself.
     caplog.records[:] = [r for r in caplog.records if r.name == "bkn_connect"]
-    assert "GET /api/bkn-connect/v1/oauth/callback 404" in caplog.text
+    assert "GET /api/bkn-connect/v1/oauth/callback 409" in caplog.text
 
 
 def test_unknown_paths_and_methods(client):

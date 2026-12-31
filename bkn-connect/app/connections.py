@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
 from sqlalchemy import Connection, delete, insert, select, update
@@ -22,6 +22,7 @@ from . import db
 from .auth_types import AUTH_TYPES, Item
 from .crypto import KeyRing, env_aad
 from .errors import IDEMPOTENCY_CONFLICT, REFERENCE_CONFLICT, REFERENCE_NOT_FOUND, RequestError
+from .oauth.grants import SHARED
 from .resource_types import RESOURCE_TYPES
 
 log = logging.getLogger("bkn_connect")
@@ -52,10 +53,19 @@ def not_found() -> RequestError:
 
 
 def with_settings():
-    """Connections with their settings, one row each. When and by whom: of the settings."""
-    con, env = db.connection, db.connection_env
-    joined = con.join(env, (env.c.f_connection_id == con.c.f_connection_id) & (env.c.f_env == db.PROD))
-    return select(*(c for c in con.c if c.name not in env.c), *env.c).select_from(joined)
+    """Connections with their settings, one row each. When and by whom: of the settings. The columns of
+    a shared grant are ``shared_…``, without its tokens and all NULL when there is none."""
+    con, env, grant = db.connection, db.connection_env, db.connection_grant
+    joined = con.join(
+        env, (env.c.f_connection_id == con.c.f_connection_id) & (env.c.f_env == db.PROD)
+    ).outerjoin(
+        grant,
+        (grant.c.f_connection_id == con.c.f_connection_id)
+        & (grant.c.f_env == db.PROD)
+        & (grant.c.f_holder == SHARED),
+    )
+    shared = (c.label("shared_" + c.name.removeprefix("f_")) for c in grant.c if c.name != "f_secret")
+    return select(*(c for c in con.c if c.name not in env.c), *env.c, *shared).select_from(joined)
 
 
 def find(c: Connection, connection_id: str, service: str, resource: Resource | None = None) -> Row:
@@ -69,6 +79,15 @@ def find(c: Connection, connection_id: str, service: str, resource: Resource | N
     if row is None:
         raise not_found()
     return row
+
+
+def by_id(engine: Engine, ids: Collection[str]) -> dict[str, Row]:
+    """Those of the connections that exist."""
+    if not ids:
+        return {}
+    with engine.connect() as c:
+        rows = c.execute(with_settings().where(db.connection.c.f_connection_id.in_(ids)))
+        return {row.f_connection_id: row for row in rows}
 
 
 def lock(c: Connection, connection_id: str) -> Row | None:

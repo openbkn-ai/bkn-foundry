@@ -18,13 +18,16 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import audit, config, db, errors, tracing
+from .outbound import Outbound
 from .peers import Peers
-from .routes import internal, public
+from .routes import internal, oauth, public
 
 log = logging.getLogger("bkn_connect")
 
 
-def create_app(settings: config.Settings, engine: Engine, peers: Peers, auditor: audit.Audit) -> FastAPI:
+def create_app(
+    settings: config.Settings, engine: Engine, peers: Peers, auditor: audit.Audit, outbound: Outbound
+) -> FastAPI:
     @asynccontextmanager
     async def running(_: FastAPI) -> AsyncIterator[None]:
         yield
@@ -37,10 +40,13 @@ def create_app(settings: config.Settings, engine: Engine, peers: Peers, auditor:
     app.state.engine = engine
     app.state.peers = peers
     app.state.audit = auditor
+    app.state.outbound = outbound
     errors.install(app)
     tracing.install(app)
     app.include_router(internal.router())
     app.include_router(public.router())
+    app.include_router(oauth.router())
+    app.include_router(oauth.open_router())
 
     @app.get("/health/alive")
     def alive() -> dict[str, str]:
@@ -90,7 +96,8 @@ def main() -> None:
     # One line for each request to Hydra and bkn-safe, otherwise.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     peers = Peers(settings.hydra_admin_url, settings.safe_url)
-    app = create_app(settings, engine, peers, audit.connect(settings.audit, peers))
+    auditor = audit.connect(settings.audit, peers)
+    app = create_app(settings, engine, peers, auditor, Outbound(settings.internal_hosts))
     # tracing writes the request log; uvicorn's own would include query strings.
     uvicorn.run(app, host=settings.host, port=settings.port, access_log=False)
 

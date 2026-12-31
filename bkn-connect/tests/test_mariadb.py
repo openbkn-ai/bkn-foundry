@@ -6,6 +6,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from threading import Event
 
 import pytest
 from sqlalchemy import delete, func, insert, inspect, select, update
@@ -13,9 +14,11 @@ from sqlalchemy import delete, func, insert, inspect, select, update
 from app import connections, crypto, db, main, material, references
 from app.auth_types import Item
 from app.errors import RequestError
+from app.oauth import grants
 from app.rekey import rekey
 
-from .conftest import ADDRESS, DSN, SERVICE, new_connection, resource
+from .conftest import ADDRESS, DSN, PUBLIC, SERVICE, new_connection, resource
+from .oauth_steps import come_back, create, leave, refusal, result, save, shown, sign_in
 
 pytestmark = pytest.mark.mariadb
 
@@ -150,3 +153,126 @@ def test_replacements_at_the_same_time_each_count(engine, keys, pool):
         return connections.change(engine, keys, connection_id, SERVICE, "u1", items=items)[0].f_generation
 
     assert sorted(pool.map(replace, range(20))) == list(range(2, 22))
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """Stop a function of ``grants`` after its work, in the middle of the transaction it belongs to."""
+    reached, go = Event(), Event()
+
+    def hold(name):
+        original = getattr(grants, name)
+
+        def and_wait(*args):
+            original(*args)
+            reached.set()
+            assert go.wait(10)
+
+        monkeypatch.setattr(grants, name, and_wait)
+        return reached, go
+
+    yield hold
+    go.set()
+
+
+@pytest.fixture
+def returning(api, editor, provider):
+    """A connection, and the address at which a user comes back who has just agreed."""
+    connection_id = create(api)
+    assert save(editor, connection_id).status_code == 200
+    return connection_id, sign_in(provider, leave(editor, connection_id))
+
+
+@pytest.fixture
+def colleague(signed_in):
+    client = signed_in()
+    client.base_url = PUBLIC
+    return client
+
+
+def grant(engine):
+    with engine.connect() as c:
+        return c.execute(select(db.connection_grant)).one_or_none()
+
+
+def test_a_client_is_not_replaced_while_a_grant_of_it_is_stored(
+    engine, pool, editor, colleague, returning, held
+):
+    connection_id, back = returning
+    reached, go = held("store")
+    coming = pool.submit(come_back, editor, back)
+    assert reached.wait(5)
+    saving = pool.submit(save, colleague, connection_id, client_id="other", void_grants=True)
+    assert waits(saving)
+    go.set()
+    assert result(coming.result()) == "succeeded" and saving.result().status_code == 200
+    assert (grant(engine).f_status, grant(engine).f_reason) == (grants.INVALID, grants.CLIENT_CHANGED)
+    assert grant(engine).f_secret is None
+
+
+def test_no_grant_is_stored_for_a_client_that_is_being_replaced(
+    engine, pool, editor, colleague, returning, held
+):
+    connection_id, back = returning
+    reached, go = held("end_all")
+    saving = pool.submit(save, colleague, connection_id, client_id="other", void_grants=True)
+    assert reached.wait(5)
+    coming = pool.submit(come_back, editor, back)
+    assert waits(coming)
+    go.set()
+    assert saving.result().status_code == 200 and result(coming.result()) == "settings_changed"
+    assert grant(engine) is None
+
+
+def test_of_two_clients_saved_at_the_same_time_one_is_refused(
+    engine, pool, editor, colleague, returning, held
+):
+    connection_id, _ = returning
+    reached, go = held("end_all")
+    first = pool.submit(save, editor, connection_id, client_id="first")
+    assert reached.wait(5)
+    second = pool.submit(save, colleague, connection_id, client_id="second")
+    assert waits(second)
+    go.set()
+    assert first.result().status_code == 200
+    assert refusal(second.result())[:2] == (409, "SETTINGS_CHANGED")
+    assert shown(editor, connection_id)["oauth"]["client_id"] == "first"
+
+
+def test_a_connection_is_not_deleted_while_a_grant_is_stored(engine, pool, editor, returning, held):
+    _, back = returning
+    reached, go = held("store")
+    coming = pool.submit(come_back, editor, back)
+    assert reached.wait(5)
+    removal = pool.submit(references.remove, engine, SERVICE, "mcp", "m1")
+    assert waits(removal)
+    go.set()
+    assert result(coming.result()) == "succeeded" and removal.result()[0] == 1
+    assert [rows(engine, t) for t in db.metadata.tables.values()] == [0] * 5
+
+
+def test_people_who_come_back_at_the_same_time_make_one_grant(engine, pool, editor, provider, returning):
+    connection_id, back = returning
+    ways = [back, *(sign_in(provider, leave(editor, connection_id)) for _ in range(9))]
+    assert [result(answer) for answer in pool.map(lambda url: come_back(editor, url), ways)] == [
+        "succeeded"
+    ] * 10
+    assert grant(engine).f_status == grants.ACTIVE
+
+
+def test_a_grant_that_is_revoked_while_it_is_renewed_is_there_afterwards(
+    engine, editor, provider, returning, monkeypatch
+):
+    connection_id, back = returning
+    assert result(come_back(editor, back)) == "succeeded"
+    again = sign_in(provider, leave(editor, connection_id))
+    original = grants._account
+
+    def revoked_meanwhile(id_token):
+        # After the grant there is was looked for, and before it is written.
+        assert grants.remove(engine, *grants.shared(connection_id))
+        return original(id_token)
+
+    monkeypatch.setattr(grants, "_account", revoked_meanwhile)
+    assert result(come_back(editor, again)) == "succeeded"
+    assert grant(engine).f_status == grants.ACTIVE

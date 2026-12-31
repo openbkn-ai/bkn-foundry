@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from sqlalchemy.engine import Engine, Row
 
 from . import references
+from .auth_types import AUTH_TYPES
+from .oauth.grants import holder_of
 from .peers import Peers
 from .resource_types import RESOURCE_TYPES
 
@@ -32,6 +34,16 @@ class Connection:
     @property
     def service(self) -> str:
         return self.references[0].f_service
+
+    def may_authorize(self, user: str) -> bool:
+        """Whether ``user`` may sign in to the other side. For themselves, all users may, once others
+        than its editors use the resource: they need not even be allowed to see it, as those who come
+        by way of a knowledge network."""
+        public = RESOURCE_TYPES[self.row.f_type].public_slots
+        for_themselves = AUTH_TYPES[self.row.f_auth_type].holder(user) == holder_of(user)
+        return MODIFY in self.operations or (
+            for_themselves and any(reference.f_slot in public for reference in self.references)
+        )
 
 
 def connections(

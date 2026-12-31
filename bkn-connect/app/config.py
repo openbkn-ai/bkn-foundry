@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import URL
 
 from .crypto import KeyRing, SecretKeyError
+from .outbound import Internal
 
 SECRET_KEYS_FILE = "secret-keys"
 SERVICE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -56,6 +57,16 @@ class Settings:
     hydra_admin_url: str = "http://bkn-safe-hydra-admin:4445"
     safe_url: str = "http://bkn-safe:3000"
     audit: Audit | None = None
+    # The platform's own services, which no address of a connection or of an authorization server may
+    # lead to.
+    internal_hosts: Internal = Internal()
+    # Whether authorization servers can read the description of the platform as an OAuth client.
+    client_metadata_document: bool = False
+
+    @property
+    def oauth(self) -> bool:
+        """Whether users can be sent to an authorization server and find their way back."""
+        return bool(self.public_url and self.studio_url)
 
 
 def load(environ: Mapping[str, str] | None = None) -> Settings:
@@ -88,7 +99,28 @@ def load(environ: Mapping[str, str] | None = None) -> Settings:
         hydra_admin_url=_url(env, "CONNECT_HYDRA_ADMIN_URL") or Settings.hydra_admin_url,
         safe_url=_url(env, "CONNECT_SAFE_URL") or Settings.safe_url,
         audit=_audit(env, required),
+        internal_hosts=_internal_hosts(env),
+        client_metadata_document=_client_metadata_document(env),
     )
+
+
+def _internal_hosts(env: Mapping[str, str]) -> Internal:
+    try:
+        return Internal.parse(env.get("CONNECT_INTERNAL_HOSTS", ""))
+    except ValueError as exc:
+        raise ConfigError(
+            f"CONNECT_INTERNAL_HOSTS: {exc} is not a name, a domain like *.svc or a network"
+        ) from None
+
+
+def _client_metadata_document(env: Mapping[str, str]) -> bool:
+    value = (env.get("CONNECT_CLIENT_METADATA_DOCUMENT") or "false").lower()
+    if value not in ("true", "false"):
+        raise ConfigError("CONNECT_CLIENT_METADATA_DOCUMENT is not true or false")
+    if value == "true" and not (_url(env, "CONNECT_PUBLIC_URL") or "").startswith("https://"):
+        # The address of the document is the client id, and has to be an https one.
+        raise ConfigError("CONNECT_CLIENT_METADATA_DOCUMENT needs an https CONNECT_PUBLIC_URL")
+    return value == "true"
 
 
 def _audit(env: Mapping[str, str], required: Callable[[str], str]) -> Audit | None:
