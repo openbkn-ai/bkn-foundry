@@ -43,8 +43,9 @@ def remove(
     slot: str | None = None,
     connection_id: str | None = None,
     created_before: datetime | None = None,
-) -> int:
-    """How many references were removed. That there is none to remove is not an error."""
+) -> tuple[int, list[Row]]:
+    """How many references were removed, and the connections deleted with them. That there is none to
+    remove is not an error."""
     ref = db.connection_ref
     chosen = [
         ref.c.f_env == db.PROD,
@@ -61,26 +62,29 @@ def remove(
     with engine.connect() as c:
         ids = c.scalars(select(ref.c.f_connection_id).where(*chosen).distinct()).all()
 
-    def work(c: Connection, found: str) -> tuple[int, bool]:
-        if not connections.lock(c, found):
-            return 0, False
+    def work(c: Connection, found: str) -> tuple[int, Row | None]:
+        connection = connections.lock(c, found)
+        if not connection:
+            return 0, None
         count = c.execute(delete(ref).where(ref.c.f_connection_id == found, *chosen)).rowcount
-        return count, bool(count) and connections.delete_unused(c, found)
+        return count, connection if count and connections.delete_unused(c, found) else None
 
-    removed = 0
+    removed, deleted = 0, []
     for found in ids:
-        count, deleted = db.transaction(engine, lambda c, found=found: work(c, found))
+        count, connection = db.transaction(engine, lambda c, found=found: work(c, found))
         removed += count
-        if deleted:
+        if connection:
+            deleted.append(connection)
             log.info("connection %s deleted: nothing refers to it any more", found)
-    return removed
+    return removed, deleted
 
 
 def reconcile(
     engine: Engine, service: str, reported: Collection[tuple[str, Resource]]
-) -> tuple[int, int, list[tuple[str, Resource]]]:
+) -> tuple[int, int, list[tuple[str, Resource]], list[Row]]:
     """Make the references of ``service`` those it reports. How many were added, how many removed,
-    and the reported ones that cannot be added: the connection is gone, or not this resource's."""
+    the reported ones that cannot be added (the connection is gone, or not this resource's), and the
+    connections deleted with the removed ones."""
     ref = db.connection_ref.c
     # Taken first, so that a reference added from here on is not older.
     before = db.utcnow() - UNREPORTED_AGE
@@ -91,7 +95,7 @@ def reconcile(
         for r in rows
     }
     wanted = dict.fromkeys(reported)
-    added, removed, refused = 0, 0, []
+    added, removed, refused, deleted = 0, 0, [], []
     for connection_id, resource in wanted:
         if (connection_id, resource) in existing:
             continue
@@ -103,7 +107,7 @@ def reconcile(
     for (connection_id, resource), created_at in existing.items():
         if (connection_id, resource) in wanted or created_at >= before:
             continue
-        removed += remove(
+        count, gone = remove(
             engine,
             service,
             resource.type,
@@ -112,19 +116,32 @@ def reconcile(
             connection_id=connection_id,
             created_before=before,
         )
-    return added, removed, refused
+        removed += count
+        deleted += gone
+    return added, removed, refused, deleted
 
 
-def listed(engine: Engine, service: str, resource_type: str | None, ids: Collection[str]) -> list[Row]:
-    """The references of ``service``, each with its connection."""
+def listed(
+    engine: Engine,
+    *,
+    service: str | None = None,
+    resource_type: str | None = None,
+    ids: Collection[str] = (),
+    connection_id: str | None = None,
+) -> list[Row]:
+    """The references, each with its connection."""
     ref = db.connection_ref.c
     connection = connections.with_settings().subquery()
     query = (
-        select(ref.f_resource_type, ref.f_resource_id, ref.f_slot, connection)
+        select(ref.f_service, ref.f_resource_type, ref.f_resource_id, ref.f_slot, connection)
         .join(connection, connection.c.f_connection_id == ref.f_connection_id)
-        .where(ref.f_env == db.PROD, ref.f_service == service)
+        .where(ref.f_env == db.PROD)
         .order_by(ref.f_resource_type, ref.f_resource_id, ref.f_slot, ref.f_connection_id)
     )
+    if service is not None:
+        query = query.where(ref.f_service == service)
+    if connection_id is not None:
+        query = query.where(ref.f_connection_id == connection_id)
     if resource_type is not None:
         query = query.where(ref.f_resource_type == resource_type)
     if ids:

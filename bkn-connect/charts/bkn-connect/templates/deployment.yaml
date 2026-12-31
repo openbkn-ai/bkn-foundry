@@ -47,9 +47,29 @@ spec:
                 name: {{ .Release.Name }}-config
             - secretRef:
                 name: {{ .Release.Name }}-secrets
-          {{- with .Values.extraEnv }}
+          {{- $audit := .Values.auditPublisher | default dict }}
+          {{- if or $audit.enabled .Values.extraEnv }}
           env:
+            {{- if $audit.enabled }}
+            - name: BKN_AUDIT_ENVIRONMENT
+              value: {{ required "auditPublisher.environment is required" $audit.environment | quote }}
+            - name: BKN_AUDIT_KAFKA_BROKERS
+              value: {{ required "auditPublisher.brokers is required" $audit.brokers | quote }}
+            {{- $secret := required "auditPublisher.credentialsSecretName is required" $audit.credentialsSecretName }}
+            - name: BKN_AUDIT_KAFKA_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: {{ $audit.usernameSecretKey | default "username" | quote }}
+            - name: BKN_AUDIT_KAFKA_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: {{ $audit.passwordSecretKey | default "password" | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
           ports:
             - name: http

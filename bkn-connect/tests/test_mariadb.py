@@ -84,7 +84,7 @@ def test_one_key_makes_one_connection(engine, keys, pool):
             for _ in range(20)
         ]
         results = [f.result() for f in made]
-        assert len({connection_id for connection_id, _ in results}) == 1
+        assert len({connection.f_connection_id for connection, _ in results}) == 1
         assert sum(is_new for _, is_new in results) == 1
         assert [rows(engine, t) for t in db.metadata.tables.values()] == [n + 1, n + 1, 0, n + 1, 0]
 
@@ -96,18 +96,22 @@ def waits(future):
 
 
 def test_a_connection_is_not_deleted_while_a_reference_is_added(engine, keys, pool):
-    connection_id, _ = connections.create(engine, keys, new_connection(), resource(), "k", "u1")
+    connection_id = connections.create(engine, keys, new_connection(), resource(), "k", "u1")[
+        0
+    ].f_connection_id
     with engine.begin() as c:
         connections.lock(c, connection_id)
         connections.refer(c, connection_id, resource(slot="release"))
         removal = pool.submit(references.remove, engine, SERVICE, "mcp", "m1", slot="draft")
         assert waits(removal)
-    assert removal.result() == 1
-    assert [r.f_slot for r in references.listed(engine, SERVICE, "mcp", ["m1"])] == ["release"]
+    assert removal.result() == (1, [])
+    assert [r.f_slot for r in references.listed(engine, ids=["m1"])] == ["release"]
 
 
 def test_a_reference_is_not_added_while_the_connection_is_deleted(engine, keys, pool):
-    connection_id, _ = connections.create(engine, keys, new_connection(), resource(), "k", "u1")
+    connection_id = connections.create(engine, keys, new_connection(), resource(), "k", "u1")[
+        0
+    ].f_connection_id
     with engine.begin() as c:
         connections.lock(c, connection_id)
         c.execute(delete(db.connection_ref))
@@ -122,7 +126,9 @@ def test_a_reference_is_not_added_while_the_connection_is_deleted(engine, keys, 
 def test_a_replacement_during_rekeying_is_kept(engine, pool):
     old, new = crypto.new_key_entry(), crypto.new_key_entry()
     before, after = crypto.KeyRing(f"{old},{new}"), crypto.KeyRing(f"{new},{old}")
-    connection_id, _ = connections.create(engine, before, new_connection(), resource(), "k", "u1")
+    connection_id = connections.create(engine, before, new_connection(), resource(), "k", "u1")[
+        0
+    ].f_connection_id
     env = db.connection_env
     kid, secret = before.encrypt({"header:authorization": "new"}, crypto.env_aad(connection_id, "prod"))
     with engine.begin() as c:
@@ -135,10 +141,12 @@ def test_a_replacement_during_rekeying_is_kept(engine, pool):
 
 
 def test_replacements_at_the_same_time_each_count(engine, keys, pool):
-    connection_id, _ = connections.create(engine, keys, new_connection(), resource(), "k", "u1")
+    connection_id = connections.create(engine, keys, new_connection(), resource(), "k", "u1")[
+        0
+    ].f_connection_id
 
     def replace(n):
         items = [Item("header", "Authorization", f"v{n}")]
-        return connections.change(engine, keys, connection_id, SERVICE, "u1", items=items).f_generation
+        return connections.change(engine, keys, connection_id, SERVICE, "u1", items=items)[0].f_generation
 
     assert sorted(pool.map(replace, range(20))) == list(range(2, 22))

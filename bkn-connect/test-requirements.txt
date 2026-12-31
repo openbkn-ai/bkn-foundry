@@ -1,5 +1,5 @@
 # Tests and checks only; not in the image.
 pytest~=8.3
-httpx~=0.27
+jsonschema~=4.26
 ruff~=0.14
 pyyaml~=6.0

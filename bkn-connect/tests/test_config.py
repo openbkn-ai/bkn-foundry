@@ -72,3 +72,33 @@ def test_addresses(environ):
 def test_other_bad_values_are_refused(environ, name, value):
     with pytest.raises(config.ConfigError, match=name):
         config.load({**environ, name: value})
+
+
+def test_where_the_platform_is(environ):
+    settings = config.load(environ)
+    assert (settings.hydra_admin_url, settings.safe_url) == (
+        "http://bkn-safe-hydra-admin:4445",
+        "http://bkn-safe:3000",
+    )
+    settings = config.load(
+        {**environ, "CONNECT_HYDRA_ADMIN_URL": "http://h:1/", "CONNECT_SAFE_URL": "http://s"}
+    )
+    assert (settings.hydra_admin_url, settings.safe_url) == ("http://h:1", "http://s")
+    with pytest.raises(config.ConfigError, match="CONNECT_SAFE_URL"):
+        config.load({**environ, "CONNECT_SAFE_URL": "bkn-safe:3000"})
+
+
+def test_the_audit_is_off_or_complete(environ):
+    assert config.load({**environ, "BKN_AUDIT_ENVIRONMENT": "production"}).audit is None
+    complete = {
+        "BKN_AUDIT_KAFKA_BROKERS": "kafka:9092",
+        "BKN_AUDIT_ENVIRONMENT": "production",
+        "BKN_AUDIT_KAFKA_USERNAME": "u",
+        "BKN_AUDIT_KAFKA_PASSWORD": "kafka-password",
+    }
+    settings = config.load({**environ, **complete})
+    assert settings.audit == config.Audit("kafka:9092", "u", "kafka-password", "production")
+    assert "kafka-password" not in repr(settings)
+    for name, value in (*((name, "") for name in list(complete)[1:]), ("BKN_AUDIT_ENVIRONMENT", "live")):
+        with pytest.raises(config.ConfigError, match=name):
+            config.load({**environ, **complete, name: value})

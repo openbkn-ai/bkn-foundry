@@ -326,6 +326,13 @@ paths:
         that is left without a reference is deleted with its credential.
         Removing what is not there is not an error.
       parameters:
+        - name: X-Account-Id
+          in: header
+          description: |
+            The user who removes the resource, for the audit. Leave it out when
+            the service does so on its own; the audit then names the service.
+          schema:
+            $ref: '#/components/schemas/Ascii'
         - name: resource_type
           in: query
           required: true

@@ -15,9 +15,8 @@ def ring(*entries):
 
 
 def store(engine, keys, *names):
-    return [
-        connections.create(engine, keys, new_connection(), resource(name), name, "u1")[0] for name in names
-    ]
+    made = [connections.create(engine, keys, new_connection(), resource(name), name, "u1") for name in names]
+    return [connection.f_connection_id for connection, _ in made]
 
 
 def add_grant(engine, keys, connection_id):
