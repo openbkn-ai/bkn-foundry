@@ -24,6 +24,8 @@ type ObjectTypeAccess interface {
 	// ListHandlingEventClasses lists the event classes of the branch that name an action type, in
 	// a handling or the action of their escalation, with their event configuration.
 	ListHandlingEventClasses(ctx context.Context, knID string, branch string) ([]*ObjectType, error)
+	// ListDataResourceUsages lists the object types of every network and branch that are bound to the data resource.
+	ListDataResourceUsages(ctx context.Context, resourceID string) ([]*DataResourceUsage, error)
 
 	CreateObjectType(ctx context.Context, tx *sql.Tx, objectType *ObjectType) error
 	CreateObjectTypeStatus(ctx context.Context, tx *sql.Tx, objectType *ObjectType) error

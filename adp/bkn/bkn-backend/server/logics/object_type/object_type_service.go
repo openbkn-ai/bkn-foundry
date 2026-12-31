@@ -49,6 +49,7 @@ type objectTypeService struct {
 	appSetting *common.AppSetting
 	db         *sql.DB
 	cga        interfaces.ConceptGroupAccess
+	kna        interfaces.KNAccess
 	mfs        interfaces.ModelFactoryService
 	nr         *logics.NetworkRelations
 	ota        interfaces.ObjectTypeAccess
@@ -93,6 +94,7 @@ func NewObjectTypeService(appSetting *common.AppSetting) interfaces.ObjectTypeSe
 			appSetting: appSetting,
 			db:         logics.DB,
 			cga:        logics.CGA,
+			kna:        logics.KNA,
 			mfs:        model_factory.NewModelFactoryService(appSetting, logics.MFA),
 			nr:         logics.NewNetworkRelations(),
 			ota:        logics.OTA,

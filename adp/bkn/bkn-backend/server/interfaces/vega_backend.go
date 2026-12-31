@@ -119,6 +119,8 @@ type VegaResource struct {
 	RowCountTime *int64 `json:"row_count_time,omitempty"`
 	// APIDefinition is how an API resource is called; only its paging rule is read here.
 	APIDefinition *VegaAPIDefinition `json:"api_definition,omitempty"`
+	// Operations are what the account that read the resource may do with it.
+	Operations []string `json:"operations,omitempty"`
 }
 
 // VegaAPIDefinition is the part of an API resource's definition a reader needs.

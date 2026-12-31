@@ -1177,3 +1177,21 @@ func Test_relationTypeAccess_ListDeprecatedOrFallbackRelationTypeIDs(t *testing.
 		So(smock.ExpectationsWereMet(), ShouldBeNil)
 	})
 }
+
+func Test_relationTypeAccess_ListDataResourceUsages(t *testing.T) {
+	Convey("ListDataResourceUsages reads the relation types whose links are rows of exactly the resource\n", t, func() {
+		rta, smock := MockNewRelationTypeAccess(&common.AppSetting{})
+		smock.ExpectQuery("SELECT f_kn_id, f_branch, f_id, f_name, f_mapping_rules FROM t_relation_type "+
+			"WHERE f_type = ? AND f_mapping_rules LIKE ? ORDER BY f_kn_id, f_id, f_branch").
+			WithArgs("indirect", "%ds1%").
+			WillReturnRows(sqlmock.NewRows([]string{"f_kn_id", "f_branch", "f_id", "f_name", "f_mapping_rules"}).
+				AddRow("kn1", "main", "supplies", "供应", `{"backing_data_source":{"type":"resource","id":"ds1"},"source_mapping_rules":[],"target_mapping_rules":[]}`).
+				AddRow("kn1", "main", "stores", "存放", `{"backing_data_source":{"type":"resource","id":"ds10"}}`))
+		usages, err := rta.ListDataResourceUsages(testCtx, "ds1")
+		So(err, ShouldBeNil)
+		So(usages, ShouldResemble, []*interfaces.DataResourceUsage{
+			{Kind: "relation_type", KNID: "kn1", Branch: "main", ID: "supplies", Name: "供应"},
+		})
+		So(smock.ExpectationsWereMet(), ShouldBeNil)
+	})
+}

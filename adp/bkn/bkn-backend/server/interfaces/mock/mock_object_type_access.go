@@ -295,6 +295,21 @@ func (mr *MockObjectTypeAccessMockRecorder) ListAliasedObjectTypes(ctx, knID, br
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListAliasedObjectTypes", reflect.TypeOf((*MockObjectTypeAccess)(nil).ListAliasedObjectTypes), ctx, knID, branch)
 }
 
+// ListDataResourceUsages mocks base method.
+func (m *MockObjectTypeAccess) ListDataResourceUsages(ctx context.Context, resourceID string) ([]*interfaces.DataResourceUsage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListDataResourceUsages", ctx, resourceID)
+	ret0, _ := ret[0].([]*interfaces.DataResourceUsage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListDataResourceUsages indicates an expected call of ListDataResourceUsages.
+func (mr *MockObjectTypeAccessMockRecorder) ListDataResourceUsages(ctx, resourceID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListDataResourceUsages", reflect.TypeOf((*MockObjectTypeAccess)(nil).ListDataResourceUsages), ctx, resourceID)
+}
+
 // ListDeprecatedObjectTypes mocks base method.
 func (m *MockObjectTypeAccess) ListDeprecatedObjectTypes(ctx context.Context, knID, branch string) ([]*interfaces.ObjectType, error) {
 	m.ctrl.T.Helper()

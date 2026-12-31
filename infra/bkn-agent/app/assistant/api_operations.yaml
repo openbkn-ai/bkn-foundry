@@ -156,6 +156,8 @@ called:
   PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ob_id}: [改业务实体, 换数据来源, 改主键, 编辑对象]
   PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ob_id}/data_properties/{property_names}: [改字段, 调列设置, 字段可搜索, 改属性名]
   GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/mapping-schema: [查看对象类可映射的字段, 对应哪些列, 数据表字段, 配置取数来源]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/deletion-impact: [查看删除对象类的影响, 删除对象类会影响什么, 哪些行动在用, 数据会不会一起删]
+  GET /api/bkn-backend/v1/data-resources/{resource_id}/usages: [查看谁在使用数据资源, 哪些对象类在用这份数据, 数据被谁引用, 能不能删这份数据]
   GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/sample-data: [查看对象类示例数据, 看几条样本, 实际长啥样, 核对取数对不对]
   GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/overview-graph: [查看知识网络概览图, 关系全景图, 画出业务结构, 整体脉络]
   POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-type-paths: [探索概念的关联路径, 怎么连到一起, 谁和谁有关, 顺藤摸瓜, 查关系链]

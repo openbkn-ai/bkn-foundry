@@ -28,6 +28,9 @@ const (
 	BknBackend_ObjectType_ObjectTypeBoundByActionType       = "BknBackend.ObjectType.ObjectTypeBoundByActionType"
 	BknBackend_ObjectType_ObjectTypeBoundByRelationType     = "BknBackend.ObjectType.ObjectTypeBoundByRelationType"
 
+	// 403, 409
+	BknBackend_ObjectType_DatasetNotDeletable = "BknBackend.ObjectType.DatasetNotDeletable"
+
 	// 404
 	BknBackend_ObjectType_ObjectTypeNotFound = "BknBackend.ObjectType.ObjectTypeNotFound"
 	BknBackend_ObjectType_SmallModelNotFound = "BknBackend.ObjectType.SmallModelNotFound"
@@ -66,6 +69,7 @@ var (
 		BknBackend_ObjectType_ObjectTypeNameExisted,
 		BknBackend_ObjectType_ObjectTypeBoundByActionType,
 		BknBackend_ObjectType_ObjectTypeBoundByRelationType,
+		BknBackend_ObjectType_DatasetNotDeletable,
 
 		// 404
 		BknBackend_ObjectType_ObjectTypeNotFound,
