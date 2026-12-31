@@ -790,6 +790,22 @@ async def test_a_started_action_is_followed_to_its_end_and_not_started_again(cli
     assert (await client.get(f"/tasks/{task_id}"))["status"] == "succeeded"
 
 
+@run_test
+async def test_an_action_that_cannot_be_followed_keeps_its_start(client, world):
+    async def follow(ctx, started):
+        raise ConnectionError("the platform does not answer")
+
+    writes = registry.subagents()["writes"]
+    policy = replace(writes.write_tools["execute_action"], follow=follow)
+    registry.add_subagent(replace(writes, write_tools={"execute_action": policy}), name="follows", paid=True)
+    task_id = await send(client, calls(act()), agent="follows")
+    client.script(concluded("Started"))
+    await decide(client, task_id, **{"call-1": APPROVE})
+    await settled(task_id)
+    assert len(world.done) == 1 and last_results(client)["call-1"].content == "freeze done"
+    assert (await client.get(f"/tasks/{task_id}"))["status"] == "succeeded"
+
+
 class Improver:
     """An optimizer that changed something and then waits for outside work."""
 

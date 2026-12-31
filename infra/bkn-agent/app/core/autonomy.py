@@ -299,7 +299,14 @@ class AutonomyPolicy(AgentMiddleware):
         return message
 
     async def _follow(self, policy: ToolPolicy, level: Level, call: dict, args: dict, answer, started: str):
-        message = answer(await policy.follow(self.context, started), error=False)
+        try:
+            said = await policy.follow(self.context, started)
+        except GraphBubbleUp:
+            raise
+        except Exception:  # Its start stands: the run goes on with what that said.
+            logger.exception("step %s could not be followed to its end", call["name"])
+            said = started
+        message = answer(said, error=False)
         await self._changed(policy, level, call, args, message)  # Only now can a page see it.
         return message
 
