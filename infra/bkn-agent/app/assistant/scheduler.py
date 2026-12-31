@@ -355,8 +355,7 @@ async def _check(row: ScheduleRow, now: int) -> None:
     if row.f_last_run_time and now - row.f_last_run_time < gap_ms:
         return
     if row.f_trigger == "goal":
-        spent = condition.get("week_tokens", 0) if condition.get("week") == schedules.week_of(row, now) else 0
-        if spent >= condition["weekly_tokens"] or await _draft_waits(row):
+        if await _draft_waits(row):
             return
         await schedules.patch(row.f_schedule_id, condition={"value_before": reading.value})
         await _start(row)

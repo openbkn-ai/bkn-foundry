@@ -398,9 +398,10 @@ async def test_a_goal_pauses_after_three_runs_that_gain_nothing(client, monkeypa
         await due(schedule_id)
         await scheduler.tick()
         if number < 3:
-            await ended(world.sent[-1], "succeeded", f_input_tokens=10)
+            await ended(world.sent[-1], "succeeded", f_input_tokens=10_000_000)  # No limit, only counted.
     row = await saved(schedule_id)
-    assert (len(world.sent), row.f_status, row.f_condition["week_tokens"]) == (3, "paused", 30)
+    assert (len(world.sent), row.f_status) == (3, "paused")
+    assert (await client.get(f"/schedules/{schedule_id}"))["usage"]["input_tokens"] == 30_000_000
 
 
 @assistant_test

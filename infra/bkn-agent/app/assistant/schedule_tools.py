@@ -169,8 +169,6 @@ async def _describe_create(run: builtin_tools.Run, args: dict) -> ApprovalCard:
         impact.append(text(*tr("Condition: ")) + watched)
         impact.append(text(*tr("Now: ")) + condition["last_text"])
         impact.append(schedules.recurrence(row))
-        if condition["weekly_tokens"]:
-            impact.append(text(*tr("Weekly budget: ")) + f"{schedules.amount(condition['weekly_tokens'])} token")
     if days := payload.get("days"):
         said = text(*tr("Covers the last {days} days", days=days))
         impact.append(said if row.f_run_at else said + text(*tr(", later ones what is new since")))
