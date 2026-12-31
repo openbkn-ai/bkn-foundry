@@ -10,7 +10,7 @@ help:
 	@echo "  make lint             - run ruff"
 	@echo "  make test             - run unit tests (no external services)"
 	@echo "  make test-cover       - run unit tests and write test-result/junit.xml"
-	@echo "  make test-integration - run the MariaDB tests (BKN_CONNECT_TEST_DSN required)"
+	@echo "  make test-integration - run all tests on MariaDB (BKN_CONNECT_TEST_DSN required)"
 	@echo "  make test-chart       - check the rendered chart (helm required)"
 
 lock:
@@ -21,6 +21,7 @@ lint:
 	$(PYTHON) -m ruff check .
 	$(PYTHON) -m ruff format --check .
 
+test test-cover: export BKN_CONNECT_TEST_DSN =
 test:
 	$(PYTHON) -m pytest -q
 
@@ -30,7 +31,7 @@ test-cover:
 
 test-integration:
 	@test -n "$$BKN_CONNECT_TEST_DSN" || { echo "BKN_CONNECT_TEST_DSN must name a disposable MariaDB schema"; exit 1; }
-	$(PYTHON) -m pytest -q -m mariadb
+	$(PYTHON) -m pytest -q -m ''
 
 test-chart:
 	bash scripts/test_chart.sh

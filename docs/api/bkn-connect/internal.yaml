@@ -1,0 +1,830 @@
+openapi: 3.0.3
+info:
+  title: 统一连接 · 内部 API（集群内部）
+  version: 0.1.0
+  description: |
+    How a service of the platform registers a connection to an external system
+    and gets the credential for one call. Reachable only inside the cluster:
+    Ingress must not route `/api/bkn-connect/in/v1`, as the answers carry
+    credentials.
+
+    **Connections and references.** A connection is an address, a way to
+    authenticate and the credential. It belongs to one resource of the calling
+    service, for example an MCP server, and each version (`slot`) of that
+    resource that uses it has a reference. A connection is deleted with its
+    credential when its last reference is removed. A service sees only the
+    connections it refers to; any other answers `REFERENCE_NOT_FOUND`.
+
+    **Order of a change.** The two services share no transaction. Register the
+    reference first, then commit your own change, then remove the old
+    reference. What an interruption leaves behind is then a reference too many,
+    never one too few, and `POST /references/reconcile` removes it.
+
+    **Generations.** A credential has a generation that grows with every
+    replacement. Reports about a credential name the generation they are about;
+    a report about an old one changes nothing.
+
+    Ignore fields of an answer you do not know. In a request, a field, an
+    `auth_type` or a resource type that bkn-connect does not know is refused
+    with 400.
+servers:
+  - url: /api/bkn-connect/in/v1
+security:
+  - ServiceId: []
+    ServiceKey: []
+tags:
+  - name: Connections
+  - name: Credentials
+  - name: References
+paths:
+  /connections:
+    post:
+      tags: [Connections]
+      operationId: createConnection
+      summary: Create a connection with its first reference
+      description: |
+        Both are written together. Repeating the request with the same
+        `Idempotency-Key` returns the same connection and renews the reference;
+        it does not change the credential, not even when the request carries
+        another one. The same key with another address, way to authenticate or
+        resource is a conflict.
+      parameters:
+        - $ref: '#/components/parameters/Account'
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: One per intended connection, unique across services. Kept as long as the connection exists.
+          schema:
+            $ref: '#/components/schemas/Ascii'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewConnection'
+            example:
+              name: 工单系统
+              address: https://ticket.example.com/mcp
+              auth_type: static
+              static_items:
+                - in: header
+                  name: Authorization
+                  value: Bearer example
+              resource:
+                type: mcp
+                id: 0f8c1d6e-6a0b-4a51-9a3e-2b6d1a7c9e10
+                slot: draft
+      responses:
+        '201':
+          description: Created.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionId'
+        '200':
+          description: This key has created the connection before.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionId'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: '`IDEMPOTENCY_CONFLICT`: the key was used for another connection.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /connections/{connection_id}:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    patch:
+      tags: [Connections]
+      operationId: changeConnection
+      summary: Change the name, the certificate check or the fixed credentials
+      description: |
+        Takes effect with the next call. The address and the way to
+        authenticate cannot be changed (400): create another connection, so
+        that a new address never receives the credential of the old one.
+      parameters:
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectionChange'
+            example:
+              static_items:
+                - in: header
+                  name: Authorization
+                  value: Bearer example-2
+                - in: query
+                  name: tenant
+      responses:
+        '200':
+          description: Changed.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, generation, state, reason]
+                properties:
+                  id:
+                    $ref: '#/components/schemas/Uuid'
+                  generation:
+                    $ref: '#/components/schemas/Generation'
+                  state:
+                    $ref: '#/components/schemas/State'
+                  reason:
+                    $ref: '#/components/schemas/StateReason'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ReferenceNotFound'
+        '409':
+          description: |
+            `KEY_MISSING`: an item without `value` is to keep its stored one,
+            but the key it was encrypted with is not configured. Send every
+            value, or put the key back.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /connections/{connection_id}/material:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    post:
+      tags: [Credentials]
+      operationId: issueMaterial
+      summary: Get the credential for one call
+      description: |
+        Do not keep the answer beyond the call: a replaced credential is to be
+        out of use with the next one. The headers and query parameters are
+        added to the request as they are.
+
+        A fixed credential that has been rejected is still handed out, as some
+        servers answer 401 to single tools only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MaterialRequest'
+            example:
+              target: https://ticket.example.com/mcp
+              resource:
+                type: mcp
+                id: 0f8c1d6e-6a0b-4a51-9a3e-2b6d1a7c9e10
+                slot: release
+      responses:
+        '200':
+          $ref: '#/components/responses/Material'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TargetNotAllowed'
+        '404':
+          $ref: '#/components/responses/ReferenceNotFound'
+        '409':
+          $ref: '#/components/responses/CredentialInvalid'
+  /connections/{connection_id}/invalidate:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    post:
+      tags: [Credentials]
+      operationId: invalidateMaterial
+      summary: Report that a credential was refused
+      description: |
+        To be called when the external system answered 401 or 403. Answers with
+        a newer credential if there is one: repeat the call once with it.
+        Otherwise the answer is an error.
+
+        A fixed credential has no newer one unless it was replaced in the
+        meantime. A 401 to the current one is recorded, and the connection's
+        state becomes `credential_rejected`; a 403 is not, as the credential
+        itself was accepted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvalidateRequest'
+            example:
+              target: https://ticket.example.com/mcp
+              resource:
+                type: mcp
+                id: 0f8c1d6e-6a0b-4a51-9a3e-2b6d1a7c9e10
+                slot: release
+              generation: 1
+              status: 401
+              challenge: Bearer error="invalid_token"
+      responses:
+        '200':
+          $ref: '#/components/responses/Material'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TargetNotAllowed'
+        '404':
+          $ref: '#/components/responses/ReferenceNotFound'
+        '409':
+          $ref: '#/components/responses/CredentialInvalid'
+  /connections/{connection_id}/test-result:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    post:
+      tags: [Credentials]
+      operationId: recordTestResult
+      summary: Report the result of a connection test
+      description: |
+        A test that passed also clears an earlier rejection. Do not report a
+        server that could not be reached: that says nothing about the
+        credential.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestResult'
+            example:
+              generation: 1
+              error: null
+      responses:
+        '200':
+          description: Received.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recorded]
+                properties:
+                  recorded:
+                    type: boolean
+                    description: False when the credential has been replaced since the test; nothing was kept.
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ReferenceNotFound'
+  /references:
+    put:
+      tags: [References]
+      operationId: putReference
+      summary: Register a reference
+      description: |
+        For a further version of the resource the connection belongs to. An
+        existing reference is renewed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reference'
+      responses:
+        '204':
+          description: Registered.
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ReferenceNotFound'
+        '409':
+          description: '`REFERENCE_CONFLICT`: the connection belongs to another resource.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      tags: [References]
+      operationId: deleteReferences
+      summary: Remove references of a resource
+      description: |
+        All of them, or those of one version or one connection. A connection
+        that is left without a reference is deleted with its credential.
+        Removing what is not there is not an error.
+      parameters:
+        - name: resource_type
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/ResourceType'
+        - name: resource_id
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/Ascii'
+        - name: slot
+          in: query
+          schema:
+            $ref: '#/components/schemas/Ascii'
+        - name: connection_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      responses:
+        '204':
+          description: Removed.
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /references/states:
+    get:
+      tags: [References]
+      operationId: listReferenceStates
+      summary: The calling service's references with the state of their connections
+      parameters:
+        - name: resource_type
+          in: query
+          schema:
+            $ref: '#/components/schemas/ResourceType'
+        - name: resource_id
+          in: query
+          description: May be repeated.
+          schema:
+            type: array
+            maxItems: 200
+            items:
+              $ref: '#/components/schemas/Ascii'
+      responses:
+        '200':
+          description: Ordered by resource and slot. Resources without a reference are not listed.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReferenceState'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /references/reconcile:
+    post:
+      tags: [References]
+      operationId: reconcileReferences
+      summary: Report all references of the calling service
+      description: |
+        Missing ones are added. **References that are not reported are removed
+        when they are older than 10 minutes, and connections left without one
+        are deleted with their credentials**: send the complete list, and
+        nothing when it could not be read completely.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [references]
+              properties:
+                references:
+                  type: array
+                  maxItems: 20000
+                  items:
+                    $ref: '#/components/schemas/Reference'
+      responses:
+        '200':
+          description: Done.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [added, removed, refused]
+                properties:
+                  added:
+                    type: integer
+                  removed:
+                    type: integer
+                  refused:
+                    type: array
+                    description: |
+                      Reported, but not added: the connection no longer exists
+                      or belongs to another resource. These resources need a
+                      new connection.
+                    items:
+                      $ref: '#/components/schemas/Reference'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+components:
+  securitySchemes:
+    ServiceId:
+      type: apiKey
+      in: header
+      name: X-Service-Id
+      description: The id of the calling service, for example `agent-operator-integration`.
+    ServiceKey:
+      type: apiKey
+      in: header
+      name: X-Service-Key
+      description: That service's key, from the Secret `bkn-connect-keys`.
+  parameters:
+    ConnectionId:
+      name: connection_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    Account:
+      name: X-Account-Id
+      in: header
+      required: true
+      description: |
+        The user who makes the change. Recorded as creator or last editor, not
+        checked: the calling service has checked the permission.
+      schema:
+        $ref: '#/components/schemas/Ascii'
+  headers:
+    TraceID:
+      description: |
+        The trace of the request: the caller's, from `x-trace-id` or
+        `traceparent`, or a new one.
+      schema:
+        type: string
+        pattern: ^[0-9a-f]{32}$
+  responses:
+    InvalidParameter:
+      description: '`INVALID_PARAMETER`: nothing was changed. `details` names the fields, never their values.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error_code: INVALID_PARAMETER
+            message: 'Invalid parameter: static_items.0.name'
+            trace_id: 4bf92f3577b34da6a3ce929d0e0e4736
+            details:
+              - field: static_items.0.name
+                reason: reserved_name
+    Unauthorized:
+      description: '`UNAUTHORIZED`: the calling service is unknown or its key is wrong.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ReferenceNotFound:
+      description: |
+        `REFERENCE_NOT_FOUND`: the calling service has no such reference to the
+        connection. The same for a connection that does not exist and for one
+        of another service.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TargetNotAllowed:
+      description: '`TARGET_NOT_ALLOWED`: the credential is not for this address.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CredentialInvalid:
+      description: |
+        `CREDENTIAL_INVALID`: the connection has no credential that can be
+        used; an administrator has to act. `reason` is one of the reasons of a
+        state, or `forbidden` when the external system answered 403.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - type: object
+                required: [reason]
+                properties:
+                  reason:
+                    type: string
+          example:
+            error_code: CREDENTIAL_INVALID
+            message: The credential cannot be used.
+            trace_id: 4bf92f3577b34da6a3ce929d0e0e4736
+            reason: credential_rejected
+    Material:
+      description: The credential.
+      headers:
+        x-trace-id:
+          $ref: '#/components/headers/TraceID'
+        Cache-Control:
+          description: Always `no-store`.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Material'
+          example:
+            generation: 7
+            headers:
+              Authorization: Bearer example
+            query: {}
+            expires_at: null
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      description: In lower case.
+    Ascii:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: ^[!-~]+$
+      description: Printable ASCII without spaces.
+    Generation:
+      type: integer
+      format: int64
+      minimum: 0
+      description: 0 as long as no credential has been entered.
+    ResourceType:
+      type: string
+      enum: [mcp]
+      description: '`mcp`: an MCP server, with the slots `draft` and `release`.'
+    AuthType:
+      type: string
+      enum: [static]
+      description: '`static`: the same headers and query parameters for every caller.'
+    State:
+      type: string
+      enum: [ready, incomplete, invalid]
+      description: |
+        Whether the credential can be used, as far as is known. It does not say
+        that the external system is reachable.
+    StateReason:
+      type: string
+      nullable: true
+      enum: [credential_missing, credential_rejected, key_missing, null]
+      description: |
+        Null when `ready`. `incomplete`: `credential_missing`, not entered yet,
+        as after an import. `invalid`: `credential_rejected`, the external
+        system answered 401; `key_missing`, the key the credential was
+        encrypted with is not configured, and putting it back is enough.
+    ConnectionId:
+      type: object
+      required: [id]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+    Resource:
+      type: object
+      additionalProperties: false
+      required: [type, id, slot]
+      properties:
+        type:
+          $ref: '#/components/schemas/ResourceType'
+        id:
+          $ref: '#/components/schemas/Ascii'
+        slot:
+          type: string
+          description: The version of the resource that uses the connection.
+    StaticItem:
+      type: object
+      additionalProperties: false
+      required: [in, name]
+      properties:
+        in:
+          type: string
+          enum: [header, query]
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: |
+            Unique among the items; header names regardless of case. Headers the
+            platform or the client of the resource sets itself are refused with
+            `reserved_name`.
+        value:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 8192
+          description: |
+            In a new connection, either every item has one or none, and then the
+            connection is `incomplete`. In a change, an item without one keeps
+            the stored value.
+    NewConnection:
+      type: object
+      additionalProperties: false
+      required: [name, address, auth_type, resource]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Shown to users, for example the name of the MCP server.
+        address:
+          type: string
+          maxLength: 2048
+          description: HTTP or HTTPS, without user information or fragment.
+        verify_tls:
+          type: boolean
+          default: true
+          description: Whether bkn-connect itself checks certificates, when it calls an authorization server.
+        auth_type:
+          $ref: '#/components/schemas/AuthType'
+        static_items:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Required for `static`.
+          items:
+            $ref: '#/components/schemas/StaticItem'
+        resource:
+          $ref: '#/components/schemas/Resource'
+    ConnectionChange:
+      type: object
+      additionalProperties: false
+      description: What is left out, or null, stays as it is.
+      properties:
+        name:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 255
+        verify_tls:
+          type: boolean
+          nullable: true
+        static_items:
+          type: array
+          nullable: true
+          minItems: 1
+          maxItems: 32
+          description: |
+            The complete list: an item that is not in it is removed. The
+            generation grows unless the list has the same items and no value.
+          items:
+            $ref: '#/components/schemas/StaticItem'
+    MaterialRequest:
+      type: object
+      additionalProperties: false
+      required: [target, resource]
+      properties:
+        target:
+          type: string
+          maxLength: 2048
+          description: |
+            Where the credential will be sent. For `mcp` it has to be the
+            connection's address, character by character.
+        resource:
+          $ref: '#/components/schemas/Resource'
+        kn_id:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 128
+          pattern: ^[!-~]+$
+          description: The knowledge network the call comes from. Without effect for `static`.
+        purpose:
+          type: string
+          enum: [call, test]
+          default: call
+          description: '`test`: an administrator tests the connection.'
+    InvalidateRequest:
+      type: object
+      additionalProperties: false
+      required: [target, resource, generation, status]
+      properties:
+        target:
+          type: string
+          maxLength: 2048
+        resource:
+          $ref: '#/components/schemas/Resource'
+        kn_id:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 128
+          pattern: ^[!-~]+$
+        purpose:
+          type: string
+          enum: [call, test]
+          default: call
+        generation:
+          $ref: '#/components/schemas/Generation'
+        status:
+          type: integer
+          enum: [401, 403]
+          description: What the external system answered.
+        challenge:
+          type: string
+          maxLength: 2048
+          default: ''
+          description: The `WWW-Authenticate` header of that answer. Without effect for `static`.
+    Material:
+      type: object
+      required: [generation, headers, query, expires_at]
+      properties:
+        generation:
+          $ref: '#/components/schemas/Generation'
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        query:
+          type: object
+          additionalProperties:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Null when there is no known end, as with `static`.
+    TestResult:
+      type: object
+      additionalProperties: false
+      required: [generation, error]
+      properties:
+        generation:
+          $ref: '#/components/schemas/Generation'
+        error:
+          type: string
+          nullable: true
+          enum: [credential_rejected, scope_insufficient, forbidden, protocol_error, null]
+          description: |
+            Null when the test passed. `credential_rejected`: 401;
+            `scope_insufficient`: 403 with that reason; `forbidden`: any other
+            403; `protocol_error`: an answer that is not the expected protocol.
+    Reference:
+      type: object
+      additionalProperties: false
+      required: [connection_id, resource_type, resource_id, slot]
+      properties:
+        connection_id:
+          $ref: '#/components/schemas/Uuid'
+        resource_type:
+          $ref: '#/components/schemas/ResourceType'
+        resource_id:
+          $ref: '#/components/schemas/Ascii'
+        slot:
+          type: string
+          description: The version of the resource that uses the connection.
+    ReferenceState:
+      type: object
+      required: [connection_id, resource_type, resource_id, slot, auth_type, state, reason]
+      properties:
+        connection_id:
+          $ref: '#/components/schemas/Uuid'
+        resource_type:
+          $ref: '#/components/schemas/ResourceType'
+        resource_id:
+          $ref: '#/components/schemas/Ascii'
+        slot:
+          type: string
+        auth_type:
+          $ref: '#/components/schemas/AuthType'
+        state:
+          $ref: '#/components/schemas/State'
+        reason:
+          $ref: '#/components/schemas/StateReason'
+    Error:
+      type: object
+      required: [error_code, message, trace_id]
+      properties:
+        error_code:
+          type: string
+        message:
+          type: string
+          description: For logs. Does not repeat anything from the request.
+        trace_id:
+          type: string
+        details:
+          type: array
+          items:
+            type: object
+            required: [field, reason]
+            properties:
+              field:
+                type: string
+              reason:
+                type: string
