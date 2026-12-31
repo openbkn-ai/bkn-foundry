@@ -20,6 +20,7 @@ var registeredEventCategories = map[string]string{
 	"vega.operation.observed":                       CategoryAuditAdmin,
 	"model_manager.operation.observed":              CategoryAuditAdmin,
 	"execution_factory.operation.observed":          CategoryAuditAdmin,
+	"bkn_connect.operation.observed":                CategoryAuditAdmin,
 	"trace_evidence.configuration_change_requested": CategoryAuditAdmin,
 	"trace_evidence.operation_succeeded":            CategoryAuditAdmin,
 	"trace_evidence.operation_failed":               CategoryAuditAdmin,
