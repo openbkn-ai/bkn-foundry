@@ -57,6 +57,7 @@ left_out:
   # Of this service only how the assistant and the Agents work for the user.
   - ^/api/(v1|bkn-agent/v1/(?!me/assistant/settings$|me/agents/|networks/))
   - /llm-api-doc$
+  - /mask-rule$
   - /user-quota/remain-check$
   - ^/api/safe/v1/admin/policies$
   - ^/api/safe/v1/me/(authorization-registry|knowledge-network-grants|permissions)$
@@ -217,6 +218,7 @@ called:
   GET /api/safe/v1/capabilities: [查看平台版本与可用功能, 买的哪个版本, 许可证还有效吗, 有哪些功能]
   GET /api/safe/v1/me: [查看我的账号与角色, 我是谁, 我的账号, 我是什么角色]
   PUT /api/safe/v1/me: [改我的资料, 换邮箱, 改显示名, 改手机号]
+  GET /api/safe/v1/me/grantable-departments: [查看可授权的部门, 能分给哪个部门, 可选部门, 共享给部门]
   GET /api/safe/v1/me/grantable-roles: [查看可授权的角色, 能分给哪个岗, 可选角色, 共享给角色]
   GET /api/safe/v1/me/grantable-users: [查看可授权的用户, 能分给谁, 可选同事, 共享给人]
   GET /api/safe/v1/me/object-grants: [查看资源授权给了谁, 这东西谁能看, 协作人员, 共享名单]
