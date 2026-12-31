@@ -39,6 +39,30 @@ func TestValidateActionTypeNormalizesAndChecksConstants(t *testing.T) {
 	}
 }
 
+// The impacts of a property assignment come from its definition, whatever the caller sent: they
+// decide which data the network may write.
+func TestValidateActionTypeFillsInAssignmentImpacts(t *testing.T) {
+	action := &interfaces.ActionType{ActionTypeWithKeyField: interfaces.ActionTypeWithKeyField{
+		ATID: "confirm", ATName: "Confirm", ActionType: interfaces.ACTION_TYPE_MODIFY, ObjectTypeID: "purchase_order",
+		OperationConfig: &interfaces.ActionOperationConfig{Type: interfaces.ActionOperationObject},
+		ActionSource:    interfaces.ActionSource{Type: interfaces.ACTION_SOURCE_TYPE_ASSIGNMENT},
+		Parameters:      []interfaces.Parameter{{Name: "status", Type: "string", ValueFrom: "const", Value: "open"}},
+		Affect:          &interfaces.ActionAffect{ObjectTypeID: "supplier"},
+		ImpactContracts: []interfaces.ImpactContractItem{{ObjectTypeID: "invoice", ExpectedOperation: interfaces.ACTION_TYPE_DELETE}},
+	}}
+	if err := ValidateActionType(context.Background(), action, true); err != nil {
+		t.Fatal(err)
+	}
+	if action.Affect != nil || len(action.ImpactContracts) != 1 {
+		t.Fatalf("affect %+v, impacts %+v", action.Affect, action.ImpactContracts)
+	}
+	impact := action.ImpactContracts[0]
+	if impact.ObjectTypeID != "purchase_order" || impact.ExpectedOperation != interfaces.ACTION_TYPE_MODIFY ||
+		len(impact.AffectedFields) != 1 || impact.AffectedFields[0] != "status" {
+		t.Fatalf("impact %+v", impact)
+	}
+}
+
 func Test_ValidateActionType(t *testing.T) {
 	Convey("Test ValidateActionType\n", t, func() {
 		ctx := context.Background()

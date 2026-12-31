@@ -193,6 +193,11 @@ func ValidateActionType(ctx context.Context, actionType *interfaces.ActionType, 
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ActionType_InvalidParameter).WithErrorDetails(err.Error())
 	}
 
+	if actionType.IsAssignment() {
+		// The definition says what is written, so whatever the caller declared is replaced.
+		actionType.Affect = nil
+		actionType.ImpactContracts = interfaces.AssignmentImpacts(actionType)
+	}
 	err = syncImpactAffect(ctx, actionType)
 	if err != nil {
 		return err

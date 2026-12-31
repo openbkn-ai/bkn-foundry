@@ -193,6 +193,7 @@ func (kns *knowledgeNetworkService) loadAffectedProxyModel(ctx context.Context,
 	for _, item := range changes.ActionTypes {
 		if item != nil && strings.TrimSpace(item.ATID) != "" {
 			actionIDs[item.ATID] = true
+			addWrittenObjectTypes(objectIDs, item)
 		}
 	}
 	var err error
@@ -238,6 +239,19 @@ func (kns *knowledgeNetworkService) loadAffectedProxyModel(ctx context.Context,
 		}
 	}
 
+	// An action the platform writes with needs the object types it writes: their data is what the
+	// proxy is granted.
+	actions := []*interfaces.ActionType{}
+	if len(actionIDs) > 0 {
+		actions, err = kns.ata.GetActionTypesByIDs(ctx, knID, branch, sortedProxyIDs(actionIDs))
+		if err != nil {
+			return nil, nil, proxyHTTPError(ctx, http.StatusServiceUnavailable, "load affected action proxy bindings")
+		}
+	}
+	for _, action := range actions {
+		addWrittenObjectTypes(objectIDs, action)
+	}
+
 	objects := []*interfaces.ObjectType{}
 	if len(objectIDs) > 0 {
 		objects, err = kns.ota.GetObjectTypesByIDs(ctx, nil, knID, branch, sortedProxyIDs(objectIDs))
@@ -251,13 +265,6 @@ func (kns *knowledgeNetworkService) loadAffectedProxyModel(ctx context.Context,
 		relations, err = kns.rta.GetRelationTypesByIDs(ctx, knID, branch, affectedRelationIDs)
 		if err != nil {
 			return nil, nil, proxyHTTPError(ctx, http.StatusServiceUnavailable, "load affected relation proxy bindings")
-		}
-	}
-	actions := []*interfaces.ActionType{}
-	if len(actionIDs) > 0 {
-		actions, err = kns.ata.GetActionTypesByIDs(ctx, knID, branch, sortedProxyIDs(actionIDs))
-		if err != nil {
-			return nil, nil, proxyHTTPError(ctx, http.StatusServiceUnavailable, "load affected action proxy bindings")
 		}
 	}
 	current := &interfaces.KN{
@@ -289,6 +296,16 @@ func (kns *knowledgeNetworkService) loadAffectedProxyModel(ctx context.Context,
 	appendBindings(interfaces.MODULE_TYPE_RELATION_TYPE, relationIDs)
 	appendBindings(interfaces.MODULE_TYPE_ACTION_TYPE, actionIDs)
 	return current, bindings, nil
+}
+
+// addWrittenObjectTypes adds the object types whose data the platform writes when action runs.
+func addWrittenObjectTypes(objectIDs map[string]bool, action *interfaces.ActionType) {
+	if action == nil {
+		return
+	}
+	for _, id := range action.WrittenObjectTypes() {
+		objectIDs[id] = true
+	}
 }
 
 func proxyChangesRequireFullProjection(changes *interfaces.KN, mergeMode string) bool {

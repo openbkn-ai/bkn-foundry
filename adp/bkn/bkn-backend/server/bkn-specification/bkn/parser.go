@@ -312,7 +312,7 @@ func parseDataProperties(sectionText string, opts parseOptions) (props []*DataPr
 		if opts.v3() {
 			property.Semantic = strings.TrimSpace(row["Semantic"])
 			property.Aliases = parseAliasesCell(row["Aliases"])
-			required, isFalse, err := parseRequired(property.Name, row["Required"])
+			required, isFalse, err := parseRequired(fmt.Sprintf("data property %q", property.Name), row["Required"])
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1097,7 +1097,8 @@ func parseActionCondition(sectionText string) *ActionCondCfg {
 }
 
 // parseParameterBinding parses the parameter binding table.
-// Current column headers: Name | Type | Source | Operation | ValueFrom | Value | Description.
+// Current column headers: Name | Type | Source | Operation | ValueFrom | Value | Description, and
+// Required for a property assignment.
 // Legacy aliases "Parameter" (for Name) and "Binding"/"Value From" (for ValueFrom) are
 // also accepted for backwards compatibility with older BKN files.
 //
@@ -1118,9 +1119,14 @@ func parseParameterBinding(sectionText string, opts parseOptions) ([]Parameter, 
 			Value:       row["Value"],
 			Description: row["Description"],
 		}
-		if (param.ValueFrom == "source_identity" || param.ValueFrom == "target_identity") && param.Value == "" {
+		if isActionOnlyValueSource(param.ValueFrom) && param.Value == "" {
 			param.Value = nil
 		}
+		required, _, err := parseRequired(fmt.Sprintf("action parameter %q", name), row["Required"])
+		if err != nil {
+			return nil, err
+		}
+		param.Required = required
 		if opts.v3() {
 			if err := checkParameterValueSource("action", param); err != nil {
 				return nil, err

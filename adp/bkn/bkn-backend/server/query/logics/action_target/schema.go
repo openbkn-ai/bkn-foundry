@@ -24,14 +24,21 @@ func (s *Resolver) ExecutionSchema(ctx context.Context, action *interfaces.Actio
 	inputNames := []string{}
 	for _, param := range action.Parameters {
 		if param.ValueFrom == "input" {
-			if err := addInputSchema(inputs, &inputNames, strings.Split(param.Name, "."), schemaForType(param.Type)); err != nil {
+			leaf, needed := schemaForType(param.Type), action.InputRequired(param)
+			if !needed {
+				// Left out, the property keeps its value; null clears it.
+				leaf["type"] = []any{leaf["type"], "null"}
+			}
+			if err := addInputSchema(inputs, &inputNames, strings.Split(param.Name, "."), leaf, needed); err != nil {
 				return nil, actionTargetError(ctx, err.Error())
 			}
 		}
 	}
 	if len(inputs) > 0 {
 		properties["dynamic_params"] = map[string]any{"type": "object", "properties": inputs, "required": inputNames, "additionalProperties": false}
-		required = append(required, "dynamic_params")
+		if len(inputNames) > 0 {
+			required = append(required, "dynamic_params")
+		}
 	}
 	getObject := func(id string) (interfaces.ObjectType, error) {
 		object, exists, err := s.Models.GetObjectType(ctx, knID, branch, id)
@@ -167,8 +174,9 @@ func schemaForType(value string) map[string]any {
 	}
 }
 
-// addInputSchema follows the same dotted paths as parameter binding.
-func addInputSchema(properties map[string]any, required *[]string, path []string, leaf map[string]any) error {
+// addInputSchema follows the same dotted paths as parameter binding. needed says the caller must
+// give the input, and with it the objects on its path.
+func addInputSchema(properties map[string]any, required *[]string, path []string, leaf map[string]any, needed bool) error {
 	key := path[0]
 	if key == "" || key == "__proto__" || key == "constructor" || key == "prototype" {
 		return fmt.Errorf("invalid dynamic parameter path")
@@ -189,10 +197,13 @@ func addInputSchema(properties map[string]any, required *[]string, path []string
 			return fmt.Errorf("overlapping dynamic parameter paths")
 		}
 		childRequired, _ := child["required"].([]string)
-		if err := addInputSchema(nested, &childRequired, path[1:], leaf); err != nil {
+		if err := addInputSchema(nested, &childRequired, path[1:], leaf, needed); err != nil {
 			return err
 		}
 		child["required"] = childRequired
+	}
+	if !needed {
+		return nil
 	}
 	for _, item := range *required {
 		if item == key {

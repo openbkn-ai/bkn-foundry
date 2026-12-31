@@ -8,6 +8,7 @@ package bkn
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -95,6 +96,14 @@ var parameterTableRule = tableRule{
 	legacyLayout: true,
 }
 
+// actionParameterTableRule adds Required, which a property assignment uses (§8.7).
+var actionParameterTableRule = tableRule{
+	columns:      append(slices.Clone(parameterTableRule.columns), "Required"),
+	renamed:      parameterTableRule.renamed,
+	refused:      parameterTableRule.refused,
+	legacyLayout: true,
+}
+
 // dataPropertiesTableRule is the Data Properties table of an object type and of an indirect relation.
 var dataPropertiesTableRule = tableRule{
 	columns: []string{"Name", "Display Name", "Type", "Semantic", "Required", "Aliases", "Description", "Mapped Field", "Mask Rule"},
@@ -142,7 +151,7 @@ var sectionRules = map[string]map[string]sectionRule{
 			},
 			singleRow: true,
 		}},
-		"Parameter Binding": {content: contentTable, table: parameterTableRule},
+		"Parameter Binding": {content: contentTable, table: actionParameterTableRule},
 		"Schedule":          {content: contentTable, table: tableRule{columns: []string{"Type", "Expression", "Timezone"}, singleRow: true}},
 	},
 	kindConceptGroup: {

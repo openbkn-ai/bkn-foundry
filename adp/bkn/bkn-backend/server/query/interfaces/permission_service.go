@@ -19,6 +19,7 @@ const (
 
 	PermissionOperationViewDetail = "view_detail"
 	PermissionOperationQueryData  = "query_data"
+	PermissionOperationDataWrite  = "data_write"
 	PermissionOperationExecute    = "execute"
 )
 

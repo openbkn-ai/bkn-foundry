@@ -596,9 +596,14 @@ func serializeActionType(at *BknActionType, opts serializeOptions) string {
 	_, _ = fmt.Fprintf(&sb, "\n")
 
 	// Parameter Binding
+	// Only a property assignment has optional inputs, so only it writes the Required column.
 	_, _ = fmt.Fprintf(&sb, "### Parameter Binding\n\n")
-	_, _ = fmt.Fprintf(&sb, "| Name | Type | Source | Operation | ValueFrom | Value | Description |\n")
-	_, _ = fmt.Fprintf(&sb, "|------|------|--------|-----------|-----------|-------|-------------|\n")
+	header, rule := "", ""
+	if at.IsAssignment() {
+		header, rule = " Required |", "----------|"
+	}
+	_, _ = fmt.Fprintf(&sb, "| Name | Type | Source | Operation | ValueFrom | Value | Description |%s\n", header)
+	_, _ = fmt.Fprintf(&sb, "|------|------|--------|-----------|-----------|-------|-------------|%s\n", rule)
 	for _, p := range at.Parameters {
 		v := p.Value
 		if at.OperationConfig != nil && p.ValueFrom == "const" {
@@ -609,8 +614,15 @@ func serializeActionType(at *BknActionType, opts serializeOptions) string {
 		if v == nil {
 			v = ""
 		}
-		_, _ = fmt.Fprintf(&sb, "| %s | %s | %s | %s | %s | %s | %s |\n",
-			tableCell(p.Name), tableCell(p.Type), tableCell(p.Source), tableCell(p.Operation), tableCell(p.ValueFrom), tableCell(fmt.Sprint(v)), tableCell(p.Description))
+		required := ""
+		if at.IsAssignment() {
+			required = "  |"
+			if p.Required {
+				required = " true |"
+			}
+		}
+		_, _ = fmt.Fprintf(&sb, "| %s | %s | %s | %s | %s | %s | %s |%s\n",
+			tableCell(p.Name), tableCell(p.Type), tableCell(p.Source), tableCell(p.Operation), tableCell(p.ValueFrom), tableCell(fmt.Sprint(v)), tableCell(p.Description), required)
 	}
 	_, _ = fmt.Fprintf(&sb, "\n")
 

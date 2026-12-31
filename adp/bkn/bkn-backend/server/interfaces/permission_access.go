@@ -37,6 +37,7 @@ const (
 	OPERATION_TYPE_MODIFY               = "modify"
 	OPERATION_TYPE_DELETE               = "delete"
 	OPERATION_TYPE_QUERY_DATA           = "query_data"
+	OPERATION_TYPE_DATA_WRITE           = "data_write"
 	OPERATION_TYPE_AUTHORIZE            = "authorize"
 	OPERATION_TYPE_EXECUTE              = "execute"
 	OPERATION_TYPE_FULL_BUSINESS_ACCESS = "full_business_access"

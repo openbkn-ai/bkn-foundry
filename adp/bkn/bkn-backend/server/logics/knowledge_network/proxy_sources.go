@@ -288,6 +288,20 @@ func buildProxyGrantSourcesWithCapabilities(kn *interfaces.KN,
 				"tool:"+actionType.ActionSource.ToolName); err != nil {
 				return nil, "", err
 			}
+		case interfaces.ACTION_SOURCE_TYPE_ASSIGNMENT:
+			// The platform writes these objects itself, as the proxy. Data the platform keeps is
+			// written by the platform only: granting it here would open it to actions, because the
+			// platform vouches for its own resources whatever the publisher may do.
+			for _, objectTypeID := range actionType.WrittenObjectTypes() {
+				resourceID := objectResources[strings.TrimSpace(objectTypeID)]
+				if resourceID == "" || platformResources[resourceID] {
+					continue
+				}
+				if err := add(interfaces.MODULE_TYPE_ACTION_TYPE, actionType.ATID, "resource", resourceID,
+					interfaces.OPERATION_TYPE_DATA_WRITE, "write:"+objectTypeID); err != nil {
+					return nil, "", err
+				}
+			}
 		default:
 			return nil, "", fmt.Errorf("action type %s has unsupported action source type", actionType.ATID)
 		}

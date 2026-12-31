@@ -37,7 +37,7 @@ var actionTypeZhCN = i18n.I18nMessages{
 		"BknBackend.ActionType.InvalidParameter.Detail.ModuleType":                              "模块类型必须为 action_type。",
 		"BknBackend.ActionType.InvalidParameter.Detail.DuplicatedIDInFile":                      "请求体中已存在行动类 ID {{.actionTypeID}}。",
 		"BknBackend.ActionType.InvalidParameter.Detail.ActionTypeInvalid":                       "行动类型必须为 [add, modify, delete] 之一，当前为 {{.actionType}}。",
-		"BknBackend.ActionType.InvalidParameter.Detail.ActionSourceTypeInvalid":                 "行动来源类型必须为 tool 或 mcp，当前为 {{.actionSourceType}}。",
+		"BknBackend.ActionType.InvalidParameter.Detail.ActionSourceTypeInvalid":                 "行动来源类型必须为 tool、mcp 或 assignment，当前为 {{.actionSourceType}}。",
 		"BknBackend.ActionType.InvalidParameter.Detail.ToolSourceContainsMCP":                   "tool 类型的行动来源不能包含 MCP 数据（mcp_id={{.mcpID}}，tool_name={{.toolName}}）。",
 		"BknBackend.ActionType.InvalidParameter.Detail.MCPSourceContainsTool":                   "mcp 类型的行动来源不能包含工具数据（box_id={{.boxID}}，tool_id={{.toolID}}）。",
 		"BknBackend.ActionType.InvalidParameter.Detail.ToolBindingInvalid":                      "行动类 [{{.actionType}}] 的工具绑定缺失或无效（box_id={{.boxID}}，tool_id={{.toolID}}）。",

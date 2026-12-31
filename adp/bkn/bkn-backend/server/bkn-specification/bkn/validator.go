@@ -120,7 +120,7 @@ var validActionKinds = map[string]bool{
 }
 
 var validActionSourceTypes = map[string]bool{
-	"tool": true, "mcp": true,
+	"tool": true, "mcp": true, actionSourceAssignment: true,
 }
 
 // actionCondOps — adp ActionCondOperationMap keys + common aliases (==, !=)
@@ -841,7 +841,7 @@ func validateActionTypeDeep(result *ValidationResult, table string, at *BknActio
 		t := strings.TrimSpace(at.ActionSource.Type)
 		if !validActionSourceTypes[strings.ToLower(t)] {
 			appendError(result, table, "action_source", "invalid_action_type",
-				fmt.Sprintf("action_source.type must be tool or mcp, got %q", at.ActionSource.Type))
+				fmt.Sprintf("action_source.type must be tool, mcp or assignment, got %q", at.ActionSource.Type))
 		} else {
 			switch strings.ToLower(t) {
 			case "tool":
@@ -859,6 +859,19 @@ func validateActionTypeDeep(result *ValidationResult, table string, at *BknActio
 	for _, p := range at.Parameters {
 		if strings.TrimSpace(p.Name) == "" {
 			appendError(result, table, "parameters", "invalid_action_type", "parameter name must not be empty")
+		}
+		if isAssignmentValueSource(p.ValueFrom) && !at.IsAssignment() {
+			appendError(result, table, "parameters", "invalid_action_type",
+				fmt.Sprintf("parameter %q: value_from %s belongs to a property assignment (Action Source type assignment)", p.Name, p.ValueFrom))
+		}
+	}
+	if at.IsAssignment() {
+		if bound == "" {
+			appendError(result, table, "Bound Object", "invalid_action_type", "a property assignment writes the bound object: name its object type")
+		}
+		if at.OperationConfig != nil && at.OperationConfig.Type != "object" {
+			appendError(result, table, "operation_config", "invalid_action_type",
+				fmt.Sprintf("a property assignment writes one object: operation_config.type must be object, got %q", at.OperationConfig.Type))
 		}
 	}
 

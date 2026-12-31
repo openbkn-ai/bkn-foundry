@@ -97,6 +97,19 @@ const (
 	ActionValueFromCheckDate = "check_date"
 )
 
+// Value sources only a property assignment uses: the time of the execution, and the ID of the
+// person who runs it.
+const (
+	ActionValueFromCurrentTime = "current_time"
+	ActionValueFromCurrentUser = "current_user"
+)
+
+// InputRequired reports whether the caller must give the input parameter takes. A tool gets every
+// input. A property assignment leaves a property as it is when an optional input is not given.
+func (action *ActionType) InputRequired(parameter Parameter) bool {
+	return action.ActionSource.Type != ActionSourceTypeAssignment || parameter.Required
+}
+
 // ActionOperationConfig is the single-operation model published by bkn-backend.
 type ActionOperationConfig struct {
 	Type                 string        `json:"type"`

@@ -162,6 +162,11 @@ func validateProxyBinding(binding interfaces.TrustedProxyBinding, requireTargetT
 			return fmt.Errorf("data binding target or operation is invalid")
 		}
 	case interfaces.PermissionResourceTypeActionType:
+		// An action the platform writes with reaches the data it writes, for writing only.
+		if binding.TargetType == interfaces.ProxyTargetTypeResource &&
+			binding.Operation == interfaces.PermissionOperationDataWrite {
+			break
+		}
 		if (binding.TargetType != "" && binding.TargetType != interfaces.ProxyTargetTypeToolBox &&
 			binding.TargetType != interfaces.ProxyTargetTypeFunction &&
 			binding.TargetType != interfaces.ProxyTargetTypeMCP) ||

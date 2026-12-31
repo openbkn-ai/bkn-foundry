@@ -60,7 +60,7 @@ func FindMisplacedParameters(doc *BknNetwork) []MisplacedParameter {
 func FindInvalidParameters(doc *BknNetwork) []InvalidParameter {
 	var found []InvalidParameter
 	eachParameter(doc, func(at, ot, lp string, p Parameter) {
-		if hasValueSource(p.ValueFrom) || hasValueSource(p.Source) || (at != "" && isRelationEndIdentity(p.ValueFrom)) {
+		if hasValueSource(p.ValueFrom) || hasValueSource(p.Source) || (at != "" && isActionOnlyValueSource(p.ValueFrom)) {
 			return
 		}
 		found = append(found, InvalidParameter{ActionTypeID: at, ObjectTypeID: ot, LogicProperty: lp, Parameter: p.Name, Current: p})
