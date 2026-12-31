@@ -100,7 +100,7 @@ func TestRepeatsMerge(t *testing.T) {
 		t.Fatalf("u1 rows: %+v", got)
 	}
 	summary, err := svc.Summary(ctx, caller("u1"))
-	if err != nil || summary != (entity.Summary{Unseen: 1, Unread: 1}) {
+	if err != nil || summary != (entity.Summary{Unseen: 1, Unread: 1, UnreadNonTodo: 1}) {
 		t.Fatalf("summary: %+v %v", summary, err)
 	}
 	// Search, filters and the source filter see only the visible one.
@@ -169,7 +169,7 @@ func TestReadOrDeleteStartsANewChain(t *testing.T) {
 		t.Fatalf("u2 trash: %+v", trash)
 	}
 	summary, _ := svc.Summary(ctx, caller("u1"))
-	if summary != (entity.Summary{Unseen: 1, Unread: 1}) {
+	if summary != (entity.Summary{Unseen: 1, Unread: 1, UnreadNonTodo: 1}) {
 		t.Fatalf("u1 summary: %+v", summary)
 	}
 	// Restored, the older chain stays beside the newer one, which takes the

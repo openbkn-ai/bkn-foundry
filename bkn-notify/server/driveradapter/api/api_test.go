@@ -381,7 +381,7 @@ func TestInboxFlow(t *testing.T) {
 		expectStatus(t, f.do(t, http.MethodPost, publishPath, "", b), http.StatusOK)
 	}
 	summary := expectStatus(t, f.do(t, http.MethodGet, "/api/notify/v1/me/notifications/summary", "alice-token", nil), http.StatusOK)
-	if summary["unseen_count"] != 2.0 || summary["unread_count"] != 3.0 {
+	if summary["unseen_count"] != 2.0 || summary["unread_count"] != 3.0 || summary["unread_non_todo_count"] != 2.0 {
 		t.Fatalf("summary: %v", summary)
 	}
 	page := expectStatus(t, f.do(t, http.MethodGet, "/api/notify/v1/me/notifications?limit=2", "alice-token", nil), http.StatusOK)
@@ -405,7 +405,7 @@ func TestInboxFlow(t *testing.T) {
 		t.Fatal("seen did not cover every notification up to the newest")
 	}
 	summary = expectStatus(t, f.do(t, http.MethodGet, "/api/notify/v1/me/notifications/summary", "alice-token", nil), http.StatusOK)
-	if summary["unseen_count"] != 0.0 || summary["unread_count"] != 3.0 {
+	if summary["unseen_count"] != 0.0 || summary["unread_count"] != 3.0 || summary["unread_non_todo_count"] != 2.0 {
 		t.Fatalf("summary after seen: %v", summary)
 	}
 	if post("read", map[string]any{"all": true, "until_id": newest}) != 3 || post("unread", map[string]any{"ids": []string{oldest}}) != 1 {

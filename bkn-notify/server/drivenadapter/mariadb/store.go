@@ -535,8 +535,10 @@ func (s *Store) Counts(ctx context.Context, recipient string, limit int) (entity
 			"(SELECT COUNT(*) FROM (SELECT 1 FROM "+notificationTable+" WHERE recipient_id = ? AND seen_at IS NULL "+
 			"AND deleted_at IS NULL AND superseded_by IS NULL AND todo_reminder = 0 LIMIT ?) unseen), "+
 			"(SELECT COUNT(*) FROM (SELECT 1 FROM "+notificationTable+" WHERE recipient_id = ? AND read_at IS NULL "+
-			"AND deleted_at IS NULL AND superseded_by IS NULL LIMIT ?) unread)",
-		recipient, limit, recipient, limit).Scan(&summary.Unseen, &summary.Unread)
+			"AND deleted_at IS NULL AND superseded_by IS NULL LIMIT ?) unread), "+
+			"(SELECT COUNT(*) FROM (SELECT 1 FROM "+notificationTable+" WHERE recipient_id = ? AND read_at IS NULL "+
+			"AND deleted_at IS NULL AND superseded_by IS NULL AND todo_reminder = 0 LIMIT ?) unread_non_todo)",
+		recipient, limit, recipient, limit, recipient, limit).Scan(&summary.Unseen, &summary.Unread, &summary.UnreadNonTodo)
 	if err != nil {
 		return entity.Summary{}, fmt.Errorf("count unseen and unread: %w", err)
 	}

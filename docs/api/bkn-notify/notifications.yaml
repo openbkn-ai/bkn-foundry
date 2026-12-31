@@ -168,9 +168,10 @@ paths:
       operationId: getMyNotificationSummary
       summary: Count my unseen and unread notifications
       description: |
-        Both counts stop at 100; Studio shows more than 99 as "99+". The bell
-        shows the user's todo count plus `unseen_count`, which leaves out todo
-        reminders because their items are already in the todo count.
+        Each count stops at 100; Studio shows more than 99 as "99+". The bell
+        shows the user's todo count plus, as the user chooses, `unseen_count`
+        or `unread_non_todo_count`. Both leave out todo reminders because their
+        items are already in the todo count.
 
         This route, which the bell polls, trusts a verified token for up to 30
         seconds; the others verify on every call.
@@ -187,6 +188,7 @@ paths:
               example:
                 unseen_count: 2
                 unread_count: 5
+                unread_non_todo_count: 4
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -511,7 +513,7 @@ components:
           description: Pass as `cursor` for the next page; null on the last page.
     Summary:
       type: object
-      required: [unseen_count, unread_count]
+      required: [unseen_count, unread_count, unread_non_todo_count]
       properties:
         unseen_count:
           type: integer
@@ -521,6 +523,10 @@ components:
           type: integer
           maximum: 100
           description: Unread notifications outside the trash, with todo reminders.
+        unread_non_todo_count:
+          type: integer
+          maximum: 100
+          description: Unread notifications outside the trash, without todo reminders.
     Updated:
       type: object
       required: [updated]
