@@ -746,6 +746,46 @@ def test_without_a_thread_an_open_interaction_is_not_closed(monkeypatch):
     assert len(start.calls) == 1
 
 
+class _Failing(_FakeTool):
+    """Start that fails with these errors, one a call, and then answers."""
+
+    def __init__(self, *errors):
+        super().__init__("bkn_start_interaction", args_schema={"type": "object", "properties": {}},
+                         result=_start_tool()._result)
+        self.errors = list(errors)
+
+    async def coroutine(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.errors:
+            raise RuntimeError(self.errors.pop(0))
+        return self._result
+
+
+_UNAVAILABLE = '{"error":{"code":"trace_core_unavailable","retryable":true,"required_action":"retry_later"}}'
+
+
+@pytest.mark.parametrize("errors,calls,opened", [
+    ([_UNAVAILABLE], 2, True),
+    # The first try went through although its answer was lost.
+    ([_UNAVAILABLE, _IN_PROGRESS], 3, True),
+    ([_UNAVAILABLE] * 3, 3, False),
+    (['{"error":{"code":"permission_denied","retryable":false}}'], 1, False),
+    (["connection reset"], 1, False),
+])
+def test_a_start_is_repeated_while_the_server_says_so(monkeypatch, errors, calls, opened):
+    monkeypatch.setattr(context_loader, "_START_AGAIN_AFTER_S", (0, 0))
+    start, finish = _Failing(*errors), _FakeTool("bkn_finish_interaction")
+    _install(monkeypatch, [start, finish, _FakeTool("search_schema")])
+    token = auth.set_caller_token("Bearer t")
+    try:
+        session = asyncio.run(context_loader.open_session("q", host_conversation_key="thread-1"))
+    finally:
+        auth._caller_token.reset(token)
+    assert (session is not None) is opened
+    assert len(start.calls) == calls
+    assert len(finish.calls) == errors.count(_IN_PROGRESS)
+
+
 def test_client_sends_the_network_version_headers():
     headers = context_loader._client("Bearer t", None, None, "draft", 7).connections[
         context_loader._CONNECTION_NAME

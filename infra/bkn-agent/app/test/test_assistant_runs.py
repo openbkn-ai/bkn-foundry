@@ -223,6 +223,22 @@ def test_a_conclusion_is_read_or_taken_from_the_answer():
     assert agent_run.read_conclusion("| 40 |")[0].summary == "| 40 |"
 
 
+@run_test
+async def test_an_answer_without_a_conclusion_is_asked_for_once_more(client, world):
+    notice = "Restored.\n\n<notice>No tool calls are left.</notice>"
+    task_id = await send(client, calls(call("search_schema", kn_id="network-1")), notice, concluded("All restored"))
+    card = await client.get(f"/tasks/{task_id}")
+    assert (card["status"], card["summary"]) == ("succeeded", "All restored")
+    assert (await client.get(f"/tasks/{task_id}/output"))["answer"] == "The whole answer."
+    assert [m.content for m in client.model.asked[-1][-2:]] == [notice, agent_run._NO_CONCLUSION]
+    # The reply that was not kept was paid for all the same.
+    assert card["usage"]["input_tokens"] == 300
+    # Once: what comes then stands, for the user to look at.
+    task_id = await send(client, notice, notice)
+    assert len(client.model.asked) == 2
+    assert (await client.get(f"/tasks/{task_id}"))["summary"].startswith("Restored.")
+
+
 # ---- Sent out from the conversation ----
 
 

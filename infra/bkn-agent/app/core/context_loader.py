@@ -29,6 +29,7 @@ it to "make it work". Without a token no tools are mounted, and a warning is
 logged rather than an empty tool set returned silently, so the failure stays
 where it can be seen."""
 
+import asyncio
 import json
 import logging
 import re
@@ -50,6 +51,9 @@ logger = logging.getLogger("bkn-agent.context-loader")
 # The lifecycle tools are not business tools: they need no bkn_context and must
 # not be exposed to the model, which should not decide when a turn begins.
 _LIFECYCLE_TOOLS = {"bkn_start_interaction", "bkn_finish_interaction"}
+
+# Waits before a start the server says may be repeated is sent again.
+_START_AGAIN_AFTER_S = (1, 4)
 
 _CONNECTION_NAME = "context_loader"
 # Metadata originating from an MCP server is not a trust boundary.  This token
@@ -325,7 +329,7 @@ async def open_session(
         if agent_name:
             args["agent_name"] = agent_name[:128]
         try:
-            raw = await start.coroutine(**args)
+            raw = await _start(start, args)
         except Exception as e:
             stale = _stale_interaction(e) if host_conversation_key else None
             finish = by_name.get("bkn_finish_interaction")
@@ -344,7 +348,7 @@ async def open_session(
                 outcome="cancelled",
                 reason="the previous turn was interrupted before it finished",
             )
-            raw = await start.coroutine(**args)
+            raw = await _start(start, args)
     except Exception as e:
         logger.warning(
             "[ContextLoader] bkn_start_interaction failed; skipping tool loading: %s", e
@@ -424,18 +428,40 @@ def _parse_owner(raw: Any) -> dict[str, str] | None:
     return {**{key: raw[key] for key in fields}, "delegation_id": delegation}
 
 
-def _stale_interaction(error: Exception) -> Optional[str]:
-    """The open interaction id when start failed with interaction_in_progress."""
+async def _start(tool: Any, args: dict) -> Any:
+    """Start the interaction, again after a wait while the server says that it may be
+    repeated: under load the trace service does not answer in time, and a turn without an
+    interaction has no tools. A start that did go through although its answer was lost is
+    then the thread's open interaction, or, without a thread, ends with its lease."""
+    for wait in _START_AGAIN_AFTER_S:
+        try:
+            return await tool.coroutine(**args)
+        except Exception as e:
+            if _error_detail(e).get("retryable") is not True:
+                raise
+            logger.warning("[ContextLoader] bkn_start_interaction failed; trying again in %d s: %s", wait, e)
+        await asyncio.sleep(wait)
+    return await tool.coroutine(**args)
+
+
+def _error_detail(error: Exception) -> dict:
+    """What a lifecycle tool says of its failure ({"error": {...}}); empty for any other error."""
     text = str(error)
     start = text.find("{")
     if start < 0:
-        return None
+        return {}
     try:
         body = json.loads(text[start:])
     except ValueError:
-        return None
+        return {}
     detail = body.get("error") if isinstance(body, dict) else None
-    if not isinstance(detail, dict) or detail.get("code") != "interaction_in_progress":
+    return detail if isinstance(detail, dict) else {}
+
+
+def _stale_interaction(error: Exception) -> Optional[str]:
+    """The open interaction id when start failed with interaction_in_progress."""
+    detail = _error_detail(error)
+    if detail.get("code") != "interaction_in_progress":
         return None
     current = detail.get("current_interaction_id")
     return current if isinstance(current, str) and current else None
