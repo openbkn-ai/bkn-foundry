@@ -119,12 +119,11 @@ class Platform:
             return httpx.Response(200, json=self.tokens.get(token, user if known else {"active": False}))
         body = json.loads(request.content)
         if path == "/api/safe/v1/authz/resource-filter":
-            asked = [(r["type"], r["id"]) for r in body["resources"]]
-            granted = {(k, i): self.granted.get((body["accessor_id"], k, i), []) for k, i in asked}
-            assert body["include_operations"] is True
+            user, kind = body["accessor_id"], body["resource_type"]
             entries = [
-                {"resource_type": kind, "resource_id": resource_id, "operations": operations}
-                for (kind, resource_id), operations in granted.items()
+                {"resource_type": kind, "resource_id": resource_id}
+                for resource_id in body["resource_ids"]
+                if set(body["visibility_operations"]) <= set(self.granted.get((user, kind, resource_id), []))
             ]
             return httpx.Response(200, json={"resources": entries})
         assert path == "/api/safe/v1/directory/names"

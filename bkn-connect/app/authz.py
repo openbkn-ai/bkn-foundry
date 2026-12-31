@@ -43,20 +43,32 @@ def connections(
     for row in references.listed(engine, connection_id=connection_id):
         found.setdefault(row.f_connection_id, []).append(row)
     # The references of a connection are all of the same resource: ``connections.refer`` sees to it.
-    asked = {connection: _in_safe(rows[0]) for connection, rows in found.items()}
-    granted = peers.operations(user, list(dict.fromkeys(asked.values())))
+    used_by = {
+        connection: (rows[0].f_resource_type, rows[0].f_resource_id) for connection, rows in found.items()
+    }
+    visible = _allowed(peers, user, VIEW, set(used_by.values()))
+    changeable = _allowed(peers, user, MODIFY, visible)
     return [
-        Connection(rows[0], rows, _operations(rows[0], granted.get(asked[connection], frozenset())))
+        Connection(
+            rows[0],
+            rows,
+            [
+                operation
+                for operation, resources in ((VIEW, visible), (MODIFY, changeable))
+                if used_by[connection] in resources
+            ],
+        )
         for connection, rows in found.items()
     ]
 
 
-def _in_safe(reference: Row) -> tuple[str, str]:
-    return RESOURCE_TYPES[reference.f_resource_type].safe_type, reference.f_resource_id
-
-
-def _operations(reference: Row, granted: frozenset[str]) -> list[str]:
-    kind = RESOURCE_TYPES[reference.f_resource_type]
-    if kind.view not in granted:
-        return []
-    return [VIEW, MODIFY] if kind.modify in granted else [VIEW]
+def _allowed(
+    peers: Peers, user: str, operation: str, resources: set[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    allowed = set()
+    for resource_type in {resource_type for resource_type, _ in resources}:
+        kind = RESOURCE_TYPES[resource_type]
+        in_safe = {VIEW: kind.view, MODIFY: kind.modify}[operation]
+        ids = [resource_id for of, resource_id in resources if of == resource_type]
+        allowed |= {(resource_type, i) for i in peers.allowed(user, in_safe, kind.safe_type, ids)}
+    return allowed

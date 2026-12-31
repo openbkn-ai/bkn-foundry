@@ -29,25 +29,22 @@ class Peers:
     def introspect(self, token: str) -> dict[str, Any]:
         return self._post(f"{self._hydra}/admin/oauth2/introspect", data={"token": token})
 
-    def operations(
-        self, account: str, resources: Collection[tuple[str, str]]
-    ) -> dict[tuple[str, str], frozenset[str]]:
-        """What ``account`` may do with each resource (type and id in bkn-safe). One it may do nothing
-        with can be missing; for a disabled account all are."""
-        if not resources:
-            return {}
+    def allowed(self, account: str, operation: str, resource_type: str, ids: Collection[str]) -> set[str]:
+        """Those of ``ids`` with which ``account`` may do ``operation``; none for a disabled account.
+        Type and operation are named as in bkn-safe.
+
+        It could tell all operations at once, but that takes it about nine times as long: 1.8 instead
+        of 0.2 seconds for 1000 resources."""
         answer = self._post(
             f"{self._safe}/api/safe/v1/authz/resource-filter",
             json={
                 "accessor_id": account,
-                "resources": [{"type": kind, "id": resource_id} for kind, resource_id in resources],
-                "include_operations": True,
+                "resource_type": resource_type,
+                "resource_ids": list(ids),
+                "visibility_operations": [operation],
             },
         )
-        return {
-            (entry["resource_type"], entry["resource_id"]): frozenset(entry["operations"])
-            for entry in answer["resources"]
-        }
+        return {entry["resource_id"] for entry in answer["resources"]}
 
     def names(self, accounts: Collection[str]) -> dict[str, str]:
         answer = self._post(f"{self._safe}/api/safe/v1/directory/names", json={"user_ids": list(accounts)})
