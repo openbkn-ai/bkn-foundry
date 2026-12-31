@@ -30,7 +30,7 @@ func (client *fakeSearchClient) Search(_ context.Context, _ string, query []byte
 func TestSearchUsesRegisteredLogFieldsWithoutAnExtraTrustGate(t *testing.T) {
 	backend := &fakeSearchClient{response: []byte(`{
 		"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"source-log-a","_source":{
-				"attributes":{"log_id":"context-loader:source-log-a","source_id":"context-loader","source_log_id":"source-log-a","log_category":"runtime.business","event_name":"knowledge.read.completed","effective_subject_id":"builder-a","request_id":"req-a","conversation_id":"conversation-a","interaction_id":"interaction-a","operation_id":"operation-a","knowledge_network_ids":["kn-a"],"ingress_principal":"otel-gateway","trust_level":"trusted"},
+				"attributes":{"log_id":"context-loader:source-log-a","source_id":"context-loader","source_log_id":"source-log-a","log_category":"runtime.business","event_name":"knowledge.read.completed","effective_subject_id":"builder-a","credential_id":"grant-a","request_id":"req-a","conversation_id":"conversation-a","interaction_id":"interaction-a","operation_id":"operation-a","knowledge_network_ids":["kn-a"],"ingress_principal":"otel-gateway","trust_level":"trusted"},
 			"body":"读取需求预测对象","observedTimestamp":"2026-08-01T11:35:47Z","@timestamp":"2026-08-01T11:35:46Z",
 			"resource":{"service.name":"context-loader","deployment.environment":"production"},
 			"severity":{"text":"INFO","number":9},"traceId":"trace-a","spanId":"span-a"
@@ -75,7 +75,7 @@ func TestSearchUsesRegisteredLogFieldsWithoutAnExtraTrustGate(t *testing.T) {
 	}
 	record := page.Records[0]
 	if record.LogID != "context-loader:source-log-a" || record.SourceID != "context-loader" || record.SourceLogID != "source-log-a" || record.Category != observabilityvo.CategoryRuntimeBusiness ||
-		record.ServiceName != "context-loader" || record.TraceID != "trace-a" || len(record.KnowledgeNetworkIDs) != 1 {
+		record.CredentialID != "grant-a" || record.ServiceName != "context-loader" || record.TraceID != "trace-a" || len(record.KnowledgeNetworkIDs) != 1 {
 		t.Fatalf("unexpected SS4O projection: %+v", record)
 	}
 	if record.CursorPosition == nil || len(record.CursorPosition.SearchAfter) != 2 || record.CursorPosition.SearchAfter[0] != "2026-08-01T11:35:46.123456Z" {
