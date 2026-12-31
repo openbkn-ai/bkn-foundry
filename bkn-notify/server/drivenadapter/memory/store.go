@@ -270,6 +270,9 @@ func (s *Store) Counts(_ context.Context, recipient string, limit int) (entity.S
 		if n.ReadAt == nil && summary.Unread < limit {
 			summary.Unread++
 		}
+		if n.ReadAt == nil && !n.TodoReminder && summary.UnreadNonTodo < limit {
+			summary.UnreadNonTodo++
+		}
 	}
 	return summary, nil
 }

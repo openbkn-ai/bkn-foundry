@@ -117,10 +117,12 @@ type Page struct {
 	Next    uint64
 }
 
-// Summary holds the counts the bell polls. Both stop at CountCap.
+// Summary holds the counts the bell polls. Each stops at CountCap. Unseen and
+// UnreadNonTodo leave out todo reminders, Unread includes them.
 type Summary struct {
-	Unseen int
-	Unread int
+	Unseen        int
+	Unread        int
+	UnreadNonTodo int
 }
 
 // Selection names the notifications a batch operation applies to: either IDs,

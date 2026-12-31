@@ -47,8 +47,9 @@ type listResponse struct {
 }
 
 type summaryResponse struct {
-	UnseenCount int `json:"unseen_count"`
-	UnreadCount int `json:"unread_count"`
+	UnseenCount        int `json:"unseen_count"`
+	UnreadCount        int `json:"unread_count"`
+	UnreadNonTodoCount int `json:"unread_non_todo_count"`
 }
 
 type updatedResponse struct {
@@ -203,7 +204,9 @@ func (h userHandlers) summary(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, summaryResponse{UnseenCount: summary.Unseen, UnreadCount: summary.Unread})
+	c.JSON(http.StatusOK, summaryResponse{
+		UnseenCount: summary.Unseen, UnreadCount: summary.Unread, UnreadNonTodoCount: summary.UnreadNonTodo,
+	})
 }
 
 // batch decodes the body, runs one operation and answers with the count.

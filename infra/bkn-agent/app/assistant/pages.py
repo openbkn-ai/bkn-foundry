@@ -198,6 +198,7 @@ DESTINATIONS = {
     "account.profile": Destination("the user's own profile"),
     "account.api-keys": Destination("the user's own API keys"),
     "account.security": Destination("the user's own password and sign-in"),
+    "account.notifications": Destination("the user's own notification settings: what the bell shows, reminders by email and Feishu"),
     "subscription": Destination(f"the edition in use and what the others add ({PAGES['subscription']})"),
     "system.users": Destination(f"users, for administrators ({PAGES['system.users']})"),
     "system.roles": Destination(f"roles, for administrators ({PAGES['system.roles']})"),

@@ -81,7 +81,7 @@ func TestRepeatsMergeIntoOneVisibleNotification(t *testing.T) {
 	if head.RepeatCount != 3 || head.Params["run"] != "r3" || head.DedupKey != "task-7:failed:r3" || head.SeenAt != nil {
 		t.Fatalf("head: %+v", head)
 	}
-	if summary := counts(t, svc, "u1"); summary != (entity.Summary{Unseen: 1, Unread: 1}) {
+	if summary := counts(t, svc, "u1"); summary != (entity.Summary{Unseen: 1, Unread: 1, UnreadNonTodo: 1}) {
 		t.Fatalf("summary: %+v", summary)
 	}
 	// Every occurrence is still its own row; the older ones point at the
@@ -171,7 +171,7 @@ func TestReadOrDeleteStartsANewCount(t *testing.T) {
 			if step.name != "delete" && (len(entries) != 2 || entries[1].ID != head.ID || entries[1].RepeatCount != 2) {
 				t.Fatalf("the read chain is no longer visible as it was: %+v", entries)
 			}
-			if summary := counts(t, svc, "u1"); summary != (entity.Summary{Unseen: 1, Unread: 1}) {
+			if summary := counts(t, svc, "u1"); summary != (entity.Summary{Unseen: 1, Unread: 1, UnreadNonTodo: 1}) {
 				t.Fatalf("summary: %+v", summary)
 			}
 		})

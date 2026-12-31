@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -191,7 +192,7 @@ func TestCloseKeepsDeletionAndSeenTime(t *testing.T) {
 	}
 }
 
-func TestSummaryExcludesTodoRemindersFromUnseen(t *testing.T) {
+func TestSummaryExcludesTodoReminders(t *testing.T) {
 	svc, _, _ := newService()
 	ctx := context.Background()
 	mustPublish(t, svc, publication("k1", "u1"))
@@ -199,8 +200,15 @@ func TestSummaryExcludesTodoRemindersFromUnseen(t *testing.T) {
 	todo.TodoReminder = true
 	mustPublish(t, svc, todo)
 	summary, err := svc.Summary(ctx, caller("u1"))
-	if err != nil || summary != (entity.Summary{Unseen: 1, Unread: 2}) {
+	if err != nil || summary != (entity.Summary{Unseen: 1, Unread: 2, UnreadNonTodo: 1}) {
 		t.Fatalf("summary: %+v %v", summary, err)
+	}
+	// Seeing the notifications empties Unseen only.
+	if _, err := svc.MarkSeen(ctx, caller("u1"), math.MaxUint64); err != nil {
+		t.Fatal(err)
+	}
+	if summary, _ = svc.Summary(ctx, caller("u1")); summary != (entity.Summary{Unread: 2, UnreadNonTodo: 1}) {
+		t.Fatalf("summary once seen: %+v", summary)
 	}
 	if other, _ := svc.Summary(ctx, caller("u2")); other != (entity.Summary{}) {
 		t.Fatalf("other user's summary: %+v", other)
@@ -213,7 +221,7 @@ func TestSummaryIsCapped(t *testing.T) {
 		mustPublish(t, svc, publication(fmt.Sprintf("k%d", i), "u1"))
 	}
 	summary, _ := svc.Summary(context.Background(), caller("u1"))
-	if summary != (entity.Summary{Unseen: entity.CountCap, Unread: entity.CountCap}) {
+	if summary != (entity.Summary{Unseen: entity.CountCap, Unread: entity.CountCap, UnreadNonTodo: entity.CountCap}) {
 		t.Fatalf("summary: %+v", summary)
 	}
 }

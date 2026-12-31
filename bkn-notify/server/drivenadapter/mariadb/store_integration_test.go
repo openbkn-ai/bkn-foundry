@@ -229,7 +229,7 @@ func TestCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary, err := svc.Summary(ctx, caller("u1"))
-	if err != nil || summary != (entity.Summary{Unseen: 1, Unread: 2}) {
+	if err != nil || summary != (entity.Summary{Unseen: 1, Unread: 2, UnreadNonTodo: 1}) {
 		t.Fatalf("summary: %+v %v", summary, err)
 	}
 	for i := 0; i < entity.CountCap+3; i++ {
@@ -237,7 +237,7 @@ func TestCounts(t *testing.T) {
 		p.TodoReminder = false
 		mustPublish(t, svc, p)
 	}
-	if summary, _ = svc.Summary(ctx, caller("u2")); summary != (entity.Summary{Unseen: entity.CountCap, Unread: entity.CountCap}) {
+	if summary, _ = svc.Summary(ctx, caller("u2")); summary != (entity.Summary{Unseen: entity.CountCap, Unread: entity.CountCap, UnreadNonTodo: entity.CountCap}) {
 		t.Fatalf("capped summary: %+v", summary)
 	}
 }
