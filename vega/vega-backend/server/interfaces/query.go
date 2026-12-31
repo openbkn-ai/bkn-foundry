@@ -92,12 +92,12 @@ type RawQueryService interface {
 	// Execute parses and authorizes a public SQL or DSL request.
 	Execute(ctx context.Context, req *RawQueryRequest) (*ResourceDataQueryResult, error)
 
-	// InternalExecuteSQL prepares a connector and executes the initial query for a saved SQL view.
+	// InternalExecuteSQL takes ownership of the prepared connector and executes a saved SQL view's first page.
 	InternalExecuteSQL(ctx context.Context, query *PreparedSQLQuery) (*ResourceDataQueryResult, error)
 
 	// ContinueResourceSQL resumes a saved view's read session using its current resource snapshot.
 	ContinueResourceSQL(ctx context.Context, resource *Resource, cursor string) (*ResourceDataQueryResult, error)
 
-	// RunSQLDraft runs a view's probe and optional follow-up on one connector.
+	// RunSQLDraft takes ownership of the probe connector and runs both statements on it.
 	RunSQLDraft(ctx context.Context, draft *SQLViewDraft) error
 }

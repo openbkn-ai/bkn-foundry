@@ -16,6 +16,11 @@ import (
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 )
 
+// SQLFunctionReturnType leaves function type inference to PostgreSQL.
+func (*PostgresqlConnector) SQLFunctionReturnType(*sb.Function) sb.CastType {
+	return ""
+}
+
 // pgSQLParameter 保存绑定值及最终编号；复用片段共享参数引用，不合并裸参数。
 type pgSQLParameter struct {
 	value  any

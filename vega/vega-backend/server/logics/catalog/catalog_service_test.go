@@ -1236,6 +1236,62 @@ func TestCatalogServicePrepareCatalogForExecution(t *testing.T) {
 	assert.Equal(t, "ENC:fixture", source.ConnectorCfg["password"])
 }
 
+func TestCatalogServicePrepareTableConnectorForExecution(t *testing.T) {
+	t.Run("creates a table connector with execution credentials from the supplied snapshot", func(t *testing.T) {
+		ctx := t.Context()
+		ctrl := gomock.NewController(t)
+		connectors := vmock.NewMockConnectorFactory(ctrl)
+		connector := vmock.NewMockTableConnector(ctrl)
+		source := &interfaces.Catalog{ConnectorType: "mariadb", ConnectorCfg: interfaces.ConnectorConfig{"password": "ENC:fixture"}}
+		service := &catalogService{cf: connectors, cipher: &mockCipher{decryptFunc: func(value string) (string, error) {
+			assert.Equal(t, "fixture", value)
+			return "prepared-value", nil
+		}}}
+		gomock.InOrder(
+			connectors.EXPECT().GetSensitiveFields("mariadb", source.ConnectorCfg).Return([]string{"password"}, nil),
+			connectors.EXPECT().CreateConnectorInstance(ctx, "mariadb", interfaces.ConnectorConfig{"password": "prepared-value"}).Return(connector, nil),
+		)
+
+		conn, err := service.PrepareTableConnectorForExecution(ctx, source)
+
+		require.NoError(t, err)
+		assert.Same(t, connector, conn)
+		assert.Equal(t, "ENC:fixture", source.ConnectorCfg["password"])
+	})
+	t.Run("closes a connector that does not support table operations", func(t *testing.T) {
+		ctx := t.Context()
+		ctrl := gomock.NewController(t)
+		connectors := vmock.NewMockConnectorFactory(ctrl)
+		connector := vmock.NewMockConnector(ctrl)
+		source := &interfaces.Catalog{ConnectorType: "mariadb", ConnectorCfg: interfaces.ConnectorConfig{}}
+		gomock.InOrder(
+			connectors.EXPECT().GetSensitiveFields("mariadb", source.ConnectorCfg).Return(nil, nil),
+			connectors.EXPECT().CreateConnectorInstance(ctx, "mariadb", source.ConnectorCfg).Return(connector, nil),
+			connector.EXPECT().Close(ctx).Return(nil),
+		)
+
+		conn, err := (&catalogService{cf: connectors}).PrepareTableConnectorForExecution(ctx, source)
+
+		assert.Nil(t, conn)
+		assert.ErrorIs(t, err, factory.ErrConnectorNotTable)
+	})
+	t.Run("distinguishes a factory failure from a Catalog preparation failure", func(t *testing.T) {
+		ctx := t.Context()
+		connectors := vmock.NewMockConnectorFactory(gomock.NewController(t))
+		source := &interfaces.Catalog{ConnectorType: "mariadb", ConnectorCfg: interfaces.ConnectorConfig{}}
+		failure := fmt.Errorf("private connector details: %w", factory.ErrConnectorUnavailable)
+		connectors.EXPECT().GetSensitiveFields("mariadb", source.ConnectorCfg).Return(nil, nil)
+		connectors.EXPECT().CreateConnectorInstance(ctx, "mariadb", source.ConnectorCfg).Return(nil, failure)
+
+		conn, err := (&catalogService{cf: connectors}).PrepareTableConnectorForExecution(ctx, source)
+
+		assert.Nil(t, conn)
+		assert.ErrorAs(t, err, new(*interfaces.TableConnectorCreationError))
+		assert.ErrorIs(t, err, factory.ErrConnectorUnavailable)
+		assert.NotContains(t, err.Error(), "private connector details")
+	})
+}
+
 func TestCatalogServiceTestConnection(t *testing.T) {
 	t.Run("public permission denial precedes catalog reads and connector creation", func(t *testing.T) {
 		ctrl := gomock.NewController(t)

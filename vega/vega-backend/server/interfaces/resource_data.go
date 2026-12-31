@@ -132,11 +132,13 @@ type ResourceDataQueryResult struct {
 
 // ColumnInfo 描述结果集中的一列。
 type ColumnInfo struct {
-	// NativeType 是源端报告的结果列类型，供行解码和逻辑视图类型推断使用。
+	// NativeType 保存驱动报告或可信投影确认的结果列原生类型。
 	NativeType string `json:"-"`
 	// NumPrecision 大于零时，NumScale 表示源端报告的 Decimal 结果列小数位数。
 	NumPrecision int `json:"-"`
 	NumScale     int `json:"-"`
+	// DatetimePrecision 是结果列的小数秒位数，nil 表示精度未知。
+	DatetimePrecision *int `json:"-"`
 	// WallClock 由连接器指定，表示驱动的 time.Time 只承载无时区的日历读数。
 	WallClock bool   `json:"-"`
 	Name      string `json:"name"`

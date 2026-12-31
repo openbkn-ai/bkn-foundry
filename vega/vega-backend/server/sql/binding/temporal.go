@@ -32,13 +32,60 @@ var (
 )
 
 type calendarInfo struct {
-	kind        calendarKind
-	nativeType  string
-	nativeTypes []string
+	kind                 calendarKind
+	nativeType           string
+	nativeTypes          []string
+	nativeTypeCandidates []string
+	// outputNativeType 仅在结果列可确定继承源端原生类型时设置。
+	outputNativeType string
+	// outputCastType 是 CAST 或内置函数确定的逻辑时间类型，由方言解释。
+	outputCastType sb.CastType
 }
 
 func (info calendarInfo) temporal() bool {
 	return info.kind == calendarDate || info.kind == calendarTime
+}
+
+func (info calendarInfo) outputTypeCandidates() []string {
+	if info.outputNativeType != "" {
+		return []string{info.outputNativeType}
+	}
+	if info.outputCastType != "" {
+		return []string{string(info.outputCastType)}
+	}
+	return info.nativeTypeCandidates
+}
+
+func unionCalendar(left, right calendarInfo) calendarInfo {
+	switch {
+	case left.kind == calendarNull:
+		return right
+	case right.kind == calendarNull:
+		return left
+	case left.kind != right.kind:
+		return calendarInfo{}
+	}
+	left.mergeOutputTypes(right)
+	return left
+}
+
+// mergeOutputTypes 合并已知的类型线索。任何一侧的结果类型未知时，由驱动报告合并后的类型。
+func (left *calendarInfo) mergeOutputTypes(right calendarInfo) {
+	if left.outputNativeType != "" && strings.EqualFold(left.outputNativeType, right.outputNativeType) {
+		return
+	}
+	if left.outputCastType != "" && left.outputCastType == right.outputCastType {
+		return
+	}
+	leftTypes, rightTypes := left.outputTypeCandidates(), right.outputTypeCandidates()
+	left.outputNativeType = ""
+	left.outputCastType = ""
+	left.nativeTypeCandidates = nil
+	if len(leftTypes) > 0 && len(rightTypes) > 0 {
+		types := slices.Concat(leftTypes, rightTypes)
+		slices.Sort(types)
+		left.nativeTypeCandidates = slices.Compact(types)
+	}
 }
 
 func calendarBaseType(nativeType string) string {
@@ -68,13 +115,13 @@ func (binder *columnBinder) calendarOf(node sb.SqlNode) calendarInfo {
 		}
 		return calendarInfo{kind: calendarDate}
 	case *sb.Cast:
-		switch value.Type {
-		case sb.CastDate, sb.CastDateTime, sb.CastTimestamp:
-			return calendarInfo{kind: calendarDate}
-		case sb.CastTime:
-			return calendarInfo{kind: calendarTime}
-		}
+		return calendarForType(value.Type)
 	case *sb.Function:
+		if binder.conn != nil {
+			if dataType := binder.conn.SQLFunctionReturnType(value); dataType != "" {
+				return calendarForType(dataType)
+			}
+		}
 		switch value.Name {
 		case "MIN", "MAX":
 			if len(value.Args) == 1 {
@@ -86,23 +133,36 @@ func (binder *columnBinder) calendarOf(node sb.SqlNode) calendarInfo {
 			}
 		case "DATE":
 			if len(value.Args) == 1 && !value.Distinct {
-				return calendarInfo{kind: calendarDate}
+				return calendarInfo{kind: calendarDate, outputCastType: sb.CastDate}
 			}
 		case "NOW", "CURRENT_TIMESTAMP":
 			if len(value.Args) <= 1 && !value.Distinct {
-				return calendarInfo{kind: calendarDate}
+				return calendarInfo{kind: calendarDate, outputCastType: sb.CastDateTime}
 			}
 		case "CURDATE":
 			if len(value.Args) == 0 && !value.Distinct {
-				return calendarInfo{kind: calendarDate}
+				return calendarInfo{kind: calendarDate, outputCastType: sb.CastDate}
 			}
 		case "COALESCE":
-			return binder.coalesceCalendar(value.Args)
+			return binder.mergeCalendarResults(value.Args)
 		case "IFNULL":
 			if len(value.Args) == 2 && !value.Distinct {
-				return binder.coalesceCalendar(value.Args)
+				return binder.mergeCalendarResults(value.Args)
+			}
+		case "NULLIF":
+			if len(value.Args) == 2 && !value.Distinct {
+				return binder.calendarOf(value.Args[0])
 			}
 		}
+	case *sb.Case:
+		results := make([]sb.SqlNode, 0, len(value.WhenParts)+1)
+		for _, branch := range value.WhenParts {
+			results = append(results, branch.Result)
+		}
+		if value.Else != nil {
+			results = append(results, value.Else)
+		}
+		return binder.mergeCalendarResults(results)
 	default:
 		if value, scalar := sb.ScalarValue(node); scalar && value == nil {
 			return calendarInfo{kind: calendarNull}
@@ -111,40 +171,89 @@ func (binder *columnBinder) calendarOf(node sb.SqlNode) calendarInfo {
 	return calendarInfo{}
 }
 
-func (binder *columnBinder) coalesceCalendar(args []sb.SqlNode) calendarInfo {
-	var result calendarInfo
-	for _, arg := range args {
-		value := binder.calendarOf(arg)
-		switch value.kind {
-		case calendarDate, calendarTime:
-			if result.kind == 0 {
-				result.kind = value.kind
-				result.nativeType = value.nativeType
-			} else if result.kind != value.kind {
-				return calendarInfo{}
-			} else if calendarBaseType(result.nativeType) != calendarBaseType(value.nativeType) {
+func calendarForType(dataType sb.CastType) calendarInfo {
+	switch dataType {
+	case sb.CastDate, sb.CastDateTime, sb.CastTimestamp:
+		return calendarInfo{kind: calendarDate, outputCastType: dataType}
+	case sb.CastTime:
+		return calendarInfo{kind: calendarTime, outputCastType: dataType}
+	default:
+		return calendarInfo{}
+	}
+}
+
+func (binder *columnBinder) mergeCalendarResults(expressions []sb.SqlNode) calendarInfo {
+	result := calendarInfo{kind: calendarNull}
+	for _, expression := range expressions {
+		value := binder.calendarOf(expression)
+		if value.kind == calendarNull {
+			continue
+		}
+		if result.kind == calendarNull {
+			result = value
+			result.nativeTypes = nil
+		} else if result.kind != value.kind {
+			return calendarInfo{}
+		} else {
+			if calendarBaseType(result.nativeType) != calendarBaseType(value.nativeType) {
 				// 仅忽略精度参数，类型和时区限定词仍须一致。
 				result.nativeType = ""
 			}
-			types := value.nativeTypes
-			if value.nativeType != "" {
-				types = []string{value.nativeType}
+			result.mergeOutputTypes(value)
+		}
+		types := value.nativeTypes
+		if value.nativeType != "" {
+			types = []string{value.nativeType}
+		}
+		for _, nativeType := range types {
+			if !slices.Contains(result.nativeTypes, nativeType) {
+				result.nativeTypes = append(result.nativeTypes, nativeType)
 			}
-			for _, nativeType := range types {
-				if !slices.Contains(result.nativeTypes, nativeType) {
-					result.nativeTypes = append(result.nativeTypes, nativeType)
-				}
-			}
-		case calendarNull:
-			continue
-		default:
-			return calendarInfo{}
 		}
 	}
 	if result.nativeType != "" {
 		result.nativeTypes = nil
 	}
 	return result
+}
+
+// BindFilterNativeTypeCandidates 为已转换的过滤条件按列名补充时间比较的候选类型。
+func BindFilterNativeTypeCandidates(predicate sb.SqlNode, candidates map[string][]string) {
+	if len(candidates) == 0 || predicate == nil {
+		return
+	}
+	switch node := predicate.(type) {
+	case *sb.And, *sb.Or, *sb.Not:
+		children, _ := expressionFields(node)
+		for _, child := range children {
+			BindFilterNativeTypeCandidates(*child, candidates)
+		}
+	case *sb.Eq, *sb.NotEq, *sb.Gt, *sb.GtOrEq, *sb.Lt, *sb.LtOrEq:
+		operands, _ := expressionFields(node)
+		bindFilterTemporalOperand(*operands[0], operands[1], candidates)
+		bindFilterTemporalOperand(*operands[1], operands[0], candidates)
+	case *sb.In:
+		for i := range node.Values {
+			bindFilterTemporalOperand(node.Expr, &node.Values[i], candidates)
+		}
+	case *sb.Between:
+		bindFilterTemporalOperand(node.Expr, &node.Lower, candidates)
+		bindFilterTemporalOperand(node.Expr, &node.Upper, candidates)
+	}
+}
+
+func bindFilterTemporalOperand(target sb.SqlNode, operand *sb.SqlNode, candidates map[string][]string) {
+	column, ok := target.(*sb.Column)
+	if !ok || column == nil || len(candidates[column.Name]) == 0 {
+		return
+	}
+	literal, ok := (*operand).(*sb.TemporalLiteral)
+	if !ok || literal == nil || literal.TimeOnly {
+		return
+	}
+	bound := *literal
+	bound.ComparisonNativeTypeCandidates = slices.Clone(candidates[column.Name])
+	*operand = &bound
 }
 
 // bindTemporalOperands 只在已确定时间语义的表达式中转换 SQL 字符串。
@@ -580,21 +689,23 @@ func bindTemporalOperand(node *sb.SqlNode, target calendarInfo) error {
 }
 
 func temporalLiteralForTarget(literal *sb.TemporalLiteral, target calendarInfo) *sb.TemporalLiteral {
-	if literal == nil || target.nativeType == "" && len(target.nativeTypes) == 0 {
+	if literal == nil || target.nativeType == "" && len(target.nativeTypes) == 0 && len(target.nativeTypeCandidates) == 0 {
 		return literal
 	}
 	bound := *literal
 	bound.TargetNativeType = target.nativeType
 	bound.TargetNativeTypes = slices.Clone(target.nativeTypes)
+	bound.ComparisonNativeTypeCandidates = slices.Clone(target.nativeTypeCandidates)
 	return &bound
 }
 
 func newTemporalLiteral(parsed common.CalendarValue, target calendarInfo) sb.TemporalLiteral {
 	return sb.TemporalLiteral{
-		Time:              parsed.Time,
-		DateOnly:          parsed.DateOnly,
-		FractionDigits:    parsed.FractionDigits(),
-		TargetNativeType:  target.nativeType,
-		TargetNativeTypes: slices.Clone(target.nativeTypes),
+		Time:                           parsed.Time,
+		DateOnly:                       parsed.DateOnly,
+		FractionDigits:                 parsed.FractionDigits(),
+		TargetNativeType:               target.nativeType,
+		TargetNativeTypes:              slices.Clone(target.nativeTypes),
+		ComparisonNativeTypeCandidates: slices.Clone(target.nativeTypeCandidates),
 	}
 }

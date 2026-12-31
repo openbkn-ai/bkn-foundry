@@ -477,6 +477,26 @@ func (cs *catalogService) PrepareCatalogForExecution(ctx context.Context, catalo
 	return &prepared, nil
 }
 
+// PrepareTableConnectorForExecution uses a stored Catalog snapshot to create a table connector.
+func (cs *catalogService) PrepareTableConnectorForExecution(ctx context.Context, catalog *interfaces.Catalog) (interfaces.TableConnector, error) {
+	prepared, err := cs.PrepareCatalogForExecution(ctx, catalog)
+	if err != nil {
+		return nil, err
+	}
+	instance, err := cs.cf.CreateConnectorInstance(ctx, prepared.ConnectorType, prepared.ConnectorCfg)
+	if err != nil {
+		return nil, &interfaces.TableConnectorCreationError{Err: err}
+	}
+	conn, ok := instance.(interfaces.TableConnector)
+	if !ok {
+		if instance != nil {
+			_ = instance.Close(ctx)
+		}
+		return nil, factory.ErrConnectorNotTable
+	}
+	return conn, nil
+}
+
 func (cs *catalogService) GetByID(ctx context.Context, id string, withSensitiveFields bool) (*interfaces.Catalog, error) {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Get catalog")
 	defer span.End()

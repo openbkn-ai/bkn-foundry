@@ -105,6 +105,10 @@ type TableConnector interface {
 	// number of returned rows; independent COUNT queries are owned by the service.
 	ExecuteSQLBuilder(context.Context, *sqlbuilder.SelectBuilder) (*ResourceDataQueryResult, error)
 
+	// SQLFunctionReturnType 返回方言可确认的函数返回类型，空值交给通用绑定或源端判断。
+	// 此方法只读表达式，无需访问源端。
+	SQLFunctionReturnType(function *sqlbuilder.Function) sqlbuilder.CastType
+
 	// OpenSQLBuilder generates SQL and bound parameters, executes the query once,
 	// and returns its column metadata without advancing Rows. On success, the
 	// caller must close Rows and keep the connector open until reading finishes.

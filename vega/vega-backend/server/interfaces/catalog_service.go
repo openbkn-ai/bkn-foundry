@@ -60,6 +60,8 @@ type CatalogService interface {
 
 	// PrepareCatalogForExecution decrypts credentials on a copy of the supplied snapshot without reloading it.
 	PrepareCatalogForExecution(ctx context.Context, catalog *Catalog) (*Catalog, error)
+	// PrepareTableConnectorForExecution creates a table connector from a stored Catalog snapshot. The caller owns it.
+	PrepareTableConnectorForExecution(ctx context.Context, catalog *Catalog) (TableConnector, error)
 
 	// InternalGetByID retrieves a catalog for internal use. Connector settings are
 	// returned as stored when decryptSensitiveFields is false.

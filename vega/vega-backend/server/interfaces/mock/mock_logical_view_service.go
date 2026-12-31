@@ -274,15 +274,15 @@ func (mr *MockLogicalViewServiceMockRecorder) ValidateSQLCursor(ctx, resources, 
 }
 
 // ValidateSQLCursorSources mocks base method.
-func (m *MockLogicalViewService) ValidateSQLCursorSources(ctx context.Context, resources []*interfaces.Resource, binding any, catalog *interfaces.Catalog) error {
+func (m *MockLogicalViewService) ValidateSQLCursorSources(ctx context.Context, resources []*interfaces.Resource, binding any, catalog *interfaces.Catalog, conn interfaces.TableConnector) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateSQLCursorSources", ctx, resources, binding, catalog)
+	ret := m.ctrl.Call(m, "ValidateSQLCursorSources", ctx, resources, binding, catalog, conn)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateSQLCursorSources indicates an expected call of ValidateSQLCursorSources.
-func (mr *MockLogicalViewServiceMockRecorder) ValidateSQLCursorSources(ctx, resources, binding, catalog any) *gomock.Call {
+func (mr *MockLogicalViewServiceMockRecorder) ValidateSQLCursorSources(ctx, resources, binding, catalog, conn any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateSQLCursorSources", reflect.TypeOf((*MockLogicalViewService)(nil).ValidateSQLCursorSources), ctx, resources, binding, catalog)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateSQLCursorSources", reflect.TypeOf((*MockLogicalViewService)(nil).ValidateSQLCursorSources), ctx, resources, binding, catalog, conn)
 }
