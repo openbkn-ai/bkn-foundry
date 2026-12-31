@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import AIMessage
 from langgraph.errors import GraphRecursionError
 from pydantic import ValidationError
 
@@ -29,6 +30,8 @@ from app.core import builtin_tools
 from app.core.agent_settings import merge
 from app.core.autonomy import AutonomyPolicy, Change, ToolPolicy, spoken
 from app.core.public_chat import PublicChat
+from app.core.turn_messages import internal_instruction
+from app.core.unfinished_answer import _counted, _text, unfinished
 from app.models import AgentLimits, AgentOut
 from app.routers import executions
 
@@ -52,6 +55,11 @@ _CARRY_ON = (
     "This run was interrupted while you were working. Go on from what is above. A call without a result may "
     "or may not have run: look at the current state before you change anything again. End with the "
     "conclusion block as asked."
+)
+_NO_CONCLUSION = (
+    "Your answer does not end with the conclusion block, so the user would get no conclusion. Write your "
+    "complete answer again, only what you found and did, and end it with the block as asked: only your "
+    "next reply is kept."
 )
 _CONCLUSION = re.compile(r"\s*```conclusion\s*\n(.*?)\n?\s*```\s*$", re.S)
 # What a notification cannot show of an answer: tables and rules, and the signs of the rest.
@@ -85,6 +93,24 @@ class _TokenLimit(AgentMiddleware):
         if used.get("input_tokens", 0) + used.get("output_tokens", 0) >= self.limit:
             raise GraphRecursionError(f"{self.limit} tokens are used")
         return await handler(request)
+
+
+class _Concludes(AgentMiddleware):
+    """Asks once more for an answer without a conclusion that can be read. At the end of its
+    tool calls a model may write a notice of its own instead, which the user would then read
+    as the outcome."""
+
+    async def awrap_model_call(self, request, handler):
+        response = await handler(request)
+        last = response.result[-1] if response.result else None
+        if not isinstance(last, AIMessage) or last.tool_calls or unfinished(last):
+            return response
+        answer = _text(last.content)
+        if not answer.strip() or _split(answer)[0]:
+            return response
+        logger.warning("the answer of a run has no conclusion; asking for it once more")
+        asked = [*request.messages, last, internal_instruction(_NO_CONCLUSION)]
+        return _counted(await handler(request.override(messages=asked)), last.usage_metadata)
 
 
 class _Progress(AgentMiddleware):
@@ -121,16 +147,24 @@ class _KeepsPayload(AgentMiddleware):
                 await store.keep(self.ctx.task_id, f_payload=json.loads(now))
 
 
+def _split(answer: str) -> tuple[registry.SubAgentConclusion | None, str]:
+    """The conclusion an answer ends with, None when it cannot be read, and the answer without it."""
+    found = _CONCLUSION.search(answer)
+    if not found:
+        return None, answer
+    said = answer[: found.start()]
+    try:
+        return registry.SubAgentConclusion.model_validate_json(found.group(1)), said
+    except ValidationError:
+        return None, said
+
+
 def read_conclusion(answer: str) -> tuple[registry.SubAgentConclusion, str]:
     """The conclusion an answer ends with, and the answer without it. One that cannot be
     read is for the user to look at."""
-    said, found = answer, _CONCLUSION.search(answer)
-    if found:
-        said = answer[: found.start()]
-        try:
-            return registry.SubAgentConclusion.model_validate_json(found.group(1)), said
-        except ValidationError:
-            pass
+    conclusion, said = _split(answer)
+    if conclusion:
+        return conclusion, said
     plain = " ".join((_DRAWN.sub("", said).strip() or said).split())
     return registry.SubAgentConclusion(summary=plain[:300], needs_attention=True), said
 
@@ -279,6 +313,7 @@ async def run(
         ),
         _Progress(ctx.task_id, public.spent.get("tool_calls", 0)),
         _TokenLimit(public, (spec and spec.budget.max_tokens) or config.ASSISTANT_RUN_TOKENS),
+        _Concludes(),
     ]
     if spec and spec.extra_tools:
         public.middleware.append(_KeepsPayload(ctx))
