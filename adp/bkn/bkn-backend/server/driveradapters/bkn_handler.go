@@ -139,6 +139,13 @@ func (r *restHandler) UploadBKN(c *gin.Context, visitor hydra.Visitor) {
 		return
 	}
 
+	newDatasets, httpErr := parseNewDatasets(ctx, c)
+	if httpErr != nil {
+		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
+		rest.ReplyError(c, httpErr)
+		return
+	}
+
 	logger.Debugf("Upload BKN: branch=%s, import_mode=%s, strict_mode=%t, binding_policy=%s, filename=%s, size=%d",
 		branch, mode, strictMode, bindingPolicy, header.Filename, header.Size)
 
@@ -184,6 +191,10 @@ func (r *restHandler) UploadBKN(c *gin.Context, visitor hydra.Visitor) {
 	// Import the network.
 	kn := logics.ToADPNetWork(bknNetwork)
 	kn.ReplaceContent = replace
+	kn.NewDatasets = newDatasets
+	// A replace makes the network what the package says, so it clears a binding the package leaves
+	// out. When it is to create Datasets, a missing data source asks for data and not for none.
+	kn.KeepDataBindings = bindingPolicy == bknBindingPolicyPreserve && (!replace || newDatasets != nil)
 	kn.ObjectMetrics = make([]*interfaces.ObjectMetricRecordV1, 0, len(bknNetwork.ObjectMetrics))
 	otMap := make(map[string]*interfaces.ObjectType)
 	for _, bknObj := range bknNetwork.ObjectTypes {
@@ -398,7 +409,35 @@ func (r *restHandler) UploadBKN(c *gin.Context, visitor hydra.Visitor) {
 
 	logger.Debugf("Upload BKN completed: kn_id=%s", knID)
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
-	rest.ReplyOK(c, http.StatusOK, map[string]any{"kn_id": knID, "capabilities": capabilityReport})
+	result := map[string]any{"kn_id": knID, "capabilities": capabilityReport}
+	if newDatasets != nil {
+		result["datasets"] = append([]*interfaces.NewDataset{}, newDatasets.Created...)
+	}
+	rest.ReplyOK(c, http.StatusOK, result)
+}
+
+// parseNewDatasets reads whether an upload is to create Datasets, and in which catalog; nil when not.
+func parseNewDatasets(ctx context.Context, c *gin.Context) (*interfaces.KNNewDatasets, *httperrors.HTTPError) {
+	refuse := func(key string) *httperrors.HTTPError {
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.Validation.Detail."+key, nil)
+		if renderErr != nil {
+			logger.Errorf("localized message rendering failed: %v", renderErr)
+		}
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_KnowledgeNetwork_InvalidParameter).
+			WithErrorDetails(localizedText)
+	}
+	wanted, err := strconv.ParseBool(c.DefaultQuery("new_datasets", "false"))
+	if err != nil {
+		return nil, refuse("NewDatasetsInvalid")
+	}
+	catalogID := strings.TrimSpace(c.Query("catalog_id"))
+	if !wanted {
+		if catalogID != "" {
+			return nil, refuse("NewDatasetsCatalogUnused")
+		}
+		return nil, nil
+	}
+	return &interfaces.KNNewDatasets{CatalogID: catalogID}, nil
 }
 
 // detachBKNExternalBindings keeps the portable model topology while removing

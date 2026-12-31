@@ -127,8 +127,50 @@ func (vba *vegaBackendAccess) CreateCatalog(ctx context.Context, req *interfaces
 	return &catalog, nil
 }
 
+func (vba *vegaBackendAccess) ListLogicalCatalogs(ctx context.Context) ([]*interfaces.Catalog, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: List logical catalogs")
+	defer span.End()
+	httpURL := vba.baseUrl + "/catalogs"
+	traceRequest(span, http.MethodGet, httpURL)
+	var found struct {
+		Entries []*interfaces.Catalog `json:"entries"`
+	}
+	_, err := vba.call(ctx, span, "ListLogicalCatalogs", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, url.Values{
+			"type": []string{interfaces.CatalogTypeLogical}, "limit": []string{"-1"},
+		}, headers)
+	}, &found, http.StatusOK)
+	return found.Entries, err
+}
+
+func (vba *vegaBackendAccess) DeleteCatalog(ctx context.Context, id string) error {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Delete catalog")
+	defer span.End()
+	span.SetAttributes(attr.Key("catalog_id").String(id))
+	httpURL := vba.baseUrl + "/catalogs/" + url.PathEscape(id)
+	traceRequest(span, http.MethodDelete, httpURL)
+	_, err := vba.call(ctx, span, "DeleteCatalog", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.DeleteNoUnmarshal(ctx, httpURL, headers)
+	}, nil, http.StatusNoContent, http.StatusOK)
+	return err
+}
+
 type resourceEntries struct {
 	Entries []*interfaces.VegaResource `json:"entries"`
+}
+
+func (vba *vegaBackendAccess) ListDatasets(ctx context.Context) ([]*interfaces.VegaResource, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: List Datasets")
+	defer span.End()
+	httpURL := vba.resourceBaseURL(false)
+	traceRequest(span, http.MethodGet, httpURL)
+	var found resourceEntries
+	_, err := vba.call(ctx, span, "ListDatasets", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, url.Values{
+			"category": []string{interfaces.ResourceCategoryDataset}, "limit": []string{"-1"},
+		}, headers)
+	}, &found, http.StatusOK)
+	return found.Entries, err
 }
 
 func (vba *vegaBackendAccess) GetResourceByID(ctx context.Context, id string) (*interfaces.VegaResource, error) {

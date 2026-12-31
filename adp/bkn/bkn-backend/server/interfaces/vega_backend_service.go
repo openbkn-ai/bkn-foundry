@@ -20,6 +20,9 @@ type DatasetDocument struct {
 type VegaBackendService interface {
 	GetCatalogByID(ctx context.Context, id string) (*Catalog, error)
 	CreateCatalog(ctx context.Context, req *CatalogRequest) (*Catalog, error)
+	ListLogicalCatalogs(ctx context.Context) ([]*Catalog, error)
+	DeleteCatalog(ctx context.Context, id string) error
+	ListDatasets(ctx context.Context) ([]*VegaResource, error)
 	GetResourceByID(ctx context.Context, id string) (*VegaResource, error)
 	GetResourcesByIDs(ctx context.Context, ids []string, isProxyReq bool) ([]*VegaResource, error)
 	GetResourceSchema(ctx context.Context, id, operation string, isProxyReq bool) (*VegaResource, error)

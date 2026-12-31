@@ -10,6 +10,9 @@ const (
 	// CatalogTypeLogical is a catalog that is no data source of its own; Datasets are kept in one.
 	CatalogTypeLogical = "logical"
 
+	// CatalogOperationResourceManage lets the caller create and delete resources in a catalog.
+	CatalogOperationResourceManage = "resource_manage"
+
 	// ResourceCategoryDataset is a resource whose data lives in its managed local index.
 	ResourceCategoryDataset = "dataset"
 	// ResourceCategoryAPI is a resource read through an HTTP API, paged by its paging rule.
@@ -90,6 +93,8 @@ type Catalog struct {
 	Enabled       bool     `json:"enabled"`
 	Builtin       bool     `json:"built_in"`
 	ConnectorType string   `json:"connector_type"`
+	// Operations are what the caller may do with the catalog.
+	Operations []string `json:"operations"`
 }
 
 // VegaResource represents a Resource entity in vega-backend.

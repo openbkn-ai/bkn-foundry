@@ -20,6 +20,10 @@ type ObjectTypeService interface {
 	// the object types to them. It runs before the save, and the save's result must go through the returned
 	// function, which removes the Datasets when the save failed.
 	CreateNewDatasets(ctx context.Context, objectTypes []*ObjectType, mode string) (func(error) error, error)
+	// PrepareImportData binds the object types an import of kn writes to data, as kn.KeepDataBindings and
+	// kn.NewDatasets ask; update says that the network is stored already. It runs before the import, and the
+	// import's result must go through the returned function, which removes what was created when it failed.
+	PrepareImportData(ctx context.Context, kn *KN, objectTypes []*ObjectType, update bool) (func(error) error, error)
 	ListObjectTypes(ctx context.Context, tx *sql.Tx, query ObjectTypesQueryParams) ([]*ObjectType, int, error)
 	ListObjectTypeSummaries(ctx context.Context, tx *sql.Tx, query ObjectTypesQueryParams) ([]*ObjectType, int, error)
 	GetObjectTypesByIDs(ctx context.Context, tx *sql.Tx, knID string, branch string, otIDs []string) ([]*ObjectType, error)

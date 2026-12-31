@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -77,25 +78,42 @@ func newDatasetInvalid(ctx context.Context, key string, args map[string]any) err
 		WithErrorDetails(newDatasetText(ctx, key, args))
 }
 
-// ValidateNewDataset checks that a Dataset can hold the object type. Each refusal lists every
-// property it is about, so that one correction is enough.
+// ValidateNewDataset checks that a Dataset can hold the object type.
 func ValidateNewDataset(ctx context.Context, objectType *interfaces.ObjectType) error {
 	if !WantsNewDataset(objectType) {
 		return nil
 	}
-	args := map[string]any{"objectType": objectType.OTName}
+	return newDatasetRefusal(ctx, newDatasetProblems(ctx, objectType))
+}
+
+// newDatasetRefusal refuses a save for all of the problems, one a line; nil when there are none.
+func newDatasetRefusal(ctx context.Context, problems []string) error {
+	if len(problems) == 0 {
+		return nil
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
+		WithErrorDetails(strings.Join(problems, "\n"))
+}
+
+// newDatasetProblems says everything that keeps the object type out of a Dataset, so that one
+// correction is enough.
+func newDatasetProblems(ctx context.Context, objectType *interfaces.ObjectType) (problems []string) {
+	refuse := func(key string, more map[string]any) {
+		args := map[string]any{"objectType": objectType.OTName}
+		maps.Copy(args, more)
+		problems = append(problems, newDatasetText(ctx, key, args))
+	}
 	if objectType.DataSource.ID != "" {
-		return newDatasetInvalid(ctx, "NewDatasetResourceIDGiven", args)
+		refuse("NewDatasetResourceIDGiven", nil)
 	}
 	if len(objectType.Kinds) > 0 {
-		return newDatasetInvalid(ctx, "NewDatasetKindUnsupported", args)
+		refuse("NewDatasetKindUnsupported", nil)
 	}
 	if utf8.RuneCountInString(objectType.DataSource.Name) > interfaces.RESOURCE_NAME_MAX_LENGTH {
-		args["limit"] = interfaces.RESOURCE_NAME_MAX_LENGTH
-		return newDatasetInvalid(ctx, "NewDatasetNameTooLong", args)
+		refuse("NewDatasetNameTooLong", map[string]any{"limit": interfaces.RESOURCE_NAME_MAX_LENGTH})
 	}
 	if len(objectType.PrimaryKeys) == 0 {
-		return newDatasetInvalid(ctx, "NewDatasetPrimaryKeyRequired", args)
+		refuse("NewDatasetPrimaryKeyRequired", nil)
 	}
 	var names, types []string
 	for _, property := range objectType.DataProperties {
@@ -107,14 +125,12 @@ func ValidateNewDataset(ctx context.Context, objectType *interfaces.ObjectType) 
 		}
 	}
 	if len(names) > 0 {
-		args["properties"] = strings.Join(names, ", ")
-		return newDatasetInvalid(ctx, "NewDatasetPropertyNameInvalid", args)
+		refuse("NewDatasetPropertyNameInvalid", map[string]any{"properties": strings.Join(names, ", ")})
 	}
 	if len(types) > 0 {
-		args["properties"] = strings.Join(types, ", ")
-		return newDatasetInvalid(ctx, "NewDatasetPropertyTypeUnsupported", args)
+		refuse("NewDatasetPropertyTypeUnsupported", map[string]any{"properties": strings.Join(types, ", ")})
 	}
-	return nil
+	return problems
 }
 
 // refuseUnmadeDatasets refuses object types that reach the save still asking for a Dataset: only
@@ -139,32 +155,47 @@ func (ots *objectTypeService) CreateNewDatasets(ctx context.Context, objectTypes
 	}
 
 	catalogs := map[string]*interfaces.Catalog{}
-	datasets := make([]*interfaces.VegaResource, 0, len(wanted))
-	taken := map[[2]string]bool{}
 	for _, objectType := range wanted {
-		catalogID := objectType.DataSource.CatalogID
-		catalog := catalogs[catalogID]
-		if catalog == nil {
-			if catalog, err = ots.newDatasetCatalog(ctx, objectType); err != nil {
+		id := objectType.DataSource.CatalogID
+		if catalogs[id] == nil {
+			if catalogs[id], err = ots.newDatasetCatalog(ctx, id, objectType.OTName); err != nil {
 				return nil, err
 			}
-			catalogs[catalogID] = catalog
 		}
+	}
+	_, finish, err := ots.makeNewDatasets(ctx, wanted, catalogs)
+	return finish, err
+}
+
+// makeNewDatasets makes one Dataset for each object type, in the catalog of its data source, and
+// binds the object types to them. See CreateNewDatasets for the function it returns.
+func (ots *objectTypeService) makeNewDatasets(ctx context.Context, objectTypes []*interfaces.ObjectType,
+	catalogs map[string]*interfaces.Catalog) ([]*interfaces.VegaResource, func(error) error, error) {
+	datasets := make([]*interfaces.VegaResource, 0, len(objectTypes))
+	taken := map[[2]string]bool{}
+	var problems []string
+	for _, objectType := range objectTypes {
 		dataset := newDataset(objectType)
-		args := map[string]any{"objectType": objectType.OTName, "catalog": catalog.Name, "name": dataset.Name}
-		key := [2]string{catalogID, dataset.Name}
+		args := map[string]any{
+			"objectType": objectType.OTName, "catalog": catalogs[dataset.CatalogID].Name, "name": dataset.Name,
+		}
+		key := [2]string{dataset.CatalogID, dataset.Name}
 		exists := taken[key]
 		if !exists {
 			// vega-backend accepts a second resource of the same name in a catalog.
-			if exists, err = ots.vbs.HasResourceNamed(ctx, catalogID, dataset.Name); err != nil {
-				return nil, newDatasetFailed(ctx, err, args)
+			var err error
+			if exists, err = ots.vbs.HasResourceNamed(ctx, dataset.CatalogID, dataset.Name); err != nil {
+				return nil, nil, newDatasetFailed(ctx, err, args)
 			}
 		}
 		if exists {
-			return nil, newDatasetInvalid(ctx, "NewDatasetNameExists", args)
+			problems = append(problems, newDatasetText(ctx, "NewDatasetNameExists", args))
 		}
 		taken[key] = true
 		datasets = append(datasets, dataset)
+	}
+	if err := newDatasetRefusal(ctx, problems); err != nil {
+		return nil, nil, err
 	}
 
 	made := make([]*interfaces.VegaResource, 0, len(datasets))
@@ -172,18 +203,18 @@ func (ots *objectTypeService) CreateNewDatasets(ctx context.Context, objectTypes
 		if saveErr == nil {
 			return nil
 		}
-		return ots.removeNewDatasets(ctx, wanted, made, catalogs, saveErr)
+		return ots.removeNewDatasets(ctx, objectTypes, made, catalogs, saveErr)
 	}
 	for i, dataset := range datasets {
 		// A request that got no answer may have made the Dataset, so it is removed as well.
 		made = append(made, dataset)
 		if err := ots.vbs.CreateResource(ctx, dataset); err != nil {
-			return nil, finish(newDatasetFailed(ctx, err, map[string]any{
-				"objectType": wanted[i].OTName, "catalog": catalogs[dataset.CatalogID].Name, "name": dataset.Name,
+			return nil, nil, finish(newDatasetFailed(ctx, err, map[string]any{
+				"objectType": objectTypes[i].OTName, "catalog": catalogs[dataset.CatalogID].Name, "name": dataset.Name,
 			}))
 		}
 	}
-	for i, objectType := range wanted {
+	for i, objectType := range objectTypes {
 		objectType.DataSource = &interfaces.ResourceInfo{
 			Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: datasets[i].ID, Name: datasets[i].Name, NewDataset: true,
 		}
@@ -193,7 +224,7 @@ func (ots *objectTypeService) CreateNewDatasets(ctx context.Context, objectTypes
 			}
 		}
 	}
-	return finish, nil
+	return datasets, finish, nil
 }
 
 // newDatasetTypes are the object types the save will write and make a Dataset for. An object type
@@ -235,7 +266,7 @@ func (ots *objectTypeService) newDatasetTypes(ctx context.Context, objectTypes [
 			updateIDs = append(updateIDs, objectType.OTID)
 		}
 	}
-	stored, err := ots.storedObjectTypes(ctx, wanted, updateIDs)
+	stored, err := ots.storedObjectTypes(ctx, nil, wanted, updateIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -247,33 +278,46 @@ func (ots *objectTypeService) newDatasetTypes(ctx context.Context, objectTypes [
 	return wanted, nil
 }
 
+// hasData reports whether the object type is bound to data.
+func hasData(objectType *interfaces.ObjectType) bool {
+	return objectType != nil && objectType.DataSource != nil && objectType.DataSource.ID != ""
+}
+
 func refuseBound(ctx context.Context, stored *interfaces.ObjectType) error {
-	if stored == nil || stored.DataSource == nil || stored.DataSource.ID == "" {
+	if !hasData(stored) {
 		return nil
 	}
 	return newDatasetInvalid(ctx, "NewDatasetAlreadyBound", map[string]any{"objectType": stored.OTName})
 }
 
-// refuseBoundMeanwhile refuses to bind an object type to its new Dataset when another save has
-// bound it since CreateNewDatasets looked, for example the same request sent twice.
-func (ots *objectTypeService) refuseBoundMeanwhile(ctx context.Context, tx *sql.Tx, objectType *interfaces.ObjectType) error {
-	if objectType.DataSource == nil || !objectType.DataSource.NewDataset {
-		return nil
+// refuseBoundMeanwhile refuses to bind object types to their new Datasets when another save has
+// bound one of them since it was looked at, for example the same request sent twice.
+func (ots *objectTypeService) refuseBoundMeanwhile(ctx context.Context, tx *sql.Tx,
+	objectTypes ...*interfaces.ObjectType) error {
+	var ids []string
+	for _, objectType := range objectTypes {
+		if objectType.DataSource != nil && objectType.DataSource.NewDataset {
+			ids = append(ids, objectType.OTID)
+		}
 	}
-	stored, err := ots.ota.GetObjectTypeByID(ctx, tx, objectType.KNID, objectType.Branch, objectType.OTID)
+	stored, err := ots.storedObjectTypes(ctx, tx, objectTypes, ids)
 	if err != nil {
-		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			berrors.BknBackend_ObjectType_InternalError_GetObjectTypeByIDFailed).WithErrorDetails(err.Error())
+		return err
 	}
-	return refuseBound(ctx, stored)
+	for _, objectType := range stored {
+		if err := refuseBound(ctx, objectType); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (ots *objectTypeService) storedObjectTypes(ctx context.Context, objectTypes []*interfaces.ObjectType,
-	ids []string) ([]*interfaces.ObjectType, error) {
+func (ots *objectTypeService) storedObjectTypes(ctx context.Context, tx *sql.Tx,
+	objectTypes []*interfaces.ObjectType, ids []string) ([]*interfaces.ObjectType, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	stored, err := ots.ota.GetObjectTypesByIDs(ctx, nil, objectTypes[0].KNID, objectTypes[0].Branch, ids)
+	stored, err := ots.ota.GetObjectTypesByIDs(ctx, tx, objectTypes[0].KNID, objectTypes[0].Branch, ids)
 	if err != nil {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
 			berrors.BknBackend_ObjectType_InternalError_GetObjectTypesByIDsFailed).WithErrorDetails(err.Error())
@@ -281,21 +325,25 @@ func (ots *objectTypeService) storedObjectTypes(ctx context.Context, objectTypes
 	return stored, nil
 }
 
-func (ots *objectTypeService) newDatasetCatalog(ctx context.Context,
-	objectType *interfaces.ObjectType) (*interfaces.Catalog, error) {
-	args := map[string]any{"objectType": objectType.OTName, "catalog": objectType.DataSource.CatalogID}
-	catalog, err := ots.vbs.GetCatalogByID(ctx, objectType.DataSource.CatalogID)
+// newDatasetCatalog is the catalog a request names for new Datasets.
+func (ots *objectTypeService) newDatasetCatalog(ctx context.Context, id, objectTypeName string) (*interfaces.Catalog, error) {
+	args := map[string]any{"objectType": objectTypeName, "catalog": id}
+	catalog, err := ots.vbs.GetCatalogByID(ctx, id)
 	if err != nil {
 		return nil, newDatasetFailed(ctx, err, args)
 	}
 	if catalog == nil {
 		return nil, newDatasetInvalid(ctx, "NewDatasetCatalogNotFound", args)
 	}
-	if catalog.Type != interfaces.CatalogTypeLogical || catalog.Builtin || !catalog.Enabled {
+	if !takesDatasets(catalog) {
 		args["catalog"] = catalog.Name
 		return nil, newDatasetInvalid(ctx, "NewDatasetCatalogUnsuitable", args)
 	}
 	return catalog, nil
+}
+
+func takesDatasets(catalog *interfaces.Catalog) bool {
+	return catalog.Type == interfaces.CatalogTypeLogical && catalog.Enabled && !catalog.Builtin
 }
 
 // newDataset describes the Dataset of an object type: one field for each data property, of the
@@ -337,18 +385,35 @@ func newDataset(objectType *interfaces.ObjectType) *interfaces.VegaResource {
 }
 
 func newDatasetFailed(ctx context.Context, err error, args map[string]any) error {
-	if interfaces.IsVegaForbidden(err) {
+	return vegaFailed(ctx, err, "NewDataset", args)
+}
+
+// vegaFailed turns a failed Vega call into the save's error, whose text is that of the key subject
+// with Forbidden, Refused or Failed after it.
+func vegaFailed(ctx context.Context, err error, subject string, args map[string]any) error {
+	status := vegaStatus(err)
+	if status == http.StatusForbidden {
 		return httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
-			WithErrorDetails(newDatasetText(ctx, "NewDatasetForbidden", args))
+			WithErrorDetails(newDatasetText(ctx, subject+"Forbidden", args))
 	}
-	logger.Errorf("Create the Dataset of an object type failed: %s", err.Error())
-	var refusal *interfaces.VegaStatusError
-	if errors.As(err, &refusal) && refusal.HTTPStatus >= 400 && refusal.HTTPStatus < 500 {
+	logger.Errorf("Create a Dataset for an object type failed: %s", err.Error())
+	if status >= 400 && status < 500 {
+		var refusal *interfaces.VegaStatusError
+		errors.As(err, &refusal)
 		args["reason"] = cmp.Or(refusal.Details, refusal.Error())
-		return newDatasetInvalid(ctx, "NewDatasetRefused", args)
+		return newDatasetInvalid(ctx, subject+"Refused", args)
 	}
 	return httperrors.NewHTTPError(ctx, http.StatusBadGateway, berrors.BknBackend_ObjectType_InternalError).
-		WithErrorDetails(newDatasetText(ctx, "NewDatasetFailed", args))
+		WithErrorDetails(newDatasetText(ctx, subject+"Failed", args))
+}
+
+// vegaStatus is the status Vega refused a call with, or 0 when Vega did not answer it.
+func vegaStatus(err error) int {
+	var refusal *interfaces.VegaStatusError
+	if errors.As(err, &refusal) {
+		return refusal.HTTPStatus
+	}
+	return 0
 }
 
 // removeNewDatasets removes the Datasets made for a save that failed with saveErr, and adds to
@@ -362,13 +427,13 @@ func (ots *objectTypeService) removeNewDatasets(ctx context.Context, objectTypes
 	for _, objectType := range objectTypes {
 		ids = append(ids, objectType.OTID)
 	}
-	stored, readErr := ots.storedObjectTypes(ctx, objectTypes, ids)
+	stored, readErr := ots.storedObjectTypes(ctx, nil, objectTypes, ids)
 	if readErr != nil {
 		logger.Errorf("Read the object types of a failed save failed, their new Datasets are kept: %s", readErr.Error())
 	}
 	used := map[string]bool{}
 	for _, objectType := range stored {
-		if objectType.DataSource != nil {
+		if hasData(objectType) {
 			used[objectType.DataSource.ID] = true
 		}
 	}
@@ -381,8 +446,7 @@ func (ots *objectTypeService) removeNewDatasets(ctx context.Context, objectTypes
 		if err == nil {
 			err = ots.vbs.DeleteResource(ctx, dataset.ID)
 		}
-		var status *interfaces.VegaStatusError
-		if err == nil || errors.As(err, &status) && status.HTTPStatus == http.StatusNotFound {
+		if err == nil || vegaStatus(err) == http.StatusNotFound {
 			continue
 		}
 		logger.Errorf("Remove the new Dataset %s of a failed save failed: %s", dataset.ID, err.Error())

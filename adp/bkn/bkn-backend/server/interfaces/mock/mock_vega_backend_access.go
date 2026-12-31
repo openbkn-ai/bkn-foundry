@@ -98,6 +98,20 @@ func (mr *MockVegaBackendAccessMockRecorder) CreateResource(ctx, req any) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateResource", reflect.TypeOf((*MockVegaBackendAccess)(nil).CreateResource), ctx, req)
 }
 
+// DeleteCatalog mocks base method.
+func (m *MockVegaBackendAccess) DeleteCatalog(ctx context.Context, id string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteCatalog", ctx, id)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteCatalog indicates an expected call of DeleteCatalog.
+func (mr *MockVegaBackendAccessMockRecorder) DeleteCatalog(ctx, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteCatalog", reflect.TypeOf((*MockVegaBackendAccess)(nil).DeleteCatalog), ctx, id)
+}
+
 // DeleteDatasetDocumentByID mocks base method.
 func (m *MockVegaBackendAccess) DeleteDatasetDocumentByID(ctx context.Context, datasetID, docID string, isProxyReq bool) error {
 	m.ctrl.T.Helper()
@@ -241,6 +255,36 @@ func (m *MockVegaBackendAccess) HasResourceNamed(ctx context.Context, catalogID,
 func (mr *MockVegaBackendAccessMockRecorder) HasResourceNamed(ctx, catalogID, name any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HasResourceNamed", reflect.TypeOf((*MockVegaBackendAccess)(nil).HasResourceNamed), ctx, catalogID, name)
+}
+
+// ListDatasets mocks base method.
+func (m *MockVegaBackendAccess) ListDatasets(ctx context.Context) ([]*interfaces.VegaResource, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListDatasets", ctx)
+	ret0, _ := ret[0].([]*interfaces.VegaResource)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListDatasets indicates an expected call of ListDatasets.
+func (mr *MockVegaBackendAccessMockRecorder) ListDatasets(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListDatasets", reflect.TypeOf((*MockVegaBackendAccess)(nil).ListDatasets), ctx)
+}
+
+// ListLogicalCatalogs mocks base method.
+func (m *MockVegaBackendAccess) ListLogicalCatalogs(ctx context.Context) ([]*interfaces.Catalog, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListLogicalCatalogs", ctx)
+	ret0, _ := ret[0].([]*interfaces.Catalog)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListLogicalCatalogs indicates an expected call of ListLogicalCatalogs.
+func (mr *MockVegaBackendAccessMockRecorder) ListLogicalCatalogs(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListLogicalCatalogs", reflect.TypeOf((*MockVegaBackendAccess)(nil).ListLogicalCatalogs), ctx)
 }
 
 // QueryResourceData mocks base method.

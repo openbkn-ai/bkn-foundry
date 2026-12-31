@@ -324,7 +324,7 @@ func TestUpdateRefusesAnObjectTypeBoundMeanwhile(t *testing.T) {
 	first, second := orderType("po", "采购单"), orderType("po", "采购单")
 	first.DataSource = &interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: "first"}
 	second.DataSource = &interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: "second", NewDataset: true}
-	f.ota.EXPECT().GetObjectTypeByID(gomock.Any(), gomock.Any(), "kn1", interfaces.MAIN_BRANCH, "po").Return(first, nil)
+	f.stored(first)
 
 	refusal(t, f.service.UpdateObjectType(t.Context(), nil, second, false), http.StatusBadRequest, "采购单")
 }
