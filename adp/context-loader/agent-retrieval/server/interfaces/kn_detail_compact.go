@@ -29,11 +29,15 @@ type compactObjectType struct {
 	ID                 string          `json:"id"`
 	Name               string          `json:"name"`
 	Tags               []string        `json:"tags,omitempty"`
+	Comment            string          `json:"comment,omitempty"`
 	Properties         string          `json:"properties,omitempty"`
 	LogicPropertyNames []string        `json:"logic_property_names,omitempty"`
 	Lifecycle          *Lifecycle      `json:"lifecycle,omitempty"`
 	Status             ObjectTypeMark  `json:"status,omitempty"`
 	DanglingReason     *DanglingReason `json:"dangling_reason,omitempty"`
+
+	// plainProperties is Properties without the comments, for an answer they make too long.
+	plainProperties string
 }
 
 func newCompactModel(d *KnowledgeNetworkDetail) *compactModel {
@@ -53,8 +57,13 @@ func newCompactModel(d *KnowledgeNetworkDetail) *compactModel {
 			continue
 		}
 		entry := compactObjectType{
-			ID: o.ID, Name: o.Name, Tags: o.Tags, Properties: compactProperties(o),
+			ID: o.ID, Name: o.Name, Tags: o.Tags, Properties: compactProperties(o, false),
 			Lifecycle: o.Lifecycle.Inactive(), Status: o.Status, DanglingReason: o.DanglingReason,
+		}
+		if o.Status == ObjectTypeStatusNoData {
+			// With no data to query, what the definitions say is all there is to answer from.
+			entry.Comment = o.Comment
+			entry.plainProperties, entry.Properties = entry.Properties, compactProperties(o, true)
 		}
 		for _, p := range o.LogicProperties {
 			if p != nil {
@@ -69,6 +78,19 @@ func newCompactModel(d *KnowledgeNetworkDetail) *compactModel {
 		}
 	}
 	return m
+}
+
+// dropComments takes the comments back out, and reports whether there were any.
+func (m *compactModel) dropComments() bool {
+	dropped := false
+	for i := range m.objectTypes {
+		o := &m.objectTypes[i]
+		if o.Status == ObjectTypeStatusNoData && (o.Comment != "" || o.Properties != o.plainProperties) {
+			o.Comment, o.Properties = "", o.plainProperties
+			dropped = true
+		}
+	}
+	return dropped
 }
 
 // conceptLabels are the names a Cypher query can use for a network's concepts, by id.
@@ -149,7 +171,8 @@ func compactLabel(id, name string, unique bool) string {
 // compactProperties writes an object type's data properties as "id*:integer, qty:decimal
 // 数量 (masked)": the name as Cypher takes it, * on a primary key, the type, the display
 // name where it says more than the name, and what the caller cannot do with the property.
-func compactProperties(o *ObjectType) string {
+// comments adds what the property's comment says.
+func compactProperties(o *ObjectType, comments bool) string {
 	parts := make([]string, 0, len(o.DataProperties))
 	for _, p := range o.DataProperties {
 		if p == nil {
@@ -160,9 +183,7 @@ func compactProperties(o *ObjectType) string {
 			text += "*"
 		}
 		text += ":" + p.Type
-		if display := strings.Join(strings.Fields(p.DisplayName), " "); lettersOf(display) != lettersOf(p.Name) && display != "" {
-			text += " " + display
-		}
+		text += shownName(p.Name, p.DisplayName)
 		var notes []string
 		switch o.EffectivePermissions[p.Name] {
 		case PropertyAccessMasked:
@@ -173,9 +194,22 @@ func compactProperties(o *ObjectType) string {
 		if p.Filterable != nil && !*p.Filterable {
 			notes = append(notes, "not filterable")
 		}
+		if comment := strings.Join(strings.Fields(p.Comment), " "); comments && comment != "" {
+			notes = append(notes, "comment: "+comment)
+		}
 		parts = append(parts, text+compactNotes(notes))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// shownName is a display name as it follows the property name, or nothing where it only spells
+// the name another way.
+func shownName(name, displayName string) string {
+	display := strings.Join(strings.Fields(displayName), " ")
+	if display == "" || lettersOf(display) == lettersOf(name) {
+		return ""
+	}
+	return " " + display
 }
 
 func compactNotes(notes []string) string {

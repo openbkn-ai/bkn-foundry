@@ -201,3 +201,41 @@ func TestCompactNotesAnActiveRelationsSuccessorWithoutAStatus(t *testing.T) {
 		}
 	}
 }
+
+func noDataFixture() *KnowledgeNetworkDetail {
+	return &KnowledgeNetworkDetail{ID: "kn-1", ObjectTypes: []*ObjectType{{
+		ID: "ot-backlog", Name: "客户欠交", Comment: "下单未交的数量", Status: ObjectTypeStatusNoData, PrimaryKeys: []string{"id"},
+		DataProperties: []*DataProperty{
+			{Name: "id", Type: "string"},
+			{Name: "qty", DisplayName: "欠交数量", Type: "decimal", Comment: "订单数量减\n已交数量"},
+		},
+	}}}
+}
+
+// Without data the definitions are the whole answer, so compact keeps what they say.
+func TestCompactKeepsTheCommentsOfAnObjectTypeWithoutData(t *testing.T) {
+	d := noDataFixture()
+	d.Slim(DetailLevelCompact)
+	want := []any{map[string]any{"id": "ot-backlog", "name": "客户欠交", "comment": "下单未交的数量", "status": "no_data",
+		"properties": "id*:string, qty:decimal 欠交数量 (comment: 订单数量减 已交数量)"}}
+	if got := marshalled(t, d)["object_types"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("object types = %v", got)
+	}
+}
+
+// The comments go before the structure does.
+func TestCompactPastTheLimitDropsTheCommentsFirst(t *testing.T) {
+	d := noDataFixture()
+	d.ObjectTypes[0].Comment = strings.Repeat("长", 400)
+	d.Slim(DetailLevelCompact)
+	r, err := d.FitWithin(400, noticeNamed, jsonSize)
+	if err != nil || r != KnDetailReductionNone {
+		t.Fatalf("reduction = %q, %v, want none", r, err)
+	}
+	got := marshalled(t, d)
+	want := []any{map[string]any{"id": "ot-backlog", "name": "客户欠交", "status": "no_data",
+		"properties": "id*:string, qty:decimal 欠交数量"}}
+	if got["schema_complete"] != true || !reflect.DeepEqual(got["object_types"], want) {
+		t.Fatalf("want the whole model without comments, got %v", got)
+	}
+}

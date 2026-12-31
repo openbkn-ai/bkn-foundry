@@ -76,6 +76,10 @@ paths:
         resolved from the current published main model; Vega performs the final
         `resource.view_detail` check for the knowledge network's managed proxy.
         Proxy identities and resource IDs supplied by the client are ignored.
+
+        An object type bound to no data source answers 200 with an empty
+        `schema_definition` and the `effective_permissions` of the properties
+        it defines. Its data still cannot be queried.
       operationId: getObjectTypeResourceSchema
       parameters:
         - name: kn_id

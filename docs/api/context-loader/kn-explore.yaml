@@ -816,13 +816,17 @@ components:
           type: array
           items:
             type: string
+        comment:
+          type: string
+          description: 说明。仅 `status` 为 `no_data` 的对象类返回。
         properties:
           type: string
           example: 'order_id*:integer, amount:decimal 含税金额, salary:decimal 月薪 (masked)'
           description: |
             全部数据属性，写作「属性名:类型 显示名」，逗号分隔。属性名后带 `*` 的是主键；显示名与
             属性名只差大小写或分隔符时省略。括号里是限制：`masked` 只能读到脱敏值，
-            `value hidden` 只见字段不见值，`not filterable` 能返回但不能用来过滤。
+            `value hidden` 只见字段不见值，`not filterable` 能返回但不能用来过滤。`status` 为
+            `no_data` 的对象类，括号里还有属性说明；返回超过字符上限时先省去这些说明。
             没有这个字段的对象类没有可查的属性。
         logic_property_names:
           type: array
@@ -835,7 +839,7 @@ components:
           description: 仅在对象类已弃用等情况下出现，含 `status`、`reason`、`replaced_by`。
         status:
           type: string
-          enum: [dangling]
+          enum: [dangling, no_data]
           description: 同 `ObjectType.status`。
         dangling_reason:
           type: object
@@ -887,11 +891,13 @@ components:
           description: 逻辑属性个数。出现条件同 `data_property_count`。
         status:
           type: string
-          enum: [dangling]
+          enum: [dangling, no_data]
           description: |
-            仅在对象类绑定的数据资源已不存在时出现，值为 `dangling`。该对象类仍被列出，
-            只保留摘要，不带任何属性；按它查询实例会失败，需先修复或恢复资源。
-            只有 `get_kn_detail` 返回此字段。
+            仅在对象类没有实例可查时出现：
+
+            - `no_data`：没有绑定数据源。属性、主键照常返回，按它查询实例会失败。
+            - `dangling`：绑定的数据资源已不存在。该对象类仍被列出，只保留摘要，不带任何
+              属性；按它查询实例会失败，需先修复或恢复资源。只有 `get_kn_detail` 返回此值。
         dangling_reason:
           type: object
           description: 与 `status` 为 `dangling` 同时出现，说明悬空原因。
@@ -914,16 +920,14 @@ components:
             只看得到字段定义、取不到值。`masked` 与 `schema` 的属性一律不下发
             `condition_operations`，即不能拿来做过滤；`none` 的属性连同它在
             `data_properties` / `primary_keys` 里的条目一起被剔除，不会出现在响应里。
-            对象类没有绑定已发布资源时不下发本字段，同时 `data_properties` 为空——
-            对象类仍可被发现，但没有属性可用。
+            没有绑定数据源的对象类同样下发。
 
             **`detail_level=summary` 下，整张表全是 `full` 时不下发本字段。** 把调用者
             自己的权限一条条读回给他并不提供信息，而在一张一千对象类的网上它是响应的
             六成。有任何 `schema` / `masked` 条目的表整张保留——那张表才有信息。
             `detail_level=full` 原样下发。
 
-            所以字段缺席只有一个含义：**对你没有受限属性**。两种来源（未绑资源、全 `full`）
-            靠旁边的 `data_properties` 区分——未绑资源的对象类不下发任何属性。
+            所以字段缺席只有一个含义：**对你没有受限属性**。
         lifecycle:
           $ref: '#/components/schemas/Lifecycle'
         data_source_metadata_unavailable:

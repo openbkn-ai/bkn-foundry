@@ -4,6 +4,8 @@ Chinese version: [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)
 
 ## Unreleased
 
+- Object types that are bound to no data source keep their data properties and primary keys in every answer; before, the permission filter left them with none. Their properties go through the same per-caller check as those of bound object types, and the object type carries `status: no_data`. With no data to query, `get_kn_detail` with `detail_level=compact` and brief `search_schema` also keep their comments and display names (`compact` drops the comments first when the answer passes the limit), the `notice` says not to look for instances, and `search_instance` names the object types it did not search. The generated SDK toolkit fingerprint does not change.
+  - Deployment: Upgrade bkn-backend first. Against an older bkn-backend these object types are listed without properties, as before.
 - `/mcp-compact` publishes a short wording for its business tools and their parameters, because the definitions are sent again with every model call. The tool list, the parameter names, types, enums and required lists are those of before, and so are the full texts of `/mcp`. The wording lives in `locales/<locale>/compact_descriptions.json`; the enterprise line adds its own through `mcptool.Instructions.CompactEdits`. The generated SDK toolkit fingerprint does not change.
 - `search_schema` no longer fails on a large network when a word matches more concepts than one page of recall holds. Recall sorted by score only, and the backend cannot page on without a unique last key; the id now follows the score.
 - An agent can read a large network in parts, and is stopped from searching it over and over.

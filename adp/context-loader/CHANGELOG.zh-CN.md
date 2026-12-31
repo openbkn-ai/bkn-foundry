@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 没有绑定数据源的对象类，各工具现在照常返回它的数据属性和主键；之前权限过滤会把它们全部去掉。这些属性和已绑定对象类一样按调用者权限检查，对象类带 `status: no_data`。因为没有数据可查，`get_kn_detail` 的 `detail_level=compact` 和精简的 `search_schema` 还保留说明和显示名（`compact` 超过上限时先省去说明），`notice` 说明不要去查实例，`search_instance` 会列出没有执行检索的对象类。生成的 SDK 工具包指纹不变。
+  - 发布注意：先升级 bkn-backend。连接旧版 bkn-backend 时，这些对象类仍和以前一样只列出、不带属性。
 - `/mcp-compact` 的业务工具及其参数改用短说明，因为这些定义随每次模型调用重发。工具列表、参数名、类型、枚举和必填项不变，`/mcp` 的完整说明也不变。短说明放在 `locales/<locale>/compact_descriptions.json`；企业版通过 `mcptool.Instructions.CompactEdits` 补充自己的部分。生成的 SDK 工具包指纹不变。
 - `search_schema` 在大网络上不再因为一个词命中的概念超过一页召回而报错。召回原来只按分数排序，后端没有唯一的末位排序键就无法翻页；现在分数之后再按 id 排序。
 - Agent 可以分部分读取大网络，也不再能反复检索网络结构。

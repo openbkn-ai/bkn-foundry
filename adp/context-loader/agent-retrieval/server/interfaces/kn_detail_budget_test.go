@@ -143,6 +143,8 @@ func TestFitWithinReportsAMeasuringFailure(t *testing.T) {
 
 func TestKnDetailNoticeNamesTheReason(t *testing.T) {
 	grouped := &KnowledgeNetworkDetail{ConceptGroups: []*ConceptGroup{{ID: "cg"}}}
+	noData := &KnowledgeNetworkDetail{ObjectTypes: []*ObjectType{{ID: "a", Status: ObjectTypeStatusNoData}}, Scoped: true}
+	partly := &KnowledgeNetworkDetail{ObjectTypes: []*ObjectType{{ID: "a", Status: ObjectTypeStatusNoData}, {ID: "b"}}}
 	cases := []struct {
 		name      string
 		detail    *KnowledgeNetworkDetail
@@ -157,6 +159,8 @@ func TestKnDetailNoticeNamesTheReason(t *testing.T) {
 		{"shell", grouped, KnDetailReductionShell, DetailLevelSummary, "main", "KnDetailNavigationShell"},
 		{"shell without groups", &KnowledgeNetworkDetail{}, KnDetailReductionShell, DetailLevelSummary, "", "KnDetailNavigationShellNoGroups"},
 		{"shell off main", grouped, KnDetailReductionShell, DetailLevelFull, " release ", "KnDetailNavigationShellBranch"},
+		{"compact without data", noData, KnDetailReductionNone, DetailLevelCompact, "", "KnDetailCompactNoData"},
+		{"compact partly without data", partly, KnDetailReductionNone, DetailLevelCompact, "", "KnDetailCompact"},
 	}
 	for _, tc := range cases {
 		key, args := tc.detail.KnDetailNotice(tc.reduction, tc.level, tc.branch)
@@ -165,6 +169,9 @@ func TestKnDetailNoticeNamesTheReason(t *testing.T) {
 		}
 		if args["Arg5"] != MaxKnDetailChars {
 			t.Errorf("%s: Arg5 = %v, want the character limit", tc.name, args["Arg5"])
+		}
+		if want := map[*KnowledgeNetworkDetail]int{noData: 1, partly: 1}[tc.detail]; args["Arg6"] != want {
+			t.Errorf("%s: Arg6 = %v, want %d object types without data", tc.name, args["Arg6"], want)
 		}
 	}
 }

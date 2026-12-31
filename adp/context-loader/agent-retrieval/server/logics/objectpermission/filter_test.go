@@ -114,14 +114,44 @@ func TestFilterObjectTypesDeniesUnknownPermission(t *testing.T) {
 	}
 }
 
-func TestFilterObjectTypesKeepsUnboundObjectWithoutProperties(t *testing.T) {
-	objects := []*interfaces.ObjectType{{ID: "unbound", DataProperties: []*interfaces.DataProperty{{Name: "secret"}}}}
-	filtered, err := FilterObjectTypes(context.Background(), schemaAccessStub{err: fmt.Errorf("must not be called")}, "kn-1", objects)
-	if err != nil {
-		t.Fatal(err)
+// An object type without data still defines properties, and the caller's permission on them does
+// not depend on data: it used to be listed with none at all.
+func TestFilterObjectTypesKeepsThePropertiesOfAnUnboundObject(t *testing.T) {
+	for name, source := range map[string]*interfaces.ResourceInfo{"absent": nil, "without an id": {Type: "resource"}} {
+		objects := []*interfaces.ObjectType{{ID: "unbound", DataSource: source, PrimaryKeys: []string{"id"},
+			DataProperties: []*interfaces.DataProperty{{Name: "id"}, {Name: "secret"}}}}
+		filtered, err := FilterObjectTypes(context.Background(), schemaAccessStub{response: &interfaces.ObjectTypeSchemaResp{
+			EffectivePermissions: map[string]interfaces.PropertyAccessLevel{
+				"id": interfaces.PropertyAccessFull, "secret": interfaces.PropertyAccessNone},
+		}}, "kn-1", objects)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(filtered) != 1 || len(filtered[0].DataProperties) != 1 || filtered[0].DataProperties[0].Name != "id" ||
+			!reflect.DeepEqual(filtered[0].PrimaryKeys, []string{"id"}) || filtered[0].Status != interfaces.ObjectTypeStatusNoData {
+			t.Fatalf("%s: unbound object result = %#v", name, filtered[0])
+		}
+		if objects[0].Status != "" {
+			t.Fatalf("%s: source object type was mutated", name)
+		}
 	}
-	if len(filtered) != 1 || len(filtered[0].DataProperties) != 0 {
-		t.Fatalf("unbound object result = %#v", filtered)
+}
+
+// A refused read, as from an ontology-query that knows no schema without data, keeps the object
+// type listed and exposes nothing; a fault still fails the call.
+func TestFilterObjectTypesKeepsAnUnboundObjectWhoseReadIsRefused(t *testing.T) {
+	objects := []*interfaces.ObjectType{{ID: "unbound", DataProperties: []*interfaces.DataProperty{{Name: "secret"}}}}
+	for _, code := range []int{400, 403} {
+		filtered, err := FilterObjectTypes(context.Background(), schemaAccessStub{err: &httperrors.HTTPError{HTTPCode: code}}, "kn-1", objects)
+		if err != nil {
+			t.Fatalf("%d: %v", code, err)
+		}
+		if len(filtered) != 1 || len(filtered[0].DataProperties) != 0 || filtered[0].Status != "" {
+			t.Fatalf("%d: unbound object result = %#v", code, filtered)
+		}
+	}
+	if _, err := FilterObjectTypes(context.Background(), schemaAccessStub{err: &httperrors.HTTPError{HTTPCode: 503}}, "kn-1", objects); err == nil {
+		t.Fatal("a failed read passed for an answer")
 	}
 }
 
@@ -239,12 +269,12 @@ func TestFilterObjectTypesReadsSchemasConcurrently(t *testing.T) {
 	}
 }
 
-// An unbound object type has no property plan to read, so it must not cost a
+// A binding of another kind has no property plan to read, so it must not cost a
 // round trip -- and must still hold its place in the answer.
-func TestFilterObjectTypesKeepsCallerOrderAndSkipsUnboundReads(t *testing.T) {
+func TestFilterObjectTypesKeepsCallerOrderAndSkipsOtherBindings(t *testing.T) {
 	access := &recordingSchemaAccess{}
 	objects := boundObjectTypes(24)
-	objects[5] = &interfaces.ObjectType{ID: "unbound", DataProperties: []*interfaces.DataProperty{{Name: "id"}}}
+	objects[5] = &interfaces.ObjectType{ID: "other", DataSource: &interfaces.ResourceInfo{Type: "data_view", ID: "v"}, DataProperties: []*interfaces.DataProperty{{Name: "id"}}}
 	objects[11] = nil
 
 	result, err := FilterObjectTypes(context.Background(), access, "kn", objects)
@@ -252,7 +282,7 @@ func TestFilterObjectTypesKeepsCallerOrderAndSkipsUnboundReads(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if access.calls != 22 {
-		t.Fatalf("got %d schema reads, want 22 (24 minus one unbound and one nil)", access.calls)
+		t.Fatalf("got %d schema reads, want 22 (24 minus one other binding and one nil)", access.calls)
 	}
 	want := make([]string, 0, 23)
 	for _, objectType := range objects {
