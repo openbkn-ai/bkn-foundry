@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 	"io"
 	"net/http"
 	"net/url"
@@ -31,6 +32,8 @@ import (
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
+	queryinterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
+	querypermission "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics/permission"
 )
 
 const maxPropertyLevelsPerRequest = 200
@@ -262,6 +265,9 @@ func validateRowFilterResponse(request []string, entries []interfaces.RowFilterD
 }
 
 func validateRowFilterPredicate(predicate interfaces.RowFilterPredicate, depth int) error {
+	if predicate.Relation != nil && predicate.Kind != relationfilter.Operation {
+		return fmt.Errorf("row-filter predicate carries unexpected relation membership")
+	}
 	if depth > 8 {
 		return fmt.Errorf("row-filter predicate exceeds maximum depth")
 	}
@@ -269,6 +275,13 @@ func validateRowFilterPredicate(predicate interfaces.RowFilterPredicate, depth i
 	case "true", "false":
 		if predicate.Property != "" || len(predicate.Values) != 0 || len(predicate.Predicates) != 0 {
 			return fmt.Errorf("row-filter constant predicate has fields")
+		}
+	case relationfilter.Operation:
+		if predicate.Relation == nil || strings.TrimSpace(predicate.Property) == "" || len(predicate.Values) != 0 || len(predicate.Predicates) != 0 {
+			return fmt.Errorf("row-filter relation membership is malformed")
+		}
+		if _, err := relationfilter.Normalize(*predicate.Relation); err != nil {
+			return err
 		}
 	case "in", "not_in":
 		if strings.TrimSpace(predicate.Property) == "" || len(predicate.Values) == 0 || len(predicate.Predicates) != 0 {
@@ -731,4 +744,23 @@ func (ps *PermissionServiceImpl) UpdateResource(ctx context.Context, resource in
 
 	span.SetStatus(codes.Ok, "")
 	return nil
+}
+
+func (ps *PermissionServiceImpl) ResolveDataPermissions(ctx context.Context, items []queryinterfaces.DataPermissionsRequestItem, expected string) (queryinterfaces.DataPermissionsResponse, error) {
+	account, ok := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	if !ok || account.ID == "" || !rowFilterDirectoryUser(account.Type) {
+		return queryinterfaces.DataPermissionsResponse{}, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden)
+	}
+	access, ok := ps.pa.(queryinterfaces.DataPermissionsAccess)
+	if !ok {
+		return queryinterfaces.DataPermissionsResponse{}, permissionInternalError(ctx, "data permission access unavailable", berrors.BknBackend_InternalError_CheckPermissionFailed, "combined authorization is unavailable")
+	}
+	response, err := access.ResolveDataPermissions(ctx, queryinterfaces.DataPermissionsRequest{AccessorID: account.ID, Items: items, ExpectedDecisionDigest: expected})
+	if err == nil {
+		err = querypermission.ValidateDataPermissions(items, response)
+	}
+	if err != nil {
+		return queryinterfaces.DataPermissionsResponse{}, permissionInternalError(ctx, "ResolveDataPermissions failed", berrors.BknBackend_InternalError_CheckPermissionFailed, permissionFailureCause(err))
+	}
+	return response, nil
 }

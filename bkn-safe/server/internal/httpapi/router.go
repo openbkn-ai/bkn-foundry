@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 	"gorm.io/gorm"
@@ -113,6 +114,12 @@ func New(deps Deps) *gin.Engine {
 		abortInternalError(c)
 	}))
 	r.Use(requestIDMiddleware())
+	if paths, ok := deps.RowFilterPublishedObjectTypes.(datapolicy.RelationPathResolver); ok {
+		r.Use(func(c *gin.Context) {
+			c.Request = c.Request.WithContext(datapolicy.WithRelationPaths(c.Request.Context(), paths))
+			c.Next()
+		})
+	}
 	r.Use(rest.LanguageMiddleware())
 	recorder := deps.Audit
 	if deps.Decisions != nil {
@@ -277,7 +284,7 @@ func New(deps Deps) *gin.Engine {
 		if recorder != nil {
 			propertyGrantAdmin.Use(auditMiddleware(recorder, deps.Directory, deps.DB))
 		}
-		if permdata.MountManagement(propertyGrantAdmin, newPropertyGrantManagementServices(deps.Enforcer, deps.DB), func(c *gin.Context) (string, bool) {
+		if permdata.MountManagement(propertyGrantAdmin, newPropertyGrantManagementServices(deps.Enforcer, deps.DB, deps.RowFilterPublishedObjectTypes), func(c *gin.Context) (string, bool) {
 			operatorID := c.GetString(ctxAccessorID)
 			return operatorID, operatorID != ""
 		}, func(c *gin.Context, result permdata.ManagementAuditResult) {
@@ -304,6 +311,11 @@ func New(deps Deps) *gin.Engine {
 				slog.Info("row-filter management routes mounted (enterprise build)")
 			}
 		}
+		dataPermissionAdmin := r.Group("/api/safe/v1/admin", dataPermissionManagementGate, rest.PrivateNoCacheMiddleware(), RequireUser(verifier), RequireActiveAccount(deps.DB))
+		if recorder != nil {
+			dataPermissionAdmin.Use(auditMiddleware(recorder, deps.Directory, deps.DB))
+		}
+		registerDataPermissionManagement(dataPermissionAdmin, deps.Enforcer, deps.DB, deps.RowFilterPublishedObjectTypes)
 		// Global AppKey oversight: list/revoke any user's keys.
 		if apiKeys != nil {
 			registerAdminAPIKeys(admin, apiKeys, deps.Enforcer)

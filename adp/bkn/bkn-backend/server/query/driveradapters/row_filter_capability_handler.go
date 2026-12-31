@@ -13,6 +13,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/maskrule"
 	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 	rowfilter "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics/row_filter"
@@ -28,9 +29,17 @@ type rowFilterCapabilityProperty struct {
 	ExactFilterable bool   `json:"exact_filterable"`
 }
 
+type publishedPermissionProperty struct {
+	DisplayName string `json:"display_name"`
+	Type        string `json:"type"`
+	Maskable    bool   `json:"maskable"`
+}
+
 type rowFilterCapabilityResponse struct {
 	ObjectTypeRef string                                 `json:"object_type_ref"`
 	Published     bool                                   `json:"published"`
+	ModelVersion  string                                 `json:"model_version,omitempty"`
+	AllProperties map[string]publishedPermissionProperty `json:"all_properties,omitempty"`
 	Properties    map[string]rowFilterCapabilityProperty `json:"properties"`
 }
 
@@ -60,6 +69,12 @@ func (r *restHandler) GetRowFilterCapabilities(c *gin.Context) {
 		return
 	}
 	ctx := context.WithValue(c, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: operatorID, Type: operatorType})
+	pin, err := interfaces.NewKNVersionPin(interfaces.KNVersionRunning, "")
+	if err != nil {
+		rest.ReplyError(c, httperrors.NewHTTPError(c, http.StatusServiceUnavailable, oerrors.OntologyQuery_ObjectType_InternalError_GetObjectTypesByIDFailed))
+		return
+	}
+	ctx = interfaces.WithKNVersionPin(ctx, pin)
 	objectType, exists, err := r.oma.GetObjectType(ctx, parts[0], interfaces.MAIN_BRANCH, parts[1])
 	if err != nil {
 		rest.ReplyError(c, httperrors.NewHTTPError(c, http.StatusServiceUnavailable, oerrors.OntologyQuery_ObjectType_InternalError_GetObjectTypesByIDFailed))
@@ -69,7 +84,13 @@ func (r *restHandler) GetRowFilterCapabilities(c *gin.Context) {
 		c.JSON(http.StatusOK, rowFilterCapabilityResponse{ObjectTypeRef: request.ObjectTypeRef, Properties: map[string]rowFilterCapabilityProperty{}})
 		return
 	}
-	c.JSON(http.StatusOK, rowFilterCapabilityForObjectType(request.ObjectTypeRef, objectType))
+	response := rowFilterCapabilityForObjectType(request.ObjectTypeRef, objectType)
+	response.ModelVersion, err = interfaces.DataPolicyModelVersion(ctx, objectType)
+	if err != nil {
+		rest.ReplyError(c, httperrors.NewHTTPError(c, http.StatusServiceUnavailable, oerrors.OntologyQuery_ObjectType_InternalError_GetObjectTypesByIDFailed))
+		return
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func rowFilterCapabilityForObjectType(objectTypeRef string, objectType interfaces.ObjectType) rowFilterCapabilityResponse {
@@ -78,10 +99,12 @@ func rowFilterCapabilityForObjectType(objectTypeRef string, objectType interface
 		// Looking up a model from MAIN is the publication boundary. Index status
 		// is deliberately not used here: both OpenSearch and resource-backed
 		// object types must prove exact filtering at the property level instead.
-		Published:  true,
-		Properties: map[string]rowFilterCapabilityProperty{},
+		Published:     true,
+		Properties:    map[string]rowFilterCapabilityProperty{},
+		AllProperties: map[string]publishedPermissionProperty{},
 	}
 	for _, property := range objectType.DataProperties {
+		response.AllProperties[property.Name] = publishedPermissionProperty{DisplayName: property.DisplayName, Type: property.Type, Maskable: maskrule.Validate(property.Type, property.MaskRule) == nil}
 		valueType, supported := rowfilter.ExactFilterValueType(property)
 		if !supported {
 			continue

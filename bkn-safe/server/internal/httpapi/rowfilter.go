@@ -9,6 +9,10 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 
 	coresocket "github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/rowfilter"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/authz"
@@ -38,6 +42,7 @@ type rowFilterPredicate struct {
 	Property   string                   `json:"property,omitempty"`
 	Values     []rowFilterValue         `json:"values,omitempty"`
 	Predicates []rowFilterPredicate     `json:"predicates,omitempty"`
+	Relation   *relationfilter.Filter   `json:"relation,omitempty"`
 }
 
 type rowFilterResponseEntry struct {
@@ -55,7 +60,7 @@ type rowFilterResponse struct {
 // graph exactly once before invoking the EE policy socket. Low-edition
 // binaries receive the documented TRUE fallback; active EE with no resolver
 // and all resolver failures are unavailable decisions, never permissive ones.
-func registerRowFilter(group *gin.RouterGroup, enforcer *authz.Enforcer, directoryService *directory.Service) {
+func registerRowFilter(group *gin.RouterGroup, enforcer *authz.Enforcer, directoryService *directory.Service, db *gorm.DB) {
 	group.POST("/row-filters", func(c *gin.Context) {
 		var body rowFilterRequest
 		if !bind(c, &body) {
@@ -63,6 +68,10 @@ func registerRowFilter(group *gin.RouterGroup, enforcer *authz.Enforcer, directo
 		}
 		if !validRowFilterRequest(body) {
 			replyPublicError(c, http.StatusBadRequest)
+			return
+		}
+		if err := datapolicy.RequireUncontrolled(c.Request.Context(), db, body.ObjectTypeRefs); err != nil {
+			unavailableError(c, err)
 			return
 		}
 		caller, err := internalrowfilter.NewTrustedCallerResolver(directoryService, enforcer).Resolve(c.Request.Context(), body.AccessorID)
@@ -90,6 +99,10 @@ func registerRowFilter(group *gin.RouterGroup, enforcer *authz.Enforcer, directo
 				EffectiveRowFilterDigest: entry.EffectiveRowFilterDigest,
 			})
 		}
+		if err := datapolicy.RequireUncontrolled(c.Request.Context(), db, body.ObjectTypeRefs); err != nil {
+			unavailableError(c, err)
+			return
+		}
 		c.JSON(http.StatusOK, response)
 	})
 }
@@ -115,6 +128,7 @@ func rowFilterPredicateFor(predicate coresocket.Predicate) rowFilterPredicate {
 	result := rowFilterPredicate{
 		Kind:     predicate.Kind,
 		Property: predicate.Property,
+		Relation: predicate.Relation,
 	}
 	if len(predicate.Values) > 0 {
 		result.Values = make([]rowFilterValue, 0, len(predicate.Values))

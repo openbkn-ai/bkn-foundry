@@ -25,10 +25,12 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/casbin/casbin/v3"
 	"github.com/casbin/casbin/v3/model"
 	gormadapter "github.com/casbin/gorm-adapter/v3"
+	"github.com/openbkn-ai/licverify"
 	"gorm.io/gorm"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/authzresource"
@@ -114,7 +116,10 @@ type Enforcer struct {
 	// of a reload. It is a channel rather than a mutex so a caller whose context
 	// ends while queued leaves without doing any work (#1511).
 	writeSlot chan struct{}
-	registry  *Registry
+	// decisionRevision is odd during policy writes, and even otherwise.
+	decisionRevision atomic.Uint64
+	snapshotEdition  licverify.Edition
+	registry         *Registry
 }
 
 // casbinRule keeps the adapter projection aligned with the domain limits.
@@ -617,6 +622,13 @@ func (en *Enforcer) EffectivePermissions(accessorID string, q PermQuery) (hasWil
 		return false, nil, err
 	}
 	rows = activePolicyRows(rows)
+	if q.ResourceType == "" || q.ResourceType == "object_type" {
+		departments, err := en.departmentPolicies(context.Background(), accessorID)
+		if err != nil {
+			return false, nil, err
+		}
+		rows = append(rows, departments...)
+	}
 	rows = slices.DeleteFunc(rows, func(row []string) bool {
 		if len(row) < 2 {
 			return false
@@ -1007,6 +1019,9 @@ func (en *Enforcer) RemoveResourcePolicies(ctx context.Context, resourceType, re
 		if _, err := tx.enforcer.removePolicyGrants(PolicyFilter{Object: obj(resourceType, resourceID)}); err != nil {
 			return err
 		}
+		if err := invalidateControlledObjects(tx.db, resourceType, resourceID); err != nil {
+			return err
+		}
 		return tx.db.Where("resource_type_id = ? AND resource_id = ?", resourceType, resourceID).
 			Delete(&safemodel.ResourceParent{}).Error
 	})
@@ -1086,6 +1101,11 @@ func (en *Enforcer) AccessibleResourceScopeAnyOperation(accessorID,
 	}
 	if idx.superAdmin {
 		return []string{}, true, false, nil
+	}
+	if resourceType == "object_type" {
+		if err := en.loadAutomaticBase(context.Background(), accessorID, idx, nil); err != nil {
+			return nil, false, false, err
+		}
 	}
 	operations, err := en.Registry().Operations(context.Background(), resourceType)
 	if err != nil {
@@ -1231,6 +1251,28 @@ func (en *Enforcer) accessibleResources(accessorID, resourceType, op string, vis
 		}
 		seen[id] = true
 		out = append(out, id)
+	}
+	if resourceType == "object_type" {
+		idx, err := en.grantIndex(accessorID)
+		if err != nil {
+			return nil, err
+		}
+		if err := en.loadAutomaticBase(context.Background(), accessorID, idx, nil); err != nil {
+			return nil, err
+		}
+		for _, grant := range idx.departmentGrants {
+			id := strings.TrimPrefix(grant.object, prefix)
+			if grant.effect == EffectAllow && grant.act == op && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+		for _, grant := range idx.automaticGrants {
+			if grant.Effect == EffectAllow && grant.Operation == op && !seen[grant.ObjectTypeRef] {
+				seen[grant.ObjectTypeRef] = true
+				out = append(out, grant.ObjectTypeRef)
+			}
+		}
 	}
 	inherited, err := en.inheritedResources(accessorID, resourceType, op, visitedTypes)
 	if err != nil {

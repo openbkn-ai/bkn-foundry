@@ -110,7 +110,8 @@ func TestBuildKafkaAdminRecordCoversSafeManagementResources(t *testing.T) {
 		"license": "license", "policies": "authorization_policy",
 		"resource-parents": "resource_parent", "property-levels": "property_level",
 		"property-grants": "property_grant", "row-filter-policies": "row_filter_policy",
-		"profile": "user",
+		"data-permission": "data_permission_configuration",
+		"profile":         "user",
 	}
 	for resource, targetType := range resources {
 		t.Run(resource, func(t *testing.T) {

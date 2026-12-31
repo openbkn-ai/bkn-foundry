@@ -20,15 +20,16 @@ import (
 // rule that participated in an explanation. It intentionally omits CreatedBy
 // and every Enterprise property-rule payload.
 type ExplanationGrant struct {
-	GrantID         string          `json:"grant_id"`
-	SubjectID       string          `json:"subject_id"`
-	SubjectKind     string          `json:"subject_kind"`
-	Object          string          `json:"object"`
-	Operation       string          `json:"operation"`
-	Effect          string          `json:"effect"`
-	PolicySource    PolicySource    `json:"policy_source"`
-	AuthoritySource AuthoritySource `json:"authority_source"`
-	Match           string          `json:"match"`
+	GrantID            string          `json:"grant_id"`
+	SubjectID          string          `json:"subject_id"`
+	IncludeDescendants bool            `json:"include_descendants,omitempty"`
+	SubjectKind        string          `json:"subject_kind"`
+	Object             string          `json:"object"`
+	Operation          string          `json:"operation"`
+	Effect             string          `json:"effect"`
+	PolicySource       PolicySource    `json:"policy_source"`
+	AuthoritySource    AuthoritySource `json:"authority_source"`
+	Match              string          `json:"match"`
 }
 
 // ExplanationStep is one local lookup in the child-to-parent walk.
@@ -206,8 +207,9 @@ func (en *Enforcer) explainBaseWalk(ctx context.Context, idx *grantIndex, access
 }
 
 func (en *Enforcer) explanationGrants(ctx context.Context, idx *grantIndex, resource ResourceRef, operation string) ([]ExplanationGrant, error) {
-	subjects := make(map[string]string, len(idx.subjects))
-	for position, subject := range idx.subjects {
+	keys := slices.Concat(idx.subjects, idx.departmentSubjects)
+	subjects := make(map[string]string, len(keys))
+	for position, subject := range keys {
 		kind := "role"
 		switch subject {
 		case PublicAccessorID:
@@ -229,7 +231,7 @@ func (en *Enforcer) explanationGrants(ctx context.Context, idx *grantIndex, reso
 	records, loaded := idx.explanationRecords[object]
 	if !loaded {
 		var err error
-		records, err = en.explanationPolicyRecords(ctx, idx.subjects, object)
+		records, err = en.explanationPolicyRecords(ctx, keys, object)
 		if err != nil {
 			return nil, err
 		}
@@ -253,11 +255,23 @@ func (en *Enforcer) explanationGrants(ctx context.Context, idx *grantIndex, reso
 		if !operationMatch {
 			continue
 		}
+		subjectID := record.AccessorID
+		department, descendants, ok := ParseDepartmentAccessorID(subjectID)
+		if ok {
+			subjectID, kind = department, "department"
+		}
 		out = append(out, ExplanationGrant{
-			GrantID: record.GrantID, SubjectID: record.AccessorID, SubjectKind: kind,
+			GrantID: record.GrantID, SubjectID: subjectID, SubjectKind: kind, IncludeDescendants: descendants,
 			Object: record.Object, Operation: record.Operation, Effect: record.Effect,
 			PolicySource: record.PolicySource, AuthoritySource: record.AuthoritySource, Match: match,
 		})
+	}
+	if resource.Type == "object_type" {
+		for _, grant := range idx.automaticGrants {
+			if grant.ObjectTypeRef == resource.ID && grant.Operation == operation {
+				out = append(out, ExplanationGrant{GrantID: grant.BindingID, SubjectID: idx.subjects[0], SubjectKind: "user", Object: object, Operation: operation, Effect: grant.Effect, PolicySource: automaticTemplateSource, AuthoritySource: AuthoritySourceAdminAuthz, Match: "direct"})
+			}
+		}
 	}
 	return out, nil
 }

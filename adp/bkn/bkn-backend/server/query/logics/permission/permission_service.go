@@ -7,6 +7,7 @@ package permission
 import (
 	"context"
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 	"net/http"
 	"strings"
 
@@ -20,7 +21,8 @@ import (
 )
 
 type permissionService struct {
-	access interfaces.PermissionAccess
+	access          interfaces.PermissionAccess
+	dataPermissions interfaces.DataPermissionsService
 }
 
 const (
@@ -34,7 +36,14 @@ func NewPermissionService(appSetting *common.AppSetting) interfaces.PermissionSe
 }
 
 func NewPropertyAccessService(appSetting *common.AppSetting) interfaces.PropertyAccessService {
-	return &permissionService{access: permissionaccess.NewPermissionAccess(appSetting)}
+	return &permissionService{access: permissionaccess.NewPermissionAccess(appSetting), dataPermissions: NewDataPermissionsService(appSetting)}
+}
+
+func (ps *permissionService) ResolveDataPermissions(ctx context.Context, items []interfaces.DataPermissionsRequestItem, expected string) (interfaces.DataPermissionsResponse, error) {
+	if ps.dataPermissions == nil {
+		return interfaces.DataPermissionsResponse{}, permissionUnavailable(ctx, fmt.Errorf("combined authorization unavailable"))
+	}
+	return ps.dataPermissions.ResolveDataPermissions(ctx, items, expected)
 }
 
 func NewRowFilterService(appSetting *common.AppSetting) interfaces.RowFilterService {
@@ -110,6 +119,9 @@ func validateRowFilterResponse(request []string, entries []interfaces.RowFilterD
 }
 
 func validateRowFilterPredicate(predicate interfaces.RowFilterPredicate, depth int) error {
+	if predicate.Relation != nil && predicate.Kind != relationfilter.Operation {
+		return fmt.Errorf("row-filter predicate carries unexpected relation membership")
+	}
 	if depth > 8 {
 		return fmt.Errorf("row-filter predicate exceeds maximum depth")
 	}
@@ -117,6 +129,13 @@ func validateRowFilterPredicate(predicate interfaces.RowFilterPredicate, depth i
 	case "true", "false":
 		if predicate.Property != "" || len(predicate.Values) != 0 || len(predicate.Predicates) != 0 {
 			return fmt.Errorf("row-filter constant predicate has fields")
+		}
+	case relationfilter.Operation:
+		if predicate.Relation == nil || strings.TrimSpace(predicate.Property) == "" || len(predicate.Values) != 0 || len(predicate.Predicates) != 0 {
+			return fmt.Errorf("row-filter relation membership is malformed")
+		}
+		if _, err := relationfilter.Normalize(*predicate.Relation); err != nil {
+			return err
 		}
 	case "in", "not_in":
 		if strings.TrimSpace(predicate.Property) == "" || len(predicate.Values) == 0 || len(predicate.Predicates) != 0 {

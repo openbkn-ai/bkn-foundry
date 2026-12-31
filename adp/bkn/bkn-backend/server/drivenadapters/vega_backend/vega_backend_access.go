@@ -101,15 +101,26 @@ func (vba *vegaBackendAccess) GetCatalogByID(ctx context.Context, id string) (*i
 	span.SetAttributes(attr.Key("catalog_id").String(id))
 	httpURL := vba.baseUrl + "/catalogs/" + url.PathEscape(id)
 	traceRequest(span, http.MethodGet, httpURL)
-	var found struct {
+	var payload struct {
+		interfaces.Catalog
 		Entries []*interfaces.Catalog `json:"entries"`
 	}
-	if _, err := vba.call(ctx, span, "GetCatalogByID", false, func(headers map[string]string) (int, []byte, error) {
+	status, err := vba.call(ctx, span, "GetCatalogByID", false, func(headers map[string]string) (int, []byte, error) {
 		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, nil, headers)
-	}, &found, http.StatusOK, http.StatusNotFound); err != nil || len(found.Entries) == 0 {
+	}, &payload, http.StatusOK, http.StatusNotFound)
+	if err != nil || status == http.StatusNotFound {
 		return nil, err
 	}
-	return found.Entries[0], nil
+	for _, catalog := range payload.Entries {
+		if catalog != nil && catalog.ID == id {
+			return catalog, nil
+		}
+	}
+	// Older internal implementations returned the single catalog directly.
+	if payload.ID == id {
+		return &payload.Catalog, nil
+	}
+	return nil, nil
 }
 
 func (vba *vegaBackendAccess) CreateCatalog(ctx context.Context, req *interfaces.CatalogRequest) (*interfaces.Catalog, error) {

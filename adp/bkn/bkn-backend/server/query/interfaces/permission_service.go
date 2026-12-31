@@ -4,7 +4,10 @@
 
 package interfaces
 
-import "context"
+import (
+	"context"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
+)
 
 const (
 	PermissionResourceTypeKnowledgeNetwork = "knowledge_network"
@@ -129,10 +132,11 @@ type RowFilterValue struct {
 }
 
 type RowFilterPredicate struct {
-	Kind       string               `json:"kind"`
-	Property   string               `json:"property,omitempty"`
-	Values     []RowFilterValue     `json:"values,omitempty"`
-	Predicates []RowFilterPredicate `json:"predicates,omitempty"`
+	Kind       string                 `json:"kind"`
+	Property   string                 `json:"property,omitempty"`
+	Values     []RowFilterValue       `json:"values,omitempty"`
+	Predicates []RowFilterPredicate   `json:"predicates,omitempty"`
+	Relation   *relationfilter.Filter `json:"relation,omitempty"`
 }
 
 type RowFiltersRequest struct {

@@ -300,6 +300,10 @@ func (rds *resourceDataService) queryCatalogPage(ctx context.Context, res *inter
 		defer release()
 	}
 
+	ctx, err = rds.authorizeRelationFilters(ctx, res, catalog, params)
+	if err != nil {
+		return nil, err
+	}
 	// 已打开的索引快照保存了首屏解析后的查询。
 	if cursor == nil || cursor.ReadSession == nil || (!readsFromLocalIndex && res.Category != interfaces.ResourceCategoryIndex) {
 		params, err = rds.prepareQueryParams(ctx, res, params, ignoreLocalIndex)
@@ -631,6 +635,9 @@ func (rds *resourceDataService) QueryByID(ctx context.Context, resourceID string
 	if warning != "" {
 		otellog.LogWarn(ctx, "Query hit deprecated resource: "+warning)
 	}
+	if err := configureRelationQuery(ctx, res, params); err != nil {
+		return nil, category, err
+	}
 	if err := ValidateResourceDataRequest(ctx, params, res); err != nil {
 		return nil, category, err
 	}
@@ -662,6 +669,9 @@ func invalidateResourceDataContinuation(ctx context.Context, resourceID string, 
 
 func (rds *resourceDataService) executeQueryWithPaging(ctx context.Context, res *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+	if err := configureRelationQuery(ctx, res, params); err != nil {
+		return nil, err
+	}
 	result, err := rds.queryWithPaging(ctx, res, params)
 	if err == nil {
 		// 索引和 Dataset 可能返回已解码的字符串，逻辑视图由扩展处理实际查询通道。

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/authz"
 	"gorm.io/gorm"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/directory"
@@ -41,7 +42,14 @@ func resolveObjectGrantAuditName(
 	if err != nil {
 		return "", fmt.Errorf("%w: resolve %s %s: %v", errAuditSnapshotUnavailable, resourceType, resourceID, err)
 	}
-	name := auditObjectGrantName(resolveCtx, db, dir, accessorID, resource.Name)
+	var name string
+	if id, _, ok := authz.ParseDepartmentAccessorID(accessorID); ok {
+		if department := auditSubjectName(resolveCtx, db, dir, "department", id); department != "" {
+			name = fmt.Sprintf("%s · authorization for %s", department, resource.Name)
+		}
+	} else {
+		name = auditObjectGrantName(resolveCtx, db, dir, accessorID, resource.Name)
+	}
 	if name == "" {
 		return "", fmt.Errorf("%w: accessor %s has no display name", errAuditSnapshotUnavailable, accessorID)
 	}

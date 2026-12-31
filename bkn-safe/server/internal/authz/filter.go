@@ -6,12 +6,13 @@ package authz
 
 import (
 	"context"
+
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
 	"slices"
 	"strings"
 
 	"github.com/casbin/casbin/v3/util"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/authzresource"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/permobject"
@@ -308,12 +309,18 @@ type grantRow struct {
 // the (few) wildcard patterns are walked per resource, which keeps a list page
 // linear in resources rather than resources x policies.
 type grantIndex struct {
-	primarySubjectKind string                    // empty retains the existing user explanation contract
-	explanationRecords map[string][]PolicyRecord // request-local, keyed by concrete resource
-	exact              map[string][]grantRow     // object key -> rules
-	wildcard           []grantRow
-	subjects           []string
-	superAdmin         bool
+	primarySubjectKind  string                    // empty retains the existing user explanation contract
+	explanationRecords  map[string][]PolicyRecord // request-local, keyed by concrete resource
+	exact               map[string][]grantRow     // object key -> rules
+	wildcard            []grantRow
+	subjects            []string
+	superAdmin          bool
+	departmentLoaded    bool
+	departmentSubjects  []string
+	departmentGrants    []grantRow
+	automaticLoaded     bool
+	automaticLoadedRefs map[string]bool
+	automaticGrants     []datapolicy.BaseGrant
 }
 
 // requiresCandidateFilter reports whether a wildcard allow can authorize
@@ -366,7 +373,7 @@ func (en *Enforcer) grantIndex(accessorID string) (*grantIndex, error) {
 		if err != nil {
 			return nil, err
 		}
-		edition := entitlement.Current()
+		edition := en.DecisionEdition()
 		rows = append(activePolicyRowsForEdition(rows, edition), activePolicyRowsForEdition(public, edition)...)
 	}
 	idx := newGrantIndex(rows, superAdmin)
@@ -385,6 +392,9 @@ func newGrantIndex(rows [][]string, superAdmin bool) *grantIndex {
 	idx := &grantIndex{exact: make(map[string][]grantRow, len(rows)), superAdmin: superAdmin}
 	for _, row := range rows {
 		if len(row) < 4 {
+			continue
+		}
+		if _, _, reserved := ParseDepartmentAccessorID(row[0]); reserved {
 			continue
 		}
 		object, act, effect := row[1], row[2], row[3]
@@ -505,6 +515,11 @@ func (en *Enforcer) localDecisions(ctx context.Context, accessorID string, idx *
 // localRules is localDecisions before the edition gate.
 func (en *Enforcer) localRules(ctx context.Context, accessorID string, idx *grantIndex,
 	r ResourceRef, ops []string) (map[string]Evaluation, error) {
+	if r.Type == "object_type" {
+		if err := en.loadAutomaticBase(ctx, accessorID, idx, []string{r.ID}); err != nil {
+			return nil, err
+		}
+	}
 	parts := idx.localParts(r, ops)
 	if idx.superAdmin || !permobject.Available() {
 		return mergeLocalParts(parts, ops), nil

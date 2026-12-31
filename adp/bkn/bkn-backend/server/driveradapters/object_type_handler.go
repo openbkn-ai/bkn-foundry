@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,7 @@ import (
 	attr "go.opentelemetry.io/otel/attribute"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/maskrule"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/visitor"
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
@@ -523,6 +525,92 @@ func (r *restHandler) UpdateObjectType(c *gin.Context, visitor hydra.Visitor) {
 	logger.Debug("Handler UpdateObjectType Success")
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
 	rest.ReplyOK(c, http.StatusNoContent, nil)
+}
+
+// DataPropertyMaskRule exposes only the rule to object editors. The read projection
+// may omit the field and must never be used as a replacement definition.
+func (r *restHandler) DataPropertyMaskRule(c *gin.Context) {
+	ctx, span := oteltrace.StartServerSpan(c)
+	defer span.End()
+	visitor, err := r.verifyOAuth(ctx, c)
+	if err != nil {
+		return
+	}
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)})
+	knID, otID, name := c.Param("kn_id"), c.Param("ot_id"), c.Param("property_names")
+	var branch string
+	var ok bool
+	if c.Request.Method == http.MethodGet {
+		otID = c.Param("ot_ids")
+		branch, ok = r.readBranch(&ctx, c, knID)
+	} else {
+		branch, ok = r.writeBranch(&ctx, c, knID)
+	}
+	if !ok {
+		return
+	}
+	objects, err := r.ots.GetObjectTypesByIDs(ctx, nil, knID, branch, []string{otID})
+	if err != nil {
+		rest.ReplyError(c, err.(*httperrors.HTTPError))
+		return
+	}
+	if len(objects) != 1 || !slices.Contains(objects[0].Operations, interfaces.OPERATION_TYPE_MODIFY) {
+		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden))
+		return
+	}
+	if c.Request.Method == http.MethodGet {
+		property := findMaskProperty(objects[0], name)
+		if property == nil {
+			rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusNotFound, berrors.BknBackend_ObjectType_ObjectTypeNotFound))
+			return
+		}
+		if !replyWithRevisions(ctx, c, interfaces.RevisionKindObjectType, knID, branch, objects) {
+			return
+		}
+		rest.ReplyOK(c, http.StatusOK, gin.H{"type": property.Type, "mask_rule": property.MaskRule, "revision": objects[0].Revision})
+		return
+	}
+
+	// The editor read includes derived metadata. Only the stored definition is writable.
+	object, err := r.ots.GetObjectTypeByID(ctx, nil, knID, branch, otID)
+	if err != nil {
+		rest.ReplyError(c, err.(*httperrors.HTTPError))
+		return
+	}
+	property := findMaskProperty(object, name)
+	if property == nil {
+		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusNotFound, berrors.BknBackend_ObjectType_ObjectTypeNotFound))
+		return
+	}
+	var body struct {
+		Type     string          `json:"type"`
+		MaskRule json.RawMessage `json:"mask_rule"`
+	}
+	var rule *maskrule.Rule
+	if c.ShouldBindJSON(&body) != nil || body.Type != property.Type || json.Unmarshal(body.MaskRule, &rule) != nil {
+		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter))
+		return
+	}
+	if err := maskrule.Validate(property.Type, rule); err != nil {
+		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(err.Error()))
+		return
+	}
+	updated := *property
+	updated.MaskRule = rule
+	if err := r.ots.UpdateDataProperties(ctx, object, []*interfaces.DataProperty{&updated}, true); err != nil {
+		rest.ReplyError(c, err.(*httperrors.HTTPError))
+		return
+	}
+	rest.ReplyOK(c, http.StatusNoContent, nil)
+}
+
+func findMaskProperty(object *interfaces.ObjectType, name string) *interfaces.DataProperty {
+	for _, property := range object.DataProperties {
+		if property.Name == name {
+			return property
+		}
+	}
+	return nil
 }
 
 // Update object type data properties.

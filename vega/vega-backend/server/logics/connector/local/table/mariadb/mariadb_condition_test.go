@@ -991,3 +991,24 @@ func TestSqlResourceColumn(t *testing.T) {
 	assert.Empty(t, sql)
 	assert.Nil(t, args)
 }
+
+func TestRelationMembershipSQL(t *testing.T) {
+	identity := &interfaces.Property{Name: "dept", Type: interfaces.DataType_String}
+	key := &interfaces.Property{Name: "customer_id", Type: interfaces.DataType_Integer}
+	dept := &interfaces.Resource{SourceIdentifier: "department_mapping", SchemaDefinition: []*interfaces.Property{identity, key}}
+	scope := interfaces.RelationFilter{TargetResourceID: "customer", InputType: "string", Values: []string{"d'1"}, Stages: []interfaces.RelationFilterStage{{ResourceID: "dept", FilterField: "dept", OutputField: "customer_id"}}}
+	cfg := &interfaces.FilterCondCfg{Field: key.Name, Operation: filter_condition.OperationRelationIn, Value: scope}
+	fields := map[string]*interfaces.Property{key.Name: key}
+	_, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
+	require.Error(t, err)
+	ctx := filter_condition.WithRelationResources(t.Context(), "customer", map[string]*interfaces.Resource{"dept": dept})
+	condition, err := filter_condition.NewFilterCondition(ctx, cfg, fields)
+	require.NoError(t, err)
+	sql, args := toSQL(t, &MariaDBConnector{}, condition)
+	require.Contains(t, sql, " IN (SELECT ")
+	require.Contains(t, sql, "department_mapping")
+	require.Contains(t, sql, "permission_stage_0")
+	require.Contains(t, sql, "?")
+	require.NotContains(t, sql, "d'1")
+	require.Equal(t, []any{"d'1"}, args)
+}

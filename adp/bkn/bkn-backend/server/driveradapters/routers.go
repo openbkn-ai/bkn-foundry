@@ -202,6 +202,8 @@ func (r *restHandler) register(c *gin.Engine, professional bool) {
 	apiV1.DELETE("/knowledge-networks/:kn_id/object-types/:ot_ids", r.DeleteObjectTypes) // The path uses the plural parameter name but accepts one ID only.
 	apiV1.PUT("/knowledge-networks/:kn_id/object-types/:ot_id", r.verifyJsonContentType(), r.UpdateObjectTypeByEx)
 	apiV1.PUT("/knowledge-networks/:kn_id/object-types/:ot_id/data_properties/:property_names", r.verifyJsonContentType(), r.UpdateDataProperties)
+	apiV1.GET("/knowledge-networks/:kn_id/object-types/:ot_ids/data_properties/:property_names/mask-rule", r.DataPropertyMaskRule)
+	apiV1.PUT("/knowledge-networks/:kn_id/object-types/:ot_id/data_properties/:property_names/mask-rule", r.verifyJsonContentType(), r.DataPropertyMaskRule)
 	apiV1.GET("/knowledge-networks/:kn_id/object-types", r.ListObjectTypesByEx) // The path uses the plural parameter name but accepts one ID only.
 	apiV1.GET("/knowledge-networks/:kn_id/object-types/:ot_ids/sample-data", r.GetObjectTypeSampleDataByEx)
 	apiV1.GET("/knowledge-networks/:kn_id/object-types/:ot_ids/mapping-schema", r.GetObjectTypeMappingSchema)
@@ -270,7 +272,9 @@ func (r *restHandler) register(c *gin.Engine, professional bool) {
 	apiV1.POST("/bkns/diff/object-data-stats", r.verifyJsonContentType(), r.ObjectDataStatsByEx)
 
 	apiInV1 := c.Group("/api/bkn-backend/in/v1")
-	apiInV1.Use(rest.PrivateNoCacheMiddleware(), confirmClearDeclarations(), r.consistentReads(), r.finishDirectWrites())
+	apiInV1.Use(rest.PrivateNoCacheMiddleware())
+	apiInV1.POST("/data-permission-relations", r.verifyJsonContentType(), r.ResolveDataPermissionRelations)
+	apiInV1.Use(confirmClearDeclarations(), r.consistentReads(), r.finishDirectWrites())
 	apiInV1.GET("/trace/projection/knowledge-networks/:kn_id", r.GetKNByProjectionGrant)
 	apiInV1.GET("/knowledge-networks/:kn_id/proxy-account", r.GetKNProxy)
 	apiInV1.POST("/knowledge-networks/:kn_id/proxy-account/resolve", r.verifyJsonContentType(), r.ResolveKNProxyBinding)

@@ -554,6 +554,10 @@ func registerDeptAdmin(g *gin.RouterGroup, dir *directory.Service, e *authz.Enfo
 	// child departments or member users.
 	g.DELETE("/departments/:id", RequirePermission(e, "admin-dept", "delete"), func(c *gin.Context) {
 		err := dir.DeleteDepartment(c.Request.Context(), c.Param("id"))
+		if errors.Is(err, identity.ErrExternalIdentity) {
+			writeDepartmentValidationError(c, err)
+			return
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			replyPublicError(c, http.StatusNotFound)
 			return
@@ -581,6 +585,10 @@ func registerDeptAdmin(g *gin.RouterGroup, dir *directory.Service, e *authz.Enfo
 			return
 		}
 		err := dir.AddDepartmentMembers(c.Request.Context(), c.Param("id"), req.UserIDs)
+		if errors.Is(err, identity.ErrExternalIdentity) {
+			writeDepartmentValidationError(c, err)
+			return
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			replyPublicError(c, http.StatusNotFound)
 			return
@@ -606,6 +614,10 @@ func registerDeptAdmin(g *gin.RouterGroup, dir *directory.Service, e *authz.Enfo
 			return
 		}
 		err := dir.RemoveDepartmentMembers(c.Request.Context(), c.Param("id"), req.UserIDs)
+		if errors.Is(err, identity.ErrExternalIdentity) {
+			writeDepartmentValidationError(c, err)
+			return
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			replyPublicError(c, http.StatusNotFound)
 			return

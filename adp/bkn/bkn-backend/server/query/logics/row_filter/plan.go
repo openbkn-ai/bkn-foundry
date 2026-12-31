@@ -9,6 +9,7 @@ package row_filter
 
 import (
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 	"strings"
 
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/condition"
@@ -18,6 +19,9 @@ import (
 
 func Compile(predicate interfaces.RowFilterPredicate,
 	objectType interfaces.ObjectType) (*cond.CondCfg, []string, bool, error) {
+	if HasRelation(predicate) && !relationTargetsMatch(predicate, objectType) {
+		return nil, nil, false, fmt.Errorf("relation membership target resource changed")
+	}
 	properties := make(map[string]cond.DataProperty, len(objectType.DataProperties))
 	for _, property := range objectType.DataProperties {
 		properties[property.Name] = property
@@ -36,7 +40,24 @@ func Compile(predicate interfaces.RowFilterPredicate,
 
 func compilePredicate(predicate interfaces.RowFilterPredicate,
 	properties map[string]cond.DataProperty, fields map[string]struct{}) (*cond.CondCfg, bool, error) {
+	if predicate.Relation != nil && predicate.Kind != relationfilter.Operation {
+		return nil, false, fmt.Errorf("unexpected relation membership")
+	}
 	switch predicate.Kind {
+	case relationfilter.Operation:
+		property, exists := properties[predicate.Property]
+		if !exists || predicate.Relation == nil {
+			return nil, false, fmt.Errorf("invalid relation membership field")
+		}
+		if _, ok := ExactFilterValueType(property); !ok {
+			return nil, false, fmt.Errorf("relation membership target must be exactly filterable")
+		}
+		scope, err := relationfilter.Normalize(*predicate.Relation)
+		if err != nil {
+			return nil, false, err
+		}
+		fields[property.Name] = struct{}{}
+		return &cond.CondCfg{Name: property.Name, Operation: relationfilter.Operation, TrustedRelation: &scope}, false, nil
 	case "true":
 		return nil, false, nil
 	case "false":
@@ -219,4 +240,28 @@ func And(user, row *cond.CondCfg) *cond.CondCfg {
 		return user
 	}
 	return &cond.CondCfg{Operation: cond.OperationAnd, SubConds: []*cond.CondCfg{user, row}}
+}
+
+func HasRelation(predicate interfaces.RowFilterPredicate) bool {
+	if predicate.Kind == relationfilter.Operation {
+		return true
+	}
+	for _, child := range predicate.Predicates {
+		if HasRelation(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func relationTargetsMatch(predicate interfaces.RowFilterPredicate, objectType interfaces.ObjectType) bool {
+	if predicate.Kind == relationfilter.Operation {
+		return predicate.Relation != nil && objectType.DataSource != nil && objectType.DataSource.ID == predicate.Relation.TargetResourceID
+	}
+	for _, child := range predicate.Predicates {
+		if !relationTargetsMatch(child, objectType) {
+			return false
+		}
+	}
+	return true
 }

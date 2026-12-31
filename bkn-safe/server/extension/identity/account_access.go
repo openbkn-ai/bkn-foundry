@@ -5,6 +5,7 @@ package identity
 
 import (
 	"encoding/json"
+	"github.com/openbkn-ai/licverify"
 	"time"
 
 	"gorm.io/gorm"
@@ -30,6 +31,21 @@ func AccountAccess(db *gorm.DB, userID string) (bool, error) {
 	policy := InstalledAccountPolicy(db)
 	if policy == nil {
 		return true, nil
+	}
+	return policy.AllowsAccount(db, userID)
+}
+
+// AccountAccessAtEdition lets a combined authorization decision use the same
+// licence snapshot for account validity and policy evaluation.
+func AccountAccessAtEdition(db *gorm.DB, userID string, edition licverify.Edition) (bool, error) {
+	policy := InstalledAccountPolicy(db)
+	if policy == nil {
+		return true, nil
+	}
+	if pinned, ok := policy.(interface {
+		AllowsAccountAtEdition(*gorm.DB, string, licverify.Edition) (bool, error)
+	}); ok {
+		return pinned.AllowsAccountAtEdition(db, userID, edition)
 	}
 	return policy.AllowsAccount(db, userID)
 }

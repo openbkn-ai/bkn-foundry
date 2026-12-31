@@ -13,7 +13,13 @@ object-grants list contract.
 }
 ```
 
-Subjects may be active users or existing roles. Candidates must be concrete
+Users and roles receive effective operation decisions. A department request
+accepts only object types in the named network and returns direct configuration
+for that department. Its `department_grants` distinguish direct members from
+members of descendant departments using `include_descendants`. It has no
+member-level decisions and rejects `include_sources`.
+
+Candidates must be concrete
 knowledge_network, object_type, relation_type, action_type or metric resources
 within the named network. Domain services remain responsible for enumerating
 resources and pagination; send only the current page (maximum 100 candidates).
@@ -37,11 +43,14 @@ creation-check contracts are unchanged.
 
 An entitled EE assembly adds `configuration_summary` to object-type entries:
 `row_policies`, `row_conditions`, `field_rules`, `masked_rules`, `hidden_rules`.
-These count active direct and role-inherited configuration records, not the
-final number of visible or restricted fields. Complete row predicates and
-effective field levels remain on their detail endpoints. EE owns both stores;
-Core never reads EE tables. The whole page uses two configuration queries.
-Unavailable capabilities omit summaries rather than returning false zeros.
+These counters cover fixed conditions and field grants. The separate
+`automatic` array lists applicable published rules with source identity,
+membership scope, row scope and column counts. A department receives only its
+own bindings. Send `include_configuration: true` for one object to include
+row groups, relation paths and configured column levels. The page summary and
+configuration details do not execute business queries. The field endpoint
+returns the effective levels and their origins. Unavailable capabilities omit
+summaries.
 
 Source detail responses include `subjects` (ID to display name) and
 `source_targets` (grant ID to subject/resource management target). Targets have

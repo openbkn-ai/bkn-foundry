@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 	"maps"
 	"net/http"
 	"reflect"
@@ -1349,5 +1350,29 @@ func TestQueryOnRunningVersionFallsBackToProxy(t *testing.T) {
 	}
 	if vega.proxyRequest == nil {
 		t.Fatal("want the statement run again under the proxy")
+	}
+}
+
+func TestNativeRelationMembershipIsFilteredBeforeOuterJoin(t *testing.T) {
+	order := objectType("ot_order", "Order", resource("res_order", "orders"), dataProperty("id", "f_id"), dataProperty("region", "f_region"))
+	scope := relationfilter.Filter{TargetResourceID: "res_order", InputType: "string", Values: []string{"department"}, Stages: []relationfilter.Stage{{ObjectTypeID: "ot_department", ResourceID: "res_department", FilterField: "department_id", OutputField: "region_id"}}}
+	other := "other"
+	predicate := interfaces.RowFilterPredicate{Kind: "or", Predicates: []interfaces.RowFilterPredicate{
+		{Kind: relationfilter.Operation, Property: "region", Relation: &scope},
+		{Kind: "in", Property: "region", Values: []interfaces.RowFilterValue{{Type: "string", String: &other}}},
+	}}
+	compiled, err := compileRowFilterPredicate(predicate, 0, order, &Schema{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := &Plan{Tables: []PlanTable{{Alias: "t0", ObjectTypeID: order.OTID, ResourceID: "res_order", PermissionFilter: compiled}}}
+	g := &generator{dialect: DialectMySQL, plan: plan}
+	sql := g.table(0)
+	if g.err != nil || !strings.Contains(sql, "LEFT JOIN (SELECT DISTINCT") || !strings.Contains(sql, "{{res_department}}") || !strings.Contains(sql, "IS NOT NULL OR") {
+		t.Fatalf("invalid filtered resource %s: %v", sql, g.err)
+	}
+	bindings := proxyBindings(plan)
+	if len(bindings) != 2 || bindings[1].ChildID != "ot_department" || bindings[1].TargetID != "res_department" {
+		t.Fatalf("relationship resource must be covered by proxy binding: %+v", bindings)
 	}
 }

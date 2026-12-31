@@ -42,7 +42,8 @@ func registerAuthz(r *gin.Engine, e *authz.Enforcer, db *gorm.DB, dir *directory
 	g := r.Group("/api/safe/v1/authz")
 	registerAuthorizationRegistry(g, e.Registry())
 	registerPropertyLevels(g, e, db)
-	registerRowFilter(g, e, dir)
+	registerRowFilter(g, e, dir, db)
+	registerDataPermissions(g, e)
 	// Policy and hierarchy writes are internal consequences of a caller's
 	// business operation. This tokenless face has no authenticated user actor,
 	// so it must not emit a second, anonymous audit fact. The initiating
@@ -917,11 +918,16 @@ func registerRoles(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB) {
 			serverError(c, err)
 			return
 		}
-		out := make([]gin.H, 0, len(roles))
 		ids := make([]string, 0, len(roles))
 		for _, role := range roles {
 			ids = append(ids, role.ID)
 		}
+		sources, err := identity.RoleSources(db.WithContext(c.Request.Context()), ids)
+		if err != nil {
+			serverError(c, err)
+			return
+		}
+		out := make([]gin.H, 0, len(roles))
 		managed, err := identity.ManagedRoles(db.WithContext(c.Request.Context()), ids)
 		if err != nil {
 			serverError(c, err)
@@ -930,6 +936,10 @@ func registerRoles(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB) {
 		for _, r := range roles {
 			body := roleJSON(r)
 			body["identity_managed"] = managed[r.ID]
+			body["identity_source"] = "local"
+			if source := sources[r.ID]; source != "" {
+				body["identity_source"] = source
+			}
 			out = append(out, body)
 		}
 		c.JSON(http.StatusOK, gin.H{"roles": out})
@@ -1095,15 +1105,24 @@ func accessorExists(c *gin.Context, db *gorm.DB, id string) (bool, error) {
 // department and group subjects are valid policy holders, but they are not
 // request actors and must not be accepted by decision endpoints as users.
 func activeAccount(c *gin.Context, db *gorm.DB, id string) (bool, error) {
+	return activeAccountContext(c.Request.Context(), db, id)
+}
+
+func activeAccountContext(ctx context.Context, db *gorm.DB, id string) (bool, error) {
+	enabled, err := enabledAccount(ctx, db, id)
+	if err != nil || !enabled {
+		return enabled, err
+	}
+	return identity.AccountAccess(db.WithContext(ctx), id)
+}
+
+func enabledAccount(ctx context.Context, db *gorm.DB, id string) (bool, error) {
 	var count int64
-	if err := db.WithContext(c.Request.Context()).Model(&model.User{}).
+	if err := db.WithContext(ctx).Model(&model.User{}).
 		Where("id = ? AND enabled = ?", id, true).Count(&count).Error; err != nil {
 		return false, err
 	}
-	if count == 0 {
-		return false, nil
-	}
-	return identity.AccountAccess(db.WithContext(c.Request.Context()), id)
+	return count > 0, nil
 }
 
 func uniqueStrings(values []string) []string {

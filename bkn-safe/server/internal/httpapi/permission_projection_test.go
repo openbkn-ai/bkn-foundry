@@ -259,3 +259,41 @@ func TestPermissionProjectionInputLimits(t *testing.T) {
 		t.Fatalf("wildcard = %d", w.Code)
 	}
 }
+
+func TestPermissionProjectionDepartmentScopes(t *testing.T) {
+	r, en, db, _ := newAdminServer(t)
+	if err := db.Create(&model.Department{ID: "dept", Name: "Sales", Type: "dept"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, descendants := range []bool{false, true} {
+		op := "view_detail"
+		if descendants {
+			op = "modify"
+		}
+		if err := en.GrantObjectPermission(authz.DepartmentAccessorID("dept", descendants), "object_type", "kn/orders", op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := map[string]any{"subject": map[string]string{"type": "department", "id": "dept"}, "network_id": "kn", "resources": []authz.ResourceRef{{Type: "object_type", ID: "kn/orders"}}}
+	const path = "/api/safe/v1/admin/permission-projection"
+	response := adminReq(t, r, http.MethodPost, path, body)
+	var wire struct {
+		Entries []struct {
+			Grants []struct {
+				Descendants bool     `json:"include_descendants"`
+				Operations  []string `json:"operations"`
+			} `json:"department_grants"`
+		} `json:"entries"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &wire) != nil || len(wire.Entries) != 1 {
+		t.Fatal(response.Code, response.Body.String())
+	}
+	grants := wire.Entries[0].Grants
+	if len(grants) != 2 || grants[0].Descendants || !grants[1].Descendants || len(grants[0].Operations) != 1 || grants[0].Operations[0] != "view_detail" || len(grants[1].Operations) != 1 || grants[1].Operations[0] != "modify" {
+		t.Fatalf("unexpected scope grants: %+v", grants)
+	}
+	body["resources"] = []authz.ResourceRef{{Type: "object_type", ID: "other/orders"}}
+	if response := adminReq(t, r, http.MethodPost, path, body); response.Code != http.StatusBadRequest {
+		t.Fatal(response.Code, response.Body.String())
+	}
+}

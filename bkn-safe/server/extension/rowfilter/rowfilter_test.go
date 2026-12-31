@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 )
 
 type fakeResolver struct {
@@ -307,5 +308,16 @@ func TestRegisterRejectsNonEnterpriseMinimum(t *testing.T) {
 			}()
 			Register(edition, &fakeResolver{})
 		})
+	}
+}
+
+func TestNormalizeRelationMembership(t *testing.T) {
+	scope := relationfilter.Filter{TargetResourceID: "customers", InputType: "string", Values: []string{"b", "a", "a"}, Stages: []relationfilter.Stage{{ResourceID: "departments", FilterField: "dept", OutputField: "customer"}}}
+	plan, err := Normalize(Plan{Predicate: Predicate{Kind: PredicateRelationIn, Property: "customer_id", Relation: &scope}})
+	if err != nil || plan.Predicate.Relation == nil || len(plan.Predicate.Relation.Values) != 2 || plan.Predicate.Relation.Values[0] != "a" {
+		t.Fatalf("invalid normalized scope: %+v %v", plan, err)
+	}
+	if _, err := Normalize(Plan{Predicate: Predicate{Kind: PredicateTrue, Relation: &scope}}); err == nil {
+		t.Fatal("constant cannot carry a relationship")
 	}
 }

@@ -67,6 +67,8 @@ paths:
         is returned; when present it defaults to 50 (a value of 0 or less) and is capped at 500.
       parameters:
         - {name: accessor_id, in: query, schema: {type: string}}
+        - {name: accessor_type, in: query, schema: {type: string, enum: [user, department]}}
+        - {name: include_descendants, in: query, schema: {type: boolean, default: false}}
         - {name: resource_type, in: query, description: 'Alias `obj_type`.', schema: {type: string}}
         - {name: resource_id, in: query, description: 'Alias `obj_id`.', schema: {type: string}}
         - {name: search, in: query, schema: {type: string}}
@@ -251,12 +253,12 @@ paths:
         The caller must have a final `authorize` decision on the management
         root, a final view decision on the target resource, and every requested
         operation including its direct runtime requirements. The target may be
-        an enabled user or a custom role. Delegates may write deny on a
+        an enabled user, custom role or platform department for object types. Delegates may write deny on a
         knowledge network or its registered child resources. Delegates cannot
         write authorize, target the public accessor, or change admin, system,
         legacy, bundle, or another caller's owner-delegated source.
-        A delegated view deny that targets the caller or an inherited role
-        of the caller returns 403 with reason delegated_self_view_deny.
+        A delegated view deny targeting the caller, an inherited role or a
+        department scope containing the caller returns 403 with reason delegated_self_view_deny.
         Revoking the caller's later authority prevents new writes but leaves
         previously issued grants effective.
       requestBody:
@@ -326,7 +328,7 @@ paths:
           schema: {type: string}
       responses:
         '200':
-          description: At most 50 matching enabled users; an empty search returns the first page
+          description: At most 50 matching enabled users excluding application accounts. An empty search returns the first page.
           content:
             application/json:
               schema:
@@ -341,10 +343,42 @@ paths:
                       properties:
                         id: {type: string}
                         account: {type: string}
+                        account_type: {type: string}
                         name: {type: string}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {description: Missing or invalid bearer token}
         '403': {description: Caller cannot view or authorize the selected resource}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /me/grantable-departments:
+    get:
+      operationId: listGrantableDepartments
+      summary: List the platform department tree for one object type
+      description: Requires grant authority on the object type. Organization nodes are navigation only.
+      parameters:
+        - {name: resource_type, in: query, required: true, schema: {type: string, enum: [object_type]}}
+        - {name: resource_id, in: query, required: true, schema: {type: string, minLength: 1}}
+      responses:
+        '200':
+          description: Platform tree with only identity and hierarchy fields
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [departments]
+                properties:
+                  departments:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, type, parent_id]
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
+                        type: {type: string, enum: [org, dept, department]}
+                        parent_id: {type: string}
+        '400': {description: Missing or invalid object reference}
+        '403': {description: Caller lacks grant authority}
+        '413': {description: Platform tree exceeds 10000 entries}
         '500': {$ref: '#/components/responses/InternalError'}
   /me/grantable-roles:
     get:
@@ -434,7 +468,11 @@ components:
         stored source. A role target must be a custom role.
       properties:
         accessor_id: {type: string, minLength: 1}
-        accessor_type: {type: string, enum: [user, role], default: user}
+        accessor_type: {type: string, enum: [user, role, department], default: user}
+        include_descendants:
+          type: boolean
+          default: false
+          description: Only for platform department grants on object_type. False covers direct members. True also covers descendants. Each scope has independent operation records. Membership is resolved at decision time.
         resource: {$ref: '#/components/schemas/ResourceRef'}
         operations:
           type: array
@@ -477,6 +515,7 @@ components:
         created_by:
           type: string
           description: Authenticated actor that wrote this independently managed source. Unattributable direct grants migrated from official 0.1.4 use `migration` and are administrator-managed only.
+        created_at: {type: string, format: date-time}
         created_by_name:
           type: string
           description: Current grantor display name, optionally resolved by the authorized object-scoped `/me` read independently of grantees. Omitted for missing users and historical/system actors.
@@ -492,9 +531,11 @@ components:
         accessor_id: {type: string}
         accessor_type:
           type: string
-          enum: [user, role, public]
-          description: Subject kind returned by the object-scoped `/me` read. A missing user row is still `user`, so clients can render it as a deleted user; roles and the public subject must not be looked up through the user directory.
+          enum: [user, role, department, public]
+          description: Subject kind returned by the object-scoped `/me` read. A missing user row is still `user`, so clients can render it as a deleted user; roles, departments and the public subject must not be looked up through the user directory.
+        include_descendants: {type: boolean, description: Department scope when accessor_type is department.}
         accessor_account: {type: string}
+        accessor_account_type: {type: string, description: Account type for a resolved user grant.}
         accessor_name: {type: string}
         resource: {$ref: '#/components/schemas/ResourceRef'}
         bundle: {$ref: '#/components/schemas/CommunityBundle'}

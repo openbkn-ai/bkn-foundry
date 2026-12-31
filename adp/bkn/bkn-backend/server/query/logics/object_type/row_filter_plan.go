@@ -19,3 +19,7 @@ func compileRowFilter(predicate interfaces.RowFilterPredicate,
 func andRowFilterCondition(user, row *cond.CondCfg) *cond.CondCfg {
 	return rowfilter.And(user, row)
 }
+
+func hasRelationFilter(predicate interfaces.RowFilterPredicate) bool {
+	return rowfilter.HasRelation(predicate)
+}

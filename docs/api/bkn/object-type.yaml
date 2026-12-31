@@ -1632,6 +1632,47 @@ paths:
           type: string
         in: path
         required: true
+  /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ob_id}/data_properties/{property_names}/mask-rule:
+    parameters:
+      - { name: kn_id, in: path, required: true, schema: { type: string } }
+      - { name: ob_id, in: path, required: true, schema: { type: string } }
+      - { name: property_names, in: path, required: true, description: One data property name, schema: { type: string } }
+    get:
+      summary: Read one property's masking rule
+      description: Requires object type modify permission. Only the property type, rule and definition revision are returned.
+      responses:
+        "200":
+          description: The mask rule is null when no rule is configured.
+          headers:
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PropertyMask"
+        "403": { description: Object type modify permission required }
+        "404": { description: Object type or property not found }
+    put:
+      summary: Replace or clear one property's masking rule
+      description: Requires object type modify permission. The property type must match the stored type. Send an explicit null to clear the rule.
+      parameters:
+        - name: If-Match
+          in: header
+          description: Current definition ETag for versioned writes
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PropertyMask"
+      responses:
+        "204": { description: Rule updated }
+        "400": { description: Invalid or missing rule or mismatched property type }
+        "403": { description: Object type modify permission required }
+        "404": { description: Object type or property not found }
+        "412": { description: Definition revision changed }
+        "428": { description: Definition revision required }
   /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/validation:
     post:
       summary: Validate object types
@@ -1970,6 +2011,16 @@ components:
         timezone:
           description: IANA time zone a datetime value without an offset is read in.
           type: string
+    PropertyMask:
+      type: object
+      required: [type, mask_rule]
+      properties:
+        type: { type: string }
+        revision: { type: string, readOnly: true }
+        mask_rule:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/MaskRule"
     MaskRule:
       description: |
         Strongly typed Column Masking rule for a data property. String rules keep string output, round keeps JSON number

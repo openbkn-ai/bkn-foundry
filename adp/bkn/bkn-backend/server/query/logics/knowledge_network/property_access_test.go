@@ -55,7 +55,7 @@ func TestRelationMappingRequiresFullPropertiesOnBothSides(t *testing.T) {
 		}},
 	}}
 
-	err := service.requireFullRelationInputs(context.Background(), "kn-1", objectTypes, relationTypes)
+	_, err := service.requireFullRelationInputs(context.Background(), "kn-1", objectTypes, relationTypes)
 	httpError, ok := err.(*httperrors.HTTPError)
 	if !ok || httpError.HTTPCode != http.StatusBadRequest {
 		t.Fatalf("relation property access error = %#v", err)
@@ -89,7 +89,7 @@ func TestPathAccessHydratesSparseRequestObjectTypes(t *testing.T) {
 		}}},
 	}
 
-	if err := service.requireFullPathInputs(context.Background(), "kn-1", interfaces.MAIN_BRANCH,
+	if _, err := service.requireFullPathInputs(context.Background(), "kn-1", interfaces.MAIN_BRANCH,
 		[]interfaces.RelationTypePath{path}); err != nil {
 		t.Fatalf("sparse path object types were not hydrated: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestFilteredCrossJoinWildcardRequiresEveryPropertyToBeFull(t *testing.T) {
 		},
 	}}
 
-	err := service.requireFullRelationInputs(context.Background(), "kn-1", objectTypes, relationTypes)
+	_, err := service.requireFullRelationInputs(context.Background(), "kn-1", objectTypes, relationTypes)
 	httpError, ok := err.(*httperrors.HTTPError)
 	if !ok || httpError.HTTPCode != http.StatusBadRequest {
 		t.Fatalf("filtered cross join property access error = %#v", err)

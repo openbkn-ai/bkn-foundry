@@ -85,6 +85,12 @@ func (c *PostgresqlConnector) convertFilterConditionWithOpr(condition interfaces
 		return c.convertFilterConditionLt(condition)
 	case filter_condition.OperationLte, filter_condition.OperationLte2:
 		return c.convertFilterConditionLte(condition)
+	case filter_condition.OperationRelationIn:
+		relation, ok := condition.(*filter_condition.RelationInCond)
+		if !ok {
+			return nil, fmt.Errorf("invalid relation membership condition")
+		}
+		return relation.SQL()
 	case filter_condition.OperationIn:
 		return c.convertFilterConditionIn(condition)
 	case filter_condition.OperationNotIn:

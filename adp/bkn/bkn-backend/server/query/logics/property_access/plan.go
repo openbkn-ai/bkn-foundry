@@ -23,6 +23,7 @@ import (
 // relation, metric, and logical-property query exits.
 type Plan struct {
 	decisions map[string]map[string]interfaces.PropertyAccessDecision
+	Snapshot  *interfaces.DataPermissionSnapshot
 }
 
 // Build resolves one immutable permission snapshot for all supplied object
@@ -50,15 +51,38 @@ func Build(ctx context.Context, resolver interfaces.PropertyAccessService,
 			items = append(items, interfaces.PropertyLevelsRequestItem{ObjectTypeRef: ref, Properties: names})
 		}
 	}
+	combined, _ := resolver.(interfaces.DataPermissionsService)
+	snapshot, err := interfaces.ResolveDataPermissionSnapshot(ctx, combined, objectTypes)
+	if err != nil {
+		return nil, err
+	}
+	plan.Snapshot = snapshot
 	if len(items) == 0 {
 		return plan, nil
 	}
 	if resolver == nil {
 		return nil, decisionUnavailable(ctx, fmt.Errorf("property access resolver is not configured"))
 	}
-	entries, err := resolver.ResolvePropertyLevels(ctx, items)
-	if err != nil {
-		return nil, err
+	var entries []interfaces.PropertyLevelsDecisionEntry
+	if snapshot != nil {
+		seen := map[string]bool{}
+		for _, object := range objectTypes {
+			ref := ObjectTypeRef(object.KNID, object.OTID)
+			if seen[ref] || len(object.DataProperties) == 0 {
+				continue
+			}
+			seen[ref] = true
+			entry, err := snapshot.ObjectDecision(ctx, object)
+			if err != nil {
+				return nil, decisionUnavailable(ctx, err)
+			}
+			entries = append(entries, interfaces.PropertyLevelsDecisionEntry{ObjectTypeRef: ref, Properties: entry.Properties})
+		}
+	} else {
+		entries, err = resolver.ResolvePropertyLevels(ctx, items)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(entries) != len(items) {
 		return nil, decisionUnavailable(ctx, fmt.Errorf("property-level response shape mismatch"))

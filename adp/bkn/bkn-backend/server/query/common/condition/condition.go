@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
@@ -60,6 +61,7 @@ func NewCondition(ctx context.Context, cfg *CondCfg, fieldScope uint8, fieldsMap
 	if cfg == nil {
 		return nil, nil
 	}
+
 	cfg = PromoteLegacyLeafWithSubConds(cfg)
 	switch cfg.Operation {
 	case OperationAnd:
@@ -225,6 +227,13 @@ func RewriteCondition(ctx context.Context, cfg *CondCfg, fieldsMap map[string]*D
 
 	if cfg == nil {
 		return nil, nil
+	}
+	if cfg.Operation == relationfilter.Operation {
+		field := fieldsMap[cfg.Name]
+		if cfg.TrustedRelation == nil || field == nil || field.MappedField.Name == "" || len(cfg.SubConds) != 0 {
+			return nil, fmt.Errorf("relation membership requires a trusted permission predicate")
+		}
+		return &CondCfg{Name: field.MappedField.Name, Operation: relationfilter.Operation, ValueFrom: ValueFrom_Const, Value: cfg.TrustedRelation}, nil
 	}
 	cfg = PromoteLegacyLeafWithSubConds(cfg)
 	switch cfg.Operation {

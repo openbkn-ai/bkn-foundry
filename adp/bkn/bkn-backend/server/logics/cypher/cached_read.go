@@ -84,6 +84,13 @@ func tableSources(plan *Plan, schema *Schema) []resultcache.Source {
 			}
 		}
 		sources = append(sources, source)
+		// The permission traversal also depends on its intermediate resources.
+		// Without a reliable incremental key for each stage, bypass the cache.
+		for _, membership := range relationMemberships(table.PermissionFilter) {
+			for _, stage := range membership.Scope.Stages {
+				sources = append(sources, resultcache.Source{ResourceID: stage.ResourceID})
+			}
+		}
 	}
 	for _, sub := range plan.subPlans() {
 		sources = append(sources, tableSources(sub, schema)...)

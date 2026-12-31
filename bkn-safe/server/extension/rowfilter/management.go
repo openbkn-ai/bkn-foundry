@@ -25,9 +25,17 @@ type PublishedDataProperty struct {
 	ExactFilterable bool      `json:"exact_filterable"`
 }
 
+type PublishedProperty struct {
+	DisplayName string `json:"display_name"`
+	Type        string `json:"type"`
+	Maskable    bool   `json:"maskable"`
+}
+
 type PublishedObjectType struct {
 	ObjectTypeRef string                           `json:"object_type_ref"`
 	Published     bool                             `json:"published"`
+	ModelVersion  string                           `json:"model_version,omitempty"`
+	AllProperties map[string]PublishedProperty     `json:"all_properties,omitempty"`
 	Properties    map[string]PublishedDataProperty `json:"properties"`
 }
 

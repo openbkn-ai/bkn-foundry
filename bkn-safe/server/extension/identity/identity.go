@@ -26,6 +26,7 @@ var ErrExternalIdentity = errors.New("identity fields are managed by an external
 // Delete hooks join the core transaction; errors roll the deletion back. Registration
 // is per database and happens during assembly, before requests are served.
 type Cleanup struct {
+	RoleSources func(tx *gorm.DB, ids []string) (map[string]string, error)
 	// DepartmentSources supplies read-only origin metadata in a single batch.
 	DepartmentSources func(tx *gorm.DB, ids []string) (map[string]string, error)
 	User              func(tx *gorm.DB, id string) error
@@ -73,4 +74,12 @@ func ManagedRoles(db *gorm.DB, ids []string) (map[string]bool, error) {
 		return c.ManagedRoles(db, ids)
 	}
 	return map[string]bool{}, nil
+}
+
+// RoleSources reports external origins without changing the permission role category.
+func RoleSources(db *gorm.DB, ids []string) (map[string]string, error) {
+	if c, ok := db.Plugins[(Cleanup{}).Name()].(Cleanup); ok && c.RoleSources != nil && len(ids) > 0 {
+		return c.RoleSources(db, ids)
+	}
+	return map[string]string{}, nil
 }
