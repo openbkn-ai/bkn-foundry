@@ -9,6 +9,7 @@ import asyncio
 import json
 import pathlib
 import re
+from dataclasses import replace
 
 import pytest
 from fastapi import HTTPException
@@ -749,6 +750,44 @@ async def test_a_run_waits_for_outside_work_without_starting_it_twice(client, wo
     abandoned = await post(client, f"/tasks/{task_id}/abandon", 200)
     assert "abandon" not in abandoned["actions"] and world.closed == [f"optimization:{task_id}"]
     await post(client, f"/tasks/{task_id}/abandon", 409)
+
+
+@run_test
+async def test_a_started_action_is_followed_to_its_end_and_not_started_again(client, world):
+    over = []
+
+    async def follow(ctx, started):
+        while not over:
+            autonomy.wait_external({"execution": started})
+        return "40 suppliers frozen"
+
+    async def poll(ctx, ref):
+        assert ref == {"execution": "freeze done"}
+        return "over" if over else None
+
+    writes = registry.subagents()["writes"]
+    policy = replace(writes.write_tools["execute_action"], follow=follow)
+    registry.add_subagent(
+        replace(writes, write_tools={"execute_action": policy}, poll_external=poll), name="follows", paid=True
+    )
+    # Held first: its answer must not pass for the end of the action.
+    world.governed = {"request_id": "7"}
+    task_id = await send(client, calls(act()), agent="follows")
+    await decide(client, task_id, **{"call-1": APPROVE})
+    await post(client, f"/tasks/{task_id}/continue", 202)
+    await settled(task_id)
+    for _ in range(2):
+        row = await row_of(task_id)
+        assert row.f_status == "running" and row.f_waiting["ref"] == {"execution": "freeze done"}
+        assert background._running == {} and len(world.done) == 1
+        await background.tick()
+    over.append(1)
+    client.script(concluded("Frozen"))
+    await background.tick()
+    await settled(task_id)
+    assert len(world.done) == 1 and last_results(client)["call-1"].content == "40 suppliers frozen"
+    assert len(client.model.asked) == 1  # Asked only for the conclusion, not while it waited.
+    assert (await client.get(f"/tasks/{task_id}"))["status"] == "succeeded"
 
 
 class Improver:

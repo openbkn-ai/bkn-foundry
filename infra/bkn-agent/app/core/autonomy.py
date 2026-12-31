@@ -108,6 +108,9 @@ class ToolPolicy:
     # L3 in a background run: carries the confirmed step out in place of the tool, as
     # the user who confirmed it. ToolException: it was refused. Governed: not yet.
     execute: Callable[[Any, dict, Approved], Awaitable[str]] | None = None
+    # L3 in a background run, when the step only starts something: from its result, waits
+    # until that is over, with wait_external() if it takes long, and gives the outcome.
+    follow: Callable[[Any, str], Awaitable[str]] | None = None
     # Which steps count as the same action, for "do not ask again in this run".
     kind_of: Callable[[dict], str] | None = None
     # Where the user can look up whether the step ran, when that is not known here.
@@ -272,6 +275,8 @@ class AutonomyPolicy(AgentMiddleware):
                 "What this step acts on changed after the user confirmed it; it was not run. "
                 "Look at the current state and ask again if it is still wanted."
             )
+        if state == "done" and policy.follow:  # Started before the run was put aside.
+            return await self._follow(policy, level, call, args, answer, result)
         if state != "run":
             return answer(result or _OUTCOME_UNKNOWN, error=state != "done")
         try:
@@ -289,6 +294,13 @@ class AutonomyPolicy(AgentMiddleware):
         text = message.content if isinstance(message.content, str) else str(message.content)
         await record.finish(item_id, "failed" if message.status == "error" else "done", text)
         await self._changed(policy, level, call, args, message)
+        if policy.follow and message.status != "error":
+            return await self._follow(policy, level, call, args, answer, text)
+        return message
+
+    async def _follow(self, policy: ToolPolicy, level: Level, call: dict, args: dict, answer, started: str):
+        message = answer(await policy.follow(self.context, started), error=False)
+        await self._changed(policy, level, call, args, message)  # Only now can a page see it.
         return message
 
     async def _execute(self, policy: ToolPolicy, args: dict, record: DecidedItems, item_id: str, answer):
