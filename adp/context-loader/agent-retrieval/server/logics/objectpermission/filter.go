@@ -182,13 +182,6 @@ queue:
 				schema, err = access.GetObjectTypeSchema(readCtx, knID, objectType.ID)
 			}
 			cancelRead()
-			if noData {
-				defer func() {
-					if filtered[i] != nil {
-						filtered[i].Status = interfaces.ObjectTypeStatusNoData
-					}
-				}()
-			}
 			var goneErr *interfaces.ObjectTypeSchemaGoneError
 			switch {
 			case err != nil && keepGone && errors.As(err, &goneErr) && goneErr.DataSourceGone:
@@ -209,7 +202,8 @@ queue:
 				return
 			case noData && refused(err):
 				// An ontology-query from before object types without data had a schema refuses
-				// every one of them, and the object type is still worth listing.
+				// every one of them. The object type is still worth listing, but no_data would
+				// promise its properties.
 				filtered[i] = filterObjectType(objectType, nil)
 				return
 			case err != nil && readTimeout > 0 && ctx.Err() == nil && transientReadFailure(err):
@@ -222,6 +216,9 @@ queue:
 				record(i, fmt.Errorf("ontology-query returned an empty schema for object type %q", objectType.ID))
 			default:
 				filtered[i] = filterObjectType(objectType, schema.EffectivePermissions)
+				if noData {
+					filtered[i].Status = interfaces.ObjectTypeStatusNoData
+				}
 				return
 			}
 			cancel()

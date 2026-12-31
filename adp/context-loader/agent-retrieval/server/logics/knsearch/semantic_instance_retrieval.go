@@ -100,7 +100,7 @@ func (s *localSearchImpl) semanticInstanceRetrieval(
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
 		return &interfaces.KnSearchSemanticInstanceResult{
-			Message: localizedText,
+			Message: joinMessages(localizedText, noDataMessage),
 		}, nil
 	}
 

@@ -146,7 +146,7 @@ func TestFilterObjectTypesKeepsAnUnboundObjectWhoseReadIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%d: %v", code, err)
 		}
-		if len(filtered) != 1 || len(filtered[0].DataProperties) != 0 || filtered[0].Status != interfaces.ObjectTypeStatusNoData {
+		if len(filtered) != 1 || len(filtered[0].DataProperties) != 0 || filtered[0].Status != "" {
 			t.Fatalf("%d: unbound object result = %#v", code, filtered)
 		}
 	}
