@@ -469,6 +469,7 @@ func ToADPActionType(knID string, branch string, bknAction *bknsdk.BknActionType
 			Value:       param.Value,
 			IfSystemGen: &param.IfSystemGen,
 			Comment:     &param.Description,
+			Required:    param.Required,
 		})
 	}
 
@@ -557,6 +558,7 @@ func ToBKNActionType(adpAction *interfaces.ActionType) *bknsdk.BknActionType {
 			Operation: adpParam.Operation,
 			ValueFrom: adpParam.ValueFrom,
 			Value:     adpParam.Value,
+			Required:  adpParam.Required,
 		}
 		if adpParam.Comment != nil {
 			param.Description = *adpParam.Comment

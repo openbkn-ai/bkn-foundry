@@ -147,7 +147,7 @@ type ActionType struct {
 
 type ActionSource struct {
 	Type string `json:"type" mapstructure:"type"`
-	// Mutually exclusive fields selected by Type.
+	// Mutually exclusive fields selected by Type; assignment takes none of them.
 	// Type is tool.
 	BoxID  string `json:"box_id,omitempty" mapstructure:"box_id"`
 	ToolID string `json:"tool_id,omitempty" mapstructure:"tool_id"`
@@ -224,7 +224,7 @@ type ActionTypes struct {
 }
 
 func IsValidActionSourceType(m string) bool {
-	return m == ACTION_SOURCE_TYPE_TOOL || m == ACTION_SOURCE_TYPE_MCP
+	return m == ACTION_SOURCE_TYPE_TOOL || m == ACTION_SOURCE_TYPE_MCP || m == ACTION_SOURCE_TYPE_ASSIGNMENT
 }
 
 // IsValidActionTypeIntentValue reports whether s is a valid action_intent aligned with action_type.

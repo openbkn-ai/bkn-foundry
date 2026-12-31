@@ -158,6 +158,37 @@ func TestGrantIsIdempotentAndLastSourceRevokesOwnedPolicy(t *testing.T) {
 	}
 }
 
+// An action that assigns properties writes a Dataset as the network's proxy:
+// data_write is grantable by someone who holds it, and brings only view_detail.
+func TestGrantAcceptsResourceDataWriteFromAWriter(t *testing.T) {
+	f := newFixture(t)
+	if err := f.db.Create(&model.Operation{ResourceTypeID: "resource", ID: "data_write", Name: "data_write",
+		RequiredOperationIDs: "view_detail"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.restartRegistry(t)
+	request := f.request("source-write", "confirm", "r-1")
+	request.Source.Operation, request.Source.BindingType = "data_write", "action_type"
+
+	f.grantOperations(t, f.grantor, "r-1", "view_detail", "query_data")
+	if _, _, err := f.service.Grant(t.Context(), request); !errors.Is(err, proxygrant.ErrForbidden) {
+		t.Fatalf("Grant() by someone who cannot write = %v; want forbidden", err)
+	}
+	f.grantOperations(t, f.grantor, "r-1", "data_write")
+	if _, changed, err := f.service.Grant(t.Context(), request); err != nil || !changed {
+		t.Fatalf("Grant() = (%v, %v)", changed, err)
+	}
+	for operation, want := range map[string]bool{"data_write": true, "view_detail": true, "query_data": false} {
+		if allowed, err := f.enforcer.Check(f.proxyID, "resource", "r-1", operation); err != nil || allowed != want {
+			t.Fatalf("proxy %s = %v, %v; want %v", operation, allowed, err, want)
+		}
+	}
+	request.Source.Operation = "modify"
+	if _, _, err := f.service.Grant(t.Context(), request); !errors.Is(err, proxygrant.ErrInvalidRequest) {
+		t.Fatalf("Grant() of modify = %v; want an invalid request", err)
+	}
+}
+
 // A knowledge base bound to a network is read through kb-api as the network's
 // proxy (#2576): query_data is grantable, with its view_detail requirement
 // derived; no other knowledge_base operation is.

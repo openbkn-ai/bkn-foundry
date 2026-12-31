@@ -62,7 +62,7 @@ bkn_spec: "3.0"
 |------|-----|-----|
 | `### Tool Configuration` 小节（§8.6） | 解析为 Action Source，同时并入描述 | 拒绝，错误信息给出 `### Action Source`（§1.3） |
 | 旧参数表 `Parameter \| Source \| Binding`（§8.7） | `Binding` 按 `ValueFrom` 读取，值的来源错位 | 拒绝，错误信息给出按当前列布局改写后的写法（§1.3） |
-| 参数的 `ValueFrom` 不是 `property` / `input` / `const`（§8.7，含逻辑属性参数） | 逻辑属性参数原样导入，执行时该参数被丢弃；行动类参数自 OpenBKN 0.2.2 起由导入校验拒绝（§8.9） | 拒绝导入，并指出是哪个参数 |
+| 参数的 `ValueFrom` 不在 §8.7 所列的来源中（逻辑属性只有 `property` / `input` / `const`） | 逻辑属性参数原样导入，执行时该参数被丢弃；行动类参数自 OpenBKN 0.2.2 起由导入校验拒绝（§8.9） | 拒绝导入，并指出是哪个参数 |
 | 属性声明：`Semantic`、`Required` 列与 `### Property Constraints`（§6.8） | 新列忽略，小节并入描述 | 解析为声明，写错时拒绝 |
 | 别名：frontmatter `aliases` 与 `Aliases` 列（§6.8、§7.6、§8.2） | 字段与列忽略 | 解析为别名，写错时拒绝 |
 | 生命周期 `lifecycle`，关系主次 `importance` / `fallback_for` 与可信度 `verification`（§4.3、§7.6） | 字段忽略 | 解析为声明，写错时拒绝 |
@@ -1164,20 +1164,47 @@ sub_conds:
 
 | 列 | 说明 |
 |----|------|
-| `Type` | `tool` 或 `mcp` |
+| `Type` | `tool`、`mcp` 或 `assignment`（属性赋值，见下文） |
 | `BoxID` | `tool` 时填写，工具箱 ID；也接受 `Box ID`、`Toolbox ID` |
 | `ToolID` | `tool` 时填写，工具 ID；也接受 `Tool ID` |
 | `McpID` | `mcp` 时填写，MCP 服务 ID；也接受 `MCP ID`、`Mcp ID` |
 | `ToolName` | `mcp` 时填写，MCP 工具名；也接受 `Tool Name` |
 
-只读第一行。`tool` 不能填 MCP 的两列，`mcp` 不能填工具箱的两列。
+只读第一行。`tool` 不能填 MCP 的两列，`mcp` 不能填工具箱的两列，`assignment` 四个 ID 列都留空。
+
+**属性赋值。** `Type` 为 `assignment` 的行动类不调用工具，由平台直接写入 `Bound Object` 的对象：
+
+```markdown
+### Action Source
+
+| Type | BoxID | ToolID | McpID | ToolName |
+|------|-------|--------|-------|----------|
+| assignment |  |  |  |  |
+
+### Parameter Binding
+
+| Name | Type | Source | Operation | ValueFrom | Value | Description | Required |
+|------|------|--------|-----------|-----------|-------|-------------|----------|
+| quantity | integer |  |  | input |  | 新的数量 | true |
+| status | string |  |  | const | "confirmed" |  |  |
+| updated_at | datetime |  |  | current_time |  |  |  |
+| updated_by | string |  |  | current_user |  |  |  |
+```
+
+- `Operation Config` 的 `type` 必须是 `object`。`Bound Object` 必须绑定 Dataset，其他数据来源只能读取，不能写入。
+- 每个参数写一个数据属性，`Name` 是属性名，`Type` 是属性类型。没有列出的属性保持不变。
+- 新建（`add`）必须写全主键和必填属性，不能用 `property` 取值，因为新对象还没有属性。
+- 修改（`modify`）至少写一个属性，不能写主键。
+- 删除（`delete`）不写参数，删除执行时指定的对象。
+- `Impact Contracts` 由平台按定义生成，导入时以平台生成的为准。
+- 不认识 `assignment` 的平台拒绝导入这样的行动类，不会按别的方式执行。
 
 标题也可以写作 `### Tool Configuration`，同样解析为 Action Source，列名也可以用 `Toolbox ID`、`Tool ID`、`MCP ID`、`Tool Name`。
 以上旧标题与旧列名只在 2.x 下可读，2.x 下这一节还会被当作未知小节并入描述（附录 A-1）；3.0 下按 §1.3 拒绝并给出 `### Action Source` 与对应列名。新文件请使用 `### Action Source`。
 
 ### 8.7 Parameter Binding
 
-行动类的参数表与逻辑属性的 **Parameters** 表结构相同：
+行动类的参数表与逻辑属性的 **Parameters** 表结构相同，另有一列 `Required`：
 
 | 列 | 说明 |
 |----|------|
@@ -1185,9 +1212,10 @@ sub_conds:
 | `Type` | 参数类型，如 `string`、`number`、`boolean`、`object`、`array` |
 | `Source` | 参数在工具请求中的位置，如 `Query`、`Body`、`Header`、`Path`；原样传给执行方，不校验 |
 | `Operation` | 指标参数的比较操作符；行动参数通常为空 |
-| `ValueFrom` | 值的来源：`property`（对象属性）、`input`（运行时输入）、`const`（常量）；关系操作另有 `source_identity`、`target_identity`（关系两端实例的主键，§8.9）。也接受列名 `Value From`、`Binding` |
-| `Value` | `ValueFrom` 为 `property` 时写属性名，为 `const` 时写常量值，为 `input`、`source_identity`、`target_identity` 时留空 |
+| `ValueFrom` | 值的来源：`property`（对象属性）、`input`（运行时输入）、`const`（常量）；关系操作另有 `source_identity`、`target_identity`（关系两端实例的主键，§8.9）；属性赋值（§8.6）另有 `current_time`（执行时间）、`current_user`（执行人的用户编号）。也接受列名 `Value From`、`Binding` |
+| `Value` | `ValueFrom` 为 `property` 时写属性名，为 `const` 时写常量值，为其他来源时留空 |
 | `Description` | 说明 |
+| `Required` | 只用于属性赋值（§8.6）的 `input` 参数：`true` 表示执行时必须填写。留空或 `false` 时可以不填，该属性保持原值；填 `null` 则清空。工具和 MCP 的输入始终必填，不看这一列 |
 
 注意：值的来源写在 `ValueFrom`，不是 `Source`。
 
@@ -1233,7 +1261,7 @@ sub_conds:
 ### 8.9 Operation Config
 
 `Operation Config` 声明行动类执行哪一种操作，以及执行时如何指定目标。每个行动类只调用一个工具，
-复杂的业务处理由工具实现。这一节自 OpenBKN 0.2.2 起必需：缺少它的行动类在导入时被拒绝，2.x 与 3.0 包都是如此。
+复杂的业务处理由工具实现；只改属性的行动类可以不用工具，由平台写入（§8.6 属性赋值）。这一节自 OpenBKN 0.2.2 起必需：缺少它的行动类在导入时被拒绝，2.x 与 3.0 包都是如此。
 平台中已有的行动类，要在升级时手动运行 openbkn-deploy 的一次性迁移脚本
 （`scripts/upgrades/0.2.2/action_type_v2/`）来转换，Helm 不会自动执行它。脚本转换不了的行动类会列在报告里，
 要按本节手工补写；旧的新建类行动的触发条件会被去掉，也在报告里列出。0.2.2 之前导出的 BKN 包要先按本节补写，才能导入。
@@ -1760,7 +1788,7 @@ BKN 包只携带对工具的**引用**，不携带工具的实现：
 - 对象类总是输出 `Data Source`、`Data Properties`、`Logic Properties`、`Keys` 四个小节（2.1 与 3.0 的事件类只输出 `### Event`，§6.9），
   行动类总是输出 `Bound Object`、`Affect Object`、`Trigger Condition`、`Action Source`、
   `Parameter Binding`、`Schedule`，没有内容的输出空表；有操作定义时在 `Bound Object` 之前输出 `Operation Config`，
-  `const` 参数的值按 JSON 写出（字符串带双引号，§8.7）。
+  `const` 参数的值按 JSON 写出（字符串带双引号，§8.7）；只有属性赋值的参数表输出 `Required` 列。
 - 逻辑属性的 Source 表输出 3 列；来源为 `cypher` 时，在 Source 之后输出 `**Statement**` 与一个 `cypher` 代码块。已退役的 `tool` 来源仍按 6 列原样输出，导入时被拒绝（§6.7）。
 - **（2.1）** 网络中有事件类（§6.9）而没有 3.0 专有声明时，`network.bkn` 写 `bkn_spec: "2.1"`，事件类只输出 frontmatter 的 `kinds` 与 `### Event`，记录事件的行动类输出 `type: event` 与带 `Timezone` 列的 `Schedule`（§8.8、§8.9），其余内容与 2.x 导出逐字节相同。
 - **（3.0）** 网络中存在任一 3.0 专有声明（§4.3、§6.8、§7.6、§8.2 的 `aliases`、§16）时，`network.bkn` 写
@@ -1923,7 +1951,7 @@ unit: 元
 | 间接关系 | `data_view` 类型 + `### Mapping View` + `View Property` 列 | `indirect` 类型 + `### Backing Resource` + `Resource Property` 列 |
 | 关系映射方式 | `direct`、`data_view` | `direct`、`indirect`、`filtered_cross_join` |
 | 逻辑属性 | 列表式元数据，类型 `metric` / `operator` | 四张表加一个语句块（Meta / Source / Statement / Parameters / Analysis Dimensions），只支持 `cypher`（0.2.2 起；此前是 `tool`，已退役）；对象指标独立建模与查询 |
-| 参数表 | `Parameter`、`Source`、`Binding` | `Name`、`Type`、`Source`、`Operation`、`ValueFrom`、`Value`、`Description` |
+| 参数表 | `Parameter`、`Source`、`Binding` | `Name`、`Type`、`Source`、`Operation`、`ValueFrom`、`Value`、`Description`；属性赋值另有 `Required`（§8.7） |
 | 行动执行配置 | `### Tool Configuration` | `### Action Source`（旧标题 2.x 下仍可读，3.0 拒绝，见 A-1） |
 | 行动类小节 | 含 `Pre-conditions`、`Scope of Impact`、`Execution Description` | 不再结构化解析，写了会并入描述 |
 | 行动类 frontmatter | 含 `enabled`、`risk_level`、`requires_approval` | 不再解析，写了会被忽略 |

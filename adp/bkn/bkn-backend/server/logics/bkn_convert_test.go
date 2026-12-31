@@ -696,3 +696,30 @@ func TestEventClassConvertsBothWays(t *testing.T) {
 		t.Fatalf("a plain object type has kinds %v event %+v", plain.Kinds, plain.Event)
 	}
 }
+
+// A property assignment keeps its value sources and its required inputs through a package.
+func TestAssignmentActionConvertsBothWays(t *testing.T) {
+	system, note := false, ""
+	action := &interfaces.ActionType{ActionTypeWithKeyField: interfaces.ActionTypeWithKeyField{
+		ATID: "confirm", ATName: "Confirm", ActionType: interfaces.ACTION_TYPE_MODIFY, ActionIntent: interfaces.ACTION_TYPE_MODIFY,
+		ObjectTypeID: "order", OperationConfig: &interfaces.ActionOperationConfig{Type: interfaces.ActionOperationObject},
+		ActionSource: interfaces.ActionSource{Type: interfaces.ACTION_SOURCE_TYPE_ASSIGNMENT},
+		Parameters: []interfaces.Parameter{
+			{Name: "status", Type: "string", ValueFrom: "const", Value: "open", IfSystemGen: &system, Comment: &note},
+			{Name: "updated_at", Type: "datetime", ValueFrom: interfaces.ActionValueCurrentTime, IfSystemGen: &system, Comment: &note},
+			{Name: "quantity", Type: "integer", ValueFrom: "input", Value: "", Required: true, IfSystemGen: &system, Comment: &note},
+		},
+	}}
+	text := bknsdk.SerializeActionType(ToBKNActionType(action))
+	parsed, err := bknsdk.ParseActionTypeFile(text, "confirm.bkn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := ToADPActionType("kn", "main", parsed)
+	if !reflect.DeepEqual(read.Parameters, action.Parameters) || read.ActionSource != action.ActionSource {
+		t.Fatalf("parameters %+v, source %+v\n%s", read.Parameters, read.ActionSource, text)
+	}
+	if err := interfaces.ValidateActionOperation(read); err != nil {
+		t.Fatal(err)
+	}
+}

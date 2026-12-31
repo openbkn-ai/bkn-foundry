@@ -201,10 +201,16 @@ func (o parseOptions) knownObjectSections() map[string]bool {
 
 var parameterValueSources = map[string]bool{"property": true, "input": true, "const": true}
 
-// isRelationEndIdentity tells the value sources a relation action takes its two ends' identities
-// from (§8.9); only action parameters may use them.
-func isRelationEndIdentity(valueFrom string) bool {
-	return valueFrom == "source_identity" || valueFrom == "target_identity"
+// isAssignmentValueSource tells the value sources only a property assignment has (§8.7): the time
+// of the execution and the person who runs it.
+func isAssignmentValueSource(valueFrom string) bool {
+	return valueFrom == "current_time" || valueFrom == "current_user"
+}
+
+// isActionOnlyValueSource tells the value sources only action parameters may use: the identities of
+// the two ends of a relation action (§8.9) and those of a property assignment. None takes a Value.
+func isActionOnlyValueSource(valueFrom string) bool {
+	return valueFrom == "source_identity" || valueFrom == "target_identity" || isAssignmentValueSource(valueFrom)
 }
 
 // checkParameterValueSource is the 3.0 rule for a parameter row. Execution switches on ValueFrom
@@ -212,7 +218,7 @@ func isRelationEndIdentity(valueFrom string) bool {
 // 3.0 package refuses such a row at import instead. The common mistake — the value source written
 // in Source — gets its own message.
 func checkParameterValueSource(owner string, p Parameter) error {
-	if owner == "action" && isRelationEndIdentity(p.ValueFrom) {
+	if owner == "action" && isActionOnlyValueSource(p.ValueFrom) {
 		return nil
 	}
 	if parameterValueSources[strings.ToLower(strings.TrimSpace(p.ValueFrom))] {

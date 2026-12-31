@@ -1,0 +1,73 @@
+// Copyright openbkn.ai
+//
+// Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
+
+package action_target
+
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	"go.uber.org/mock/gomock"
+
+	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/condition"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
+	omock "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces/mock"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics"
+)
+
+// Whoever runs an action learns from the schema which inputs of a property assignment may be left
+// out. A tool still gets every input, whatever its parameters say.
+func TestOptionalInputsOfAnAssignmentMayBeLeftOut(t *testing.T) {
+	models := omock.NewMockOntologyManagerAccess(gomock.NewController(t))
+	models.EXPECT().GetObjectType(gomock.Any(), "kn", "main", "orders").Return(interfaces.ObjectType{
+		ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "orders", PrimaryKeys: []string{"id"},
+			DataProperties: []cond.DataProperty{{Name: "id", Type: "string"}}},
+	}, true, nil).AnyTimes()
+	action := &interfaces.ActionType{ActionType: "modify", ObjectTypeID: "orders",
+		OperationConfig: &interfaces.ActionOperationConfig{Type: "object"},
+		ActionSource:    interfaces.ActionSource{Type: interfaces.ActionSourceTypeAssignment},
+		Parameters: []interfaces.Parameter{
+			{Name: "quantity", Type: "integer", ValueFrom: "input", Required: true},
+			{Name: "note", Type: "string", ValueFrom: "input"},
+			{Name: "updated_at", Type: "datetime", ValueFrom: interfaces.ActionValueFromCurrentTime},
+		}}
+	inputs := func() (map[string]any, []string) {
+		t.Helper()
+		schema, err := (&Resolver{Models: models}).ExecutionSchema(context.Background(), action, "kn", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return schema["properties"].(map[string]any)["dynamic_params"].(map[string]any), schema["required"].([]string)
+	}
+
+	dynamic, required := inputs()
+	fields := dynamic["properties"].(map[string]any)
+	if len(fields) != 2 || !reflect.DeepEqual(dynamic["required"], []string{"quantity"}) {
+		t.Fatalf("dynamic_params=%#v", dynamic)
+	}
+	if got := fields["note"].(map[string]any)["type"]; !reflect.DeepEqual(got, []any{"string", "null"}) {
+		t.Fatalf("an optional input takes null to clear the property, type=%#v", got)
+	}
+	if !reflect.DeepEqual(required, []string{"dynamic_params", "_instance_identities"}) {
+		t.Fatalf("required=%v", required)
+	}
+	if got := logics.MissingActionInputDynamicParamNames(action, nil); !reflect.DeepEqual(got, []string{"quantity"}) {
+		t.Fatalf("missing=%v", got)
+	}
+
+	action.Parameters[0].Required = false
+	if _, required = inputs(); !reflect.DeepEqual(required, []string{"_instance_identities"}) {
+		t.Fatalf("nothing has to be given, required=%v", required)
+	}
+
+	action.ActionSource.Type = interfaces.ActionSourceTypeTool
+	dynamic, _ = inputs()
+	if !reflect.DeepEqual(dynamic["required"], []string{"quantity", "note"}) {
+		t.Fatalf("a tool gets every input, required=%#v", dynamic["required"])
+	}
+	if got := logics.MissingActionInputDynamicParamNames(action, nil); len(got) != 2 {
+		t.Fatalf("missing=%v", got)
+	}
+}

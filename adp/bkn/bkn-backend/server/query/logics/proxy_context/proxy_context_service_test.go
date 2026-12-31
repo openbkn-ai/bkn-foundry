@@ -166,6 +166,30 @@ func TestResolveMapsStableBKNProxyErrors(t *testing.T) {
 	}
 }
 
+// An action the platform writes with reaches a resource to write it, and nothing else does.
+func TestResolveAcceptsDataWriteForActionsOnly(t *testing.T) {
+	binding := interfaces.TrustedProxyBinding{
+		KNID: "kn-1", ChildType: interfaces.PermissionResourceTypeActionType, ChildID: "confirm",
+		TargetType: interfaces.ProxyTargetTypeResource, TargetID: "orders", Operation: interfaces.PermissionOperationDataWrite,
+	}
+	resolver := NewProxyContextResolver(&proxyAccessStub{mapping: readyMapping()})
+	if got, err := resolver.Resolve(callerContext(), binding); err != nil || got.Binding != binding {
+		t.Fatalf("Resolve() = %#v, %v", got, err)
+	}
+	for name, change := range map[string]func(*interfaces.TrustedProxyBinding){
+		"an action reading a resource": func(b *interfaces.TrustedProxyBinding) { b.Operation = interfaces.PermissionOperationQueryData },
+		"an action writing a tool box": func(b *interfaces.TrustedProxyBinding) { b.TargetType = interfaces.ProxyTargetTypeToolBox },
+		"an object type writing":       func(b *interfaces.TrustedProxyBinding) { b.ChildType = interfaces.PermissionResourceTypeObjectType },
+	} {
+		t.Run(name, func(t *testing.T) {
+			forged := binding
+			change(&forged)
+			got, err := resolver.Resolve(callerContext(), forged)
+			assertProxyError(t, got, err, http.StatusForbidden, oerrors.OntologyQuery_Proxy_BindingInvalid)
+		})
+	}
+}
+
 func TestResolveRejectsMissingCallerAndForgedBinding(t *testing.T) {
 	resolver := NewProxyContextResolver(&proxyAccessStub{mapping: readyMapping()})
 	got, err := resolver.Resolve(context.Background(), validBinding())

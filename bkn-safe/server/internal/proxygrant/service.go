@@ -1414,12 +1414,15 @@ func normalizeSpec(spec SourceSpec) (SourceSpec, error) {
 		len(spec.SourceID) > 128 || len(spec.KNID) > 128 || len(spec.BindingType) > 64 || len(spec.BindingID) > 128 {
 		return SourceSpec{}, ErrInvalidRequest
 	}
+	// data_write lets the platform write the objects of a Dataset for an action
+	// that assigns properties (#3847). The grantor needs it too, like any other.
+	//
 	// A knowledge base bound to a network is read through kb-api's read API,
 	// which checks query_data only; its required view_detail is derived like any
 	// other requirement (#2576). Types an edition build serves (extension/authzseed)
 	// name their own operations; Community has none.
 	allowed := map[string]map[string]bool{
-		"resource":       {"view_detail": true, "query_data": true},
+		"resource":       {"view_detail": true, "query_data": true, "data_write": true},
 		"knowledge_base": {"query_data": true},
 	}
 	operationAllowed := allowed[spec.ResourceType][spec.Operation]

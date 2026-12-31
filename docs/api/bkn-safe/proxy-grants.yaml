@@ -21,8 +21,10 @@ info:
     untracked during reconciliation, but an untracked policy alone does not authorize a managed
     proxy.
 
-    Accepted resource type and operation pairs: `resource` with `view_detail` or `query_data`;
-    `knowledge_base` with `query_data`. Any other pair is rejected with 400. A `knowledge_base`
+    Accepted resource type and operation pairs: `resource` with `view_detail`, `query_data` or
+    `data_write`; `knowledge_base` with `query_data`. Any other pair is rejected with 400. A
+    `resource` source with `data_write` lets the platform write the objects of a Dataset for an
+    action type that assigns properties. A `knowledge_base`
     source lets kb-api's read API serve a knowledge base bound to the network to the network's
     proxy; its required `view_detail` is derived from the registry and cannot be requested
     explicitly.
@@ -499,7 +501,7 @@ components:
           maxLength: 257
         operation:
           type: string
-          enum: [view_detail, query_data]
+          enum: [view_detail, query_data, data_write]
         source_type:
           type: string
           enum: [kn_proxy_binding, manual, admin]
@@ -554,7 +556,7 @@ components:
           maxLength: 257
         operation:
           type: string
-          enum: [view_detail, query_data]
+          enum: [view_detail, query_data, data_write]
         source_type:
           type: string
           enum: [kn_proxy_binding, manual, admin]
@@ -631,7 +633,7 @@ components:
           maxLength: 257
         operation:
           type: string
-          enum: [view_detail, query_data]
+          enum: [view_detail, query_data, data_write]
         source_type:
           type: string
           enum: [kn_proxy_binding, manual, admin]

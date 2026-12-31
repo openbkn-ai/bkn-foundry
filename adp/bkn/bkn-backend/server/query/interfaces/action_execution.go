@@ -51,6 +51,8 @@ const (
 const (
 	ActionSourceTypeTool = "tool"
 	ActionSourceTypeMCP  = "mcp"
+	// ActionSourceTypeAssignment is a property assignment: the platform writes the object itself.
+	ActionSourceTypeAssignment = "assignment"
 )
 
 // ActionInputBinding is the value an event class gives an input of its handling action: a
@@ -121,7 +123,7 @@ type ActionExecution struct {
 	KNID                    string                  `json:"kn_id"`
 	ActionTypeID            string                  `json:"action_type_id"`
 	ActionTypeName          string                  `json:"action_type_name"`
-	ActionSourceType        string                  `json:"action_source_type"` // "tool" | "mcp"
+	ActionSourceType        string                  `json:"action_source_type"` // "tool" | "mcp" | "assignment"
 	ActionSource            ActionSource            `json:"action_source"`
 	ObjectTypeID            string                  `json:"object_type_id"`
 	TriggerType             string                  `json:"trigger_type"`             // "manual" | "scheduled" | "agent"

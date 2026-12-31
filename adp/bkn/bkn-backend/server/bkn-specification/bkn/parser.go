@@ -312,7 +312,7 @@ func parseDataProperties(sectionText string, opts parseOptions) (props []*DataPr
 		if opts.v3() {
 			property.Semantic = strings.TrimSpace(row["Semantic"])
 			property.Aliases = parseAliasesCell(row["Aliases"])
-			required, isFalse, err := parseRequired(property.Name, row["Required"])
+			required, isFalse, err := parseRequired(fmt.Sprintf("data property %q", property.Name), row["Required"])
 			if err != nil {
 				return nil, nil, err
 			}
@@ -927,7 +927,7 @@ func parseActionTypeFile(text string, sourcePath string, opts parseOptions) (*Bk
 		act.ActionSource = parseActionSource(s)
 	}
 	if s, ok := sections["Parameter Binding"]; ok {
-		act.Parameters, err = parseParameterBinding(s, opts)
+		act.Parameters, err = parseParameterBinding(s, act.IsAssignment(), opts)
 		if err != nil {
 			return nil, err
 		}
@@ -1097,13 +1097,14 @@ func parseActionCondition(sectionText string) *ActionCondCfg {
 }
 
 // parseParameterBinding parses the parameter binding table.
-// Current column headers: Name | Type | Source | Operation | ValueFrom | Value | Description.
+// Current column headers: Name | Type | Source | Operation | ValueFrom | Value | Description, and
+// Required for a property assignment.
 // Legacy aliases "Parameter" (for Name) and "Binding"/"Value From" (for ValueFrom) are
 // also accepted for backwards compatibility with older BKN files.
 //
 // Under 3.0 the table has a single layout (the legacy one is refused before parsing, see strict.go)
 // and a row whose value source would make execution drop the parameter is refused.
-func parseParameterBinding(sectionText string, opts parseOptions) ([]Parameter, error) {
+func parseParameterBinding(sectionText string, assignment bool, opts parseOptions) ([]Parameter, error) {
 	rows := parseTable(strings.Split(sectionText, "\n"))
 	var params []Parameter
 	for _, row := range rows {
@@ -1118,8 +1119,16 @@ func parseParameterBinding(sectionText string, opts parseOptions) ([]Parameter, 
 			Value:       row["Value"],
 			Description: row["Description"],
 		}
-		if (param.ValueFrom == "source_identity" || param.ValueFrom == "target_identity") && param.Value == "" {
+		if isActionOnlyValueSource(param.ValueFrom) && param.Value == "" {
 			param.Value = nil
+		}
+		// Only a property assignment uses Required. Elsewhere 2.x ignores the column, as it always did.
+		if assignment || opts.v3() {
+			required, _, err := parseRequired(fmt.Sprintf("action parameter %q", name), row["Required"])
+			if err != nil {
+				return nil, err
+			}
+			param.Required = required
 		}
 		if opts.v3() {
 			if err := checkParameterValueSource("action", param); err != nil {

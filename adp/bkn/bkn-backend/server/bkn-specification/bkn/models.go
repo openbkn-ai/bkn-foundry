@@ -8,6 +8,7 @@ package bkn
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/maskrule"
 )
@@ -266,6 +267,8 @@ type Parameter struct {
 	Value       any
 	IfSystemGen bool
 	Description string
+	// Required says a runtime input must be given (§8.7). Only a property assignment reads it.
+	Required bool
 }
 
 // BknRelationTypeFrontmatter is YAML frontmatter metadata for a .bkn file.
@@ -444,6 +447,16 @@ type ActionSource struct {
 	// type is mcp.
 	McpID    string
 	ToolName string
+}
+
+// actionSourceAssignment is the Type of a property assignment (§8.6): the platform writes the
+// bound object itself, each parameter naming a property and where its value comes from. It uses
+// none of the ID columns.
+const actionSourceAssignment = "assignment"
+
+// IsAssignment reports whether the action writes its object by property assignment.
+func (at *BknActionType) IsAssignment() bool {
+	return at.ActionSource != nil && strings.EqualFold(strings.TrimSpace(at.ActionSource.Type), actionSourceAssignment)
 }
 
 // BknRiskTypeFrontmatter is YAML frontmatter metadata for a .bkn file.

@@ -74,7 +74,7 @@ var isoDateRE = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 // parseRequired reads a Required cell. explicitFalse reports a written false, which the caller
 // refuses on a primary key: a primary key is required by definition.
-func parseRequired(name, cell string) (required, explicitFalse bool, err error) {
+func parseRequired(owner, cell string) (required, explicitFalse bool, err error) {
 	switch strings.TrimSpace(cell) {
 	case "":
 		return false, false, nil
@@ -83,7 +83,7 @@ func parseRequired(name, cell string) (required, explicitFalse bool, err error) 
 	case "false":
 		return false, true, nil
 	}
-	return false, false, specErrorf("data property %q: Required must be true, false or empty, got %q", name, cell)
+	return false, false, specErrorf("%s: Required must be true, false or empty, got %q", owner, cell)
 }
 
 // parsePropertyConstraintsV3 reads the yaml block of ### Property Constraints and attaches each
