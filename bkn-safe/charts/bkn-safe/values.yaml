@@ -204,8 +204,11 @@ config:
     dynamicRegistration:
       enabled: true
       # Callback origins admitted beyond loopback (http://127.0.0.1:*,
-      # http://localhost:*, http://[::1]:*), e.g. a web-hosted agent's
-      # callback origin. Desktop agents need nothing here.
+      # http://localhost:*, http://[::1]:*). Agents that sign in on the user's
+      # own machine, such as Claude Code, need nothing here. Claude on the web,
+      # in its desktop app and on phones signs in through https://claude.ai
+      # (Anthropic says it may move to https://claude.com, so add both); the
+      # platform must then be reachable from the internet.
       allowedRedirectOrigins: []
       # Registrations per client IP per minute; 0 disables the cap.
       ratePerMinute: 10
