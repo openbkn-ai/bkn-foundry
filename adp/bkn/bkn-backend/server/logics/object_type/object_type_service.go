@@ -2092,6 +2092,8 @@ func (ots *objectTypeService) InsertDatasetData(ctx context.Context, objectTypes
 			return err
 		}
 		delete(document.Document, "data_source_metadata_unavailable")
+		delete(document.Document, "writable")
+		delete(document.Document, "read_only_reason")
 		interfaces.IndexLifecycleStatus(document.Document)
 		if err := interfaces.EncodeIndexedConstraints(document.Document); err != nil {
 			return err
@@ -2735,17 +2737,21 @@ func (ots *objectTypeService) enrichObjectTypeIndexStatuses(ctx context.Context,
 	for _, objectType := range objectTypes {
 		if objectType != nil {
 			ots.projectObjectTypeIndexStatus(ctx, objectType, resources)
+			// Read only to tell whether the object type is writable. Summaries do not carry the
+			// primary keys, and they are not checked here against what properties the caller may see.
+			objectType.PrimaryKeys = nil
 		}
 	}
 	ots.enrichObjectTypeRowCounts(ctx, objectTypes, resources)
 }
 
-// projectObjectTypeIndexStatus applies the shared index-state semantics and returns the readable
+// projectObjectTypeIndexStatus applies the shared index-state and writability semantics and returns the readable
 // resource for callers which also need detail enrichment. metadataUnavailable distinguishes a
 // failed resource read from a resource which is known not to exist.
 func (ots *objectTypeService) projectObjectTypeIndexStatus(ctx context.Context,
 	objectType *interfaces.ObjectType, resources map[string]vegaResourceLookup) (
 	resource *interfaces.VegaResource, metadataUnavailable bool) {
+	defer func() { setObjectTypeWritable(objectType, resource, metadataUnavailable) }()
 	objectType.IndexStatus = &interfaces.ObjectTypeIndexStatus{State: interfaces.ObjectTypeIndexStateNotApplicable}
 	if objectType.DataSource == nil || objectType.DataSource.ID == "" ||
 		objectType.DataSource.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE {
@@ -2840,6 +2846,34 @@ func (ots *objectTypeService) processObjectTypeDetails(ctx context.Context, obje
 
 func setObjectTypeIndexStatus(objectType *interfaces.ObjectType, state, sourceStatus string) {
 	objectType.IndexStatus = &interfaces.ObjectTypeIndexStatus{State: state, SourceStatus: sourceStatus}
+}
+
+// setObjectTypeWritable records whether the instances of the object type can be written, and why not.
+// resource is the bound resource, nil when there is none; unreadable means there is one but it could
+// not be read, which leaves the answer open unless the object type alone settles it.
+func setObjectTypeWritable(objectType *interfaces.ObjectType, resource *interfaces.VegaResource, unreadable bool) {
+	reason := ""
+	switch source := objectType.DataSource; {
+	case slices.Contains(objectType.Kinds, interfaces.ObjectTypeKindEvent):
+		reason = interfaces.ObjectTypeReadOnlyPlatformData
+	case source == nil || source.ID == "":
+		reason = interfaces.ObjectTypeReadOnlyNoData
+	case source.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE:
+		reason = interfaces.ObjectTypeReadOnlySourceData
+	case unreadable:
+		objectType.Writable, objectType.ReadOnlyReason = nil, ""
+		return
+	case resource == nil:
+		reason = interfaces.ObjectTypeReadOnlyResourceMissing
+	case resource.Builtin:
+		reason = interfaces.ObjectTypeReadOnlyPlatformData
+	case resource.Category != interfaces.ResourceCategoryDataset:
+		reason = interfaces.ObjectTypeReadOnlySourceData
+	case len(objectType.PrimaryKeys) == 0:
+		reason = interfaces.ObjectTypeReadOnlyNoPrimaryKey
+	}
+	writable := reason == ""
+	objectType.Writable, objectType.ReadOnlyReason = &writable, reason
 }
 
 func indexStateForVegaResource(resource *interfaces.VegaResource) string {

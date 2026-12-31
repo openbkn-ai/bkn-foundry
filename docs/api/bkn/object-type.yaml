@@ -1879,6 +1879,17 @@ components:
             schema was not read or cannot tell.
           type: boolean
           readOnly: true
+    ObjectTypeReadOnlyReason:
+      description: |
+        Why the instances cannot be written. Present only when `writable` is false.
+        - `no_data`: the object type is bound to no data.
+        - `resource_missing`: the bound resource was deleted.
+        - `read_only_data`: the bound resource is a table, an index, a view or an API, which is only read.
+        - `platform_data`: the platform writes the data, as for an event class.
+        - `no_primary_key`: the bound Dataset is writable, but the object type has no primary key.
+      type: string
+      enum: [no_data, resource_missing, read_only_data, platform_data, no_primary_key]
+      readOnly: true
     ObjectTypeIndexStatus:
       description: |
         Whether the object type's bound Vega resource index can currently be used. It is projected from the
@@ -2487,6 +2498,16 @@ components:
           readOnly: true
         index_status:
           $ref: "#/components/schemas/ObjectTypeIndexStatus"
+        writable:
+          description: >-
+            Whether instances of the object type can be created, changed and deleted: it is bound to
+            a Dataset and has a primary key. It describes the object type, not what the caller may do.
+            The same in list, detail and search responses. Omitted when the bound resource could not
+            be read, so the answer is unknown.
+          type: boolean
+          readOnly: true
+        read_only_reason:
+          $ref: "#/components/schemas/ObjectTypeReadOnlyReason"
         creator:
           $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
         create_time:
@@ -2644,6 +2665,16 @@ components:
           readOnly: true
         index_status:
           $ref: "#/components/schemas/ObjectTypeIndexStatus"
+        writable:
+          description: >-
+            Whether instances of the object type can be created, changed and deleted: it is bound to
+            a Dataset and has a primary key. It describes the object type, not what the caller may do.
+            The same in list, detail and search responses. Omitted when the bound resource could not
+            be read, so the answer is unknown.
+          type: boolean
+          readOnly: true
+        read_only_reason:
+          $ref: "#/components/schemas/ObjectTypeReadOnlyReason"
         data_source_metadata_unavailable:
           description: |
             Present and true only when the bound resource could not be read while this response

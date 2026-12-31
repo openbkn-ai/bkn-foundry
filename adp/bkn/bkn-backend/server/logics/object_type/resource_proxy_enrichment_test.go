@@ -499,7 +499,7 @@ func TestRegisteredKNProxyResolverIsUsedWithoutOverride(t *testing.T) {
 	}
 }
 
-func TestInsertDatasetDataNeverIndexesTheMarker(t *testing.T) {
+func TestInsertDatasetDataNeverIndexesResponseMarkers(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	vbs := bmock.NewMockVegaBackendService(ctrl)
 	// Property documents are replaced with the object type documents; property_index_test.go covers them.
@@ -507,14 +507,18 @@ func TestInsertDatasetDataNeverIndexesTheMarker(t *testing.T) {
 	service := &objectTypeService{appSetting: &common.AppSetting{}, vbs: vbs}
 	objectType := boundObjectType("ot1", "r1", interfaces.MAIN_BRANCH)
 	objectType.DataSourceMetadataUnavailable = true
+	writable := false
+	objectType.Writable, objectType.ReadOnlyReason = &writable, interfaces.ObjectTypeReadOnlySourceData
 	objectType.LogicProperties = []*interfaces.LogicProperty{{
 		Name: "derived", Parameters: []interfaces.Parameter{{Name: "threshold", Type: "integer"}},
 	}}
 	vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).DoAndReturn(
 		func(_ context.Context, documents []interfaces.DatasetDocument) error {
 			document := documents[0].Document
-			if _, exists := document["data_source_metadata_unavailable"]; exists {
-				t.Fatalf("indexed document carries the marker: %v", document)
+			for _, marker := range []string{"data_source_metadata_unavailable", "writable", "read_only_reason"} {
+				if _, exists := document[marker]; exists {
+					t.Fatalf("indexed document carries %s: %v", marker, document)
+				}
 			}
 			properties, ok := document["logic_properties"].([]any)
 			if !ok || len(properties) != 1 {
