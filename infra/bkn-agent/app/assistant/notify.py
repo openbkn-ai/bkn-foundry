@@ -60,7 +60,9 @@ def publish(
 ) -> None:
     """`title` is shown where Studio has no template, and is all that leaves the platform.
     `action` is a button (id, label) to `link`. `channels` names what the user asked to be
-    reminded on (email, feishu); it reaches only channels they turned on."""
+    reminded on (email, feishu); it reaches only channels they turned on. `todo`: it waits for
+    the user, so it also goes to the channels they turned on for todos only. It is not a
+    todo_reminder of bkn-notify, which the bell leaves out: nothing else in the top bar counts it."""
     body = {
         "source": SOURCE,
         "kind": kind,
@@ -75,7 +77,7 @@ def publish(
         if action:
             body["actions"] = [{"id": action[0], "fallback_label": _cut(action[1], 20), "link": link}]
     if todo:
-        body["todo_reminder"] = True
+        channels = ["email", "feishu"]
     if channels:
         body["channels"] = channels
     _later("/notifications", body)
