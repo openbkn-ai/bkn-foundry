@@ -972,6 +972,16 @@ func Test_CheckDirectMappingConditions(t *testing.T) {
 			So(result, ShouldBeFalse)
 		})
 
+		Convey("失败 - 没有映射规则时不关联任何对象", func() {
+			source := map[string]any{"id": "123"}
+			target := map[string]any{"target_id": "123"}
+
+			for _, mappingRules := range [][]interfaces.Mapping{nil, {}} {
+				So(CheckDirectMappingConditions(source, target, mappingRules, true), ShouldBeFalse)
+				So(CheckDirectMappingConditions(target, source, mappingRules, false), ShouldBeFalse)
+			}
+		})
+
 		Convey("失败 - 字段缺失", func() {
 			currentObjectData := map[string]any{
 				"id": "123",

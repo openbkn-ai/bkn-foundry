@@ -767,6 +767,11 @@ func (kns *knowledgeNetworkService) getNextObjectsInStep(ctx context.Context,
 	objectType interfaces.ObjectTypeWithKeyField,
 	step *stepTargetFilter) (map[string]interfaces.Objects, error) {
 
+	if query.SkippedRelations != nil && !logics.HasDataSource(objectType.DataSource) {
+		// An exploration discovers its object types. One that no data is bound to yet has no objects.
+		return nil, nil
+	}
+
 	// Determine the next object type from the relation direction.
 	var nextObjectTypeID string
 	isForward := true
@@ -902,6 +907,11 @@ func (kns *knowledgeNetworkService) getNextObjectsByIndirectRelation(ctx context
 
 	mappingRules := edge.RelationType.MappingRules.(*interfaces.InDirectMapping)
 	if err := requireRelationBacking(ctx, edge, mappingRules); err != nil {
+		if query.SkippedRelations != nil {
+			// An exploration discovers its relation types. One that no resource is bound to
+			// yet relates no objects, as a direct one without a mapping does.
+			return nil, nil
+		}
 		return nil, err
 	}
 	if !step.resolved {

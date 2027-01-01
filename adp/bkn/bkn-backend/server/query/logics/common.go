@@ -391,6 +391,12 @@ func BuildCondition(viewQuery *interfaces.ViewQuery, mappingRules []interfaces.M
 func CheckDirectMappingConditions(currentObjectData map[string]any,
 	nextObject map[string]any, mappingRules []interfaces.Mapping, isForward bool) bool {
 
+	// A relation without a mapping relates no objects: with nothing to compare,
+	// every pair would match.
+	if len(mappingRules) == 0 {
+		return false
+	}
+
 	for _, mapping := range mappingRules {
 		var sourceValue, targetValue interface{}
 		var ok bool
