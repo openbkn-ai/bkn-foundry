@@ -449,6 +449,7 @@ func rawQueryParameterReason(status int, body []byte) interfaces.DependencyError
 	switch {
 	case status == http.StatusBadRequest && refusal.ErrorCode == "VegaBackend.Query.InvalidParameter" &&
 		(refusal.Metadata.Reason == interfaces.DependencyInvalidTemporalFormat ||
+			refusal.Metadata.Reason == interfaces.DependencySQLSourceAliasConflict ||
 			refusal.Metadata.Reason == interfaces.DependencyUnsupportedViewSQLSource):
 		return refusal.Metadata.Reason
 	case status == http.StatusNotImplemented && refusal.ErrorCode == "VegaBackend.Query.MultiCatalogNotSupported" &&

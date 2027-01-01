@@ -27,8 +27,56 @@ func (s *cypherQueryService) rawQuery(ctx context.Context, query interfaces.Cyph
 		}
 		sent := request
 		sent.QueryTimeoutSec = timeoutSec
-		return s.vba.RawQuery(ctx, &sent, isProxyReq)
+		response, err := s.vba.RawQuery(ctx, &sent, isProxyReq)
+		rejection := statementRejection(err)
+		if rejection == nil || rejection.Kind != interfaces.DependencySQLSourceAliasConflict {
+			return response, err
+		}
+		// Vega reports the conflict during binding, before executing the read.
+		// Retry under the same identity with distinct names for the SQL projections.
+		names := newSQLProjectionNames()
+		if compiled.graph != nil {
+			sent.Query, err = compiled.graph.generate(DialectMySQL, interfaces.CYPHER_DEFAULT_LIMIT, names)
+		} else {
+			sent.Query, err = Generate(compiled.plan, GenerateOptions{
+				Dialect: DialectMySQL, DefaultLimit: interfaces.CYPHER_DEFAULT_LIMIT, names: names,
+			})
+		}
+		if err != nil {
+			return nil, err
+		}
+		sent.QueryTimeoutSec, err = s.statementTimeoutSec(ctx, query)
+		if err != nil {
+			return nil, interfaces.NewDependencyError("vega", "raw_query", interfaces.DependencyTimeout, 0)
+		}
+		response, err = s.vba.RawQuery(ctx, &sent, isProxyReq)
+		if err == nil {
+			restoreProjectionNames(response, names.aliases)
+		}
+		return response, err
 	})
+}
+
+func restoreProjectionNames(response *interfaces.RawQueryResponse, aliases map[string]string) {
+	names := make(map[string]string, len(aliases))
+	for name, alias := range aliases {
+		names[alias] = name
+	}
+	for i := range response.Columns {
+		if name, found := names[response.Columns[i].Name]; found {
+			response.Columns[i].Name = name
+		}
+	}
+	for i, row := range response.Entries {
+		values := make(map[string]any, len(row))
+		for name, value := range row {
+			if original, found := names[name]; found {
+				name = original
+			}
+			values[name] = value
+		}
+		response.Entries[i] = values
+	}
 }
 
 // tableReader reads the bind-join executor's pages. A single page may come from

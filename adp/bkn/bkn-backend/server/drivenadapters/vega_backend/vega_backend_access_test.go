@@ -980,6 +980,8 @@ func TestRawQueryClassifiesFailureMetadata(t *testing.T) {
 	}{
 		{"reason only", invalidCode, 400, `{"reason":"invalid_temporal_format"}`, interfaces.DependencyInvalidTemporalFormat},
 		{"extra metadata", invalidCode, 400, `{"reason":"invalid_temporal_format","private":"source secret"}`, interfaces.DependencyInvalidTemporalFormat},
+		{"source alias conflict", invalidCode, 400, `{"reason":"source_alias_conflict"}`, interfaces.DependencySQLSourceAliasConflict},
+		{"source alias conflict after execution", "VegaBackend.Query.ExecuteFailed", 500, `{"reason":"source_alias_conflict"}`, interfaces.DependencyDownstreamError},
 		{"unsupported view source", invalidCode, 400, `{"reason":"unsupported_view_sql_source","private":"source secret"}`, interfaces.DependencyUnsupportedViewSQLSource},
 		{"view across catalogs", "VegaBackend.Query.MultiCatalogNotSupported", 501, `{"reason":"unsupported_view_sql_source"}`, interfaces.DependencyUnsupportedViewSQLSource},
 		{"legacy multi-catalog failure", "VegaBackend.Query.MultiCatalogNotSupported", 501, `{}`, interfaces.DependencyUnsupportedSource},

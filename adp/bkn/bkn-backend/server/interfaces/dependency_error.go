@@ -33,6 +33,8 @@ const (
 	DependencyUnknownColumn DependencyErrorKind = "unknown_column"
 	// DependencyInvalidTemporalFormat covers the format and precision of a date value.
 	DependencyInvalidTemporalFormat DependencyErrorKind = "invalid_temporal_format"
+	// DependencySQLSourceAliasConflict reports a projection Vega rejected during binding.
+	DependencySQLSourceAliasConflict DependencyErrorKind = "source_alias_conflict"
 )
 
 // DependencyError carries only a safe machine-readable category. Raw response

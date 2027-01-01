@@ -14,7 +14,7 @@ require (
 	github.com/go-redis/redis/v8 v8.11.5
 	github.com/mitchellh/mapstructure v1.5.0
 	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261214062535-ad7c5edcbd87
-	github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server v0.0.0-20261227125238-197d9ecbb521
+	github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server v0.0.0-20270101113227-4be1da2becd1
 	github.com/openbkn-ai/licverify v0.5.1
 	github.com/opensearch-project/opensearch-go/v5 v5.2.3
 	github.com/robfig/cron/v3 v3.0.1

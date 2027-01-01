@@ -103,12 +103,13 @@ func listValueType(schema *Schema, sub *Plan) string {
 // second WITH groups by the first list, so with no row to group it returns
 // nothing, while an empty first stage still gives an empty list and a row.
 // Grouping by e.one returns no row when e has none.
-func generateIntersection(node *PlanIntersection, dialect Dialect) (string, error) {
+func generateIntersection(node *PlanIntersection, dialect Dialect, names *sqlProjectionNames) (string, error) {
 	g := &generator{dialect: dialect}
-	value := g.identifier("value")
+	listNames := names.child()
+	value := g.identifier(listNames.alias("value"))
 	stages := [2]string{}
 	for i, list := range node.Lists {
-		sql, err := Generate(list, GenerateOptions{Dialect: dialect})
+		sql, err := Generate(list, GenerateOptions{Dialect: dialect, names: listNames})
 		if err != nil {
 			return "", err
 		}
@@ -133,19 +134,44 @@ func generateIntersection(node *PlanIntersection, dialect Dialect) (string, erro
 		}
 		switch {
 		case item.Common:
-			g.out.WriteString("COUNT(b." + value + ")")
+			g.out.WriteString("COUNT(b.")
+			g.out.WriteString(value)
+			g.out.WriteString(")")
 		case item.List == filtered:
-			g.out.WriteString("COUNT(a." + value + ")")
+			g.out.WriteString("COUNT(a.")
+			g.out.WriteString(value)
+			g.out.WriteString(")")
 		default:
-			g.out.WriteString("MAX(c." + g.identifier("n") + ")")
+			g.out.WriteString("MAX(c.")
+			g.out.WriteString(g.identifier("n"))
+			g.out.WriteString(")")
 		}
-		g.out.WriteString(" AS " + g.identifier(item.Alias))
+		g.out.WriteString(" AS ")
+		g.out.WriteString(g.identifier(names.alias(item.Alias)))
 	}
-	g.out.WriteString(" FROM (SELECT 1 AS " + g.identifier("one") + " FROM (" + stages[1] + ") s LIMIT 1) e")
-	g.out.WriteString(" LEFT JOIN " + values(filtered, node.Distinct[filtered]) + " a ON 1 = 1")
-	g.out.WriteString(" LEFT JOIN " + values(other, true) + " b ON a." + value + " = b." + value)
-	g.out.WriteString(" CROSS JOIN (SELECT " + count + " AS " + g.identifier("n") + " FROM (" + stages[other] + ") s) c")
-	g.out.WriteString(" GROUP BY e." + g.identifier("one"))
+	g.out.WriteString(" FROM (SELECT 1 AS ")
+	g.out.WriteString(g.identifier("one"))
+	g.out.WriteString(" FROM (")
+	g.out.WriteString(stages[1])
+	g.out.WriteString(") s LIMIT 1) e")
+	g.out.WriteString(" LEFT JOIN ")
+	g.out.WriteString(values(filtered, node.Distinct[filtered]))
+	g.out.WriteString(" a ON 1 = 1")
+	g.out.WriteString(" LEFT JOIN ")
+	g.out.WriteString(values(other, true))
+	g.out.WriteString(" b ON a.")
+	g.out.WriteString(value)
+	g.out.WriteString(" = b.")
+	g.out.WriteString(value)
+	g.out.WriteString(" CROSS JOIN (SELECT ")
+	g.out.WriteString(count)
+	g.out.WriteString(" AS ")
+	g.out.WriteString(g.identifier("n"))
+	g.out.WriteString(" FROM (")
+	g.out.WriteString(stages[other])
+	g.out.WriteString(") s) c")
+	g.out.WriteString(" GROUP BY e.")
+	g.out.WriteString(g.identifier("one"))
 	if g.err != nil {
 		return "", g.err
 	}
