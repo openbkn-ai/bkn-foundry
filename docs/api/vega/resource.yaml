@@ -184,6 +184,7 @@ paths:
           响应映射始终按 `original_name` 取值，业务展示文案可通过 `display_name` 设置。
         - 逻辑视图的直接来源须属于视图的 `catalog_id`。自定义 SQL 查询视图和复合视图的每个来源
           须为可在源库执行 SQL 的物理表（`category=table`）。
+        - 逻辑视图创建、更新和预览使用相同的字段规则。投影、条件或连接显式引用类型为 `other` 的字段时返回 HTTP 400。
         - 创建自定义 SQL 查询视图或复合视图需要目标 Catalog 的 `resource_manage` 和所有直接来源的 `query_data`。
           先预览以取得 `schema_definition`，再将完整非空数组随视图定义一起提交。
           服务端重新推导输出，逐项核对列数、名称、类型及顺序，并保存业务名称、描述和是否允许过滤。
@@ -236,6 +237,7 @@ paths:
         `derived` 提交非空的 `schema_definition`，服务端按当前字段映射和固定过滤读取样例。
         `query` 和 `composite` 省略 `schema_definition` 或传 `null`，分别从 SELECT
         和 Join 或 Union 的组合结果推导字段。响应保留输出字段顺序，可用于创建或更新。
+        投影、条件或连接显式引用类型为 `other` 的字段时，在执行样例查询前返回 HTTP 400。
         三类逻辑视图的公开输出字段名均须匹配 `^[A-Za-z][A-Za-z0-9_]{0,254}$`。
         创建草稿需要目标 Catalog 的 `resource_manage`。编辑草稿带上已存视图的 `id`，
         服务端核对现有视图的目录、类别、类型以及调用方的 `modify` 权限。
@@ -885,14 +887,15 @@ components:
         filterable:
           type: boolean
           description: |
-            是否允许该 Schema 中的字段参与过滤条件。显式 true/false 均保留；false 不影响字段投影或返回，
+            是否允许该 Schema 中的字段参与过滤条件。false 不影响字段投影或返回。
             true 仍受已有类型、操作符、通道和连接器能力校验，不表示全文索引、聚合或访问权限。
             历史缺失时，integer / unsigned integer / large_integer / float / decimal / string / text /
             date / time / datetime / timestamp / boolean / vector 默认 true；
             ip / binary / json / other / point / shape 及未知类型默认 false。
             IP 过滤暂不启用，但保留 ip 类型用于历史 Schema、读取和投影；省略开关时补 false，
             不主动改写已有显式值，显式 true 保存仍受实际连接器或 LIM 能力校验。
-            扫描时由连接器补齐，Index 结合原生类型、index/doc_values 和子字段配置判断；刷新保留已有字段保存的显式值。
+            扫描时由连接器补齐，Index 结合原生类型、index/doc_values 和子字段配置判断。
+            重新扫描得到的 other 字段强制设为 false，其余字段保留已保存的显式值。
             GET 返回有效布尔值但不写回数据库，升级不主动批量回填；正常保存可持久化补齐值。
             PUT 提交 schema_definition 时本字段必填，缺失、null 或非布尔值返回 400。
             保存显式 true 时由源连接器或 Dataset LIM 校验主字段能力；新建时补齐后将持久化的有效 true 同样校验。
@@ -1669,6 +1672,10 @@ components:
         保存作者编写的只读 SQL。可引用视图所在物理 Catalog 内可在源库执行 SQL 的一张或多张物理表
         （`category=table`）。支持显式投影、WHERE、标量表达式、JOIN、自关联及 UNION。
         计算列须使用唯一的显式别名，无类型的 NULL 须显式 CAST。
+        预览和保存时，显式输出别名不能占用当前 SELECT 作用域中的来源列公开名，包括类型为 `other` 的列。
+        允许直接投影保留本列名称，例如 `id AS id`。重命名或计算结果占用来源列名时返回 HTTP 400。
+        已保存视图读取源表或已发布本地索引时，校验实际引用的字段。新增与输出别名同名的列，只要原字段绑定仍然有效，
+        视图就可继续读取。被引用的字段被删除、改型，或字段引用产生歧义时，返回视图定义失效。
         定义暂不支持通配符、聚合、分组、作者编写的子查询、SELECT DISTINCT、ORDER BY 和 LIMIT/OFFSET。
       type: object
       required: [query_format, query]

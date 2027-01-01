@@ -146,10 +146,10 @@ func (b *treeBuilder) selectQuery(ctx g.ISelectQueryContext) *sb.SelectBuilder {
 		}
 		expr := b.expr(item.Expression())
 		if item.Identifier() != nil {
-			expr = &sb.Alias{Expr: expr, Name: identifier(item.Identifier())}
+			expr = &sb.Alias{Expr: expr, Name: identifier(item.Identifier()), Explicit: true}
 		} else if _, column := expr.(*sb.Column); !column && expr != nil {
 			name := b.projectionName(item.Expression(), expr)
-			expr = &sb.Alias{Expr: expr, Name: name, Implicit: true}
+			expr = &sb.Alias{Expr: expr, Name: name}
 		}
 		query.Columns(expr)
 	}

@@ -647,7 +647,7 @@ func (dtw *DiscoverTaskWorker) enrichResourceLogicalViewRowCount(ctx context.Con
 		NeedTotal:        true,
 		IgnoreLocalIndex: &ignoreLocalIndex,
 		Timeout:          resourceCountTimeout,
-	})
+	}, nil)
 	cancel()
 
 	if parentErr := ctx.Err(); parentErr != nil {

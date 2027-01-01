@@ -118,6 +118,65 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	restoreGinMode := setGinMode()
 	defer restoreGinMode()
 
+	t.Run("other table fields", func(t *testing.T) {
+		resource := &interfaces.Resource{
+			EntityMetadata: interfaces.EntityMetadata{ID: "fixture"},
+			Category:       interfaces.ResourceCategoryTable,
+			SchemaDefinition: []*interfaces.Property{
+				{Name: "id", Type: interfaces.DataType_Integer},
+				{Name: "embedding", Type: interfaces.DataType_Other},
+				{Name: "label", Type: interfaces.DataType_String},
+			},
+		}
+
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{name: "output field", body: `{"output_fields":["id","embedding"]}`},
+			{name: "sort", body: `{"sort":[{"field":"embedding","direction":"asc"}]}`},
+			{name: "filter", body: `{"filter_condition":{"operation":"null","field":"embedding"}}`},
+			{name: "filter operand", body: `{"filter_condition":{"operation":"==","field":"id","value_from":"field","value":"embedding"}}`},
+			{name: "aggregate", body: `{"aggregation":{"property":"embedding","aggr":"count"}}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				engine, _, _, rds := setupResourceDataHandlerTest(t)
+				expectValidatedResourceDataQuery(t, rds, resource, nil)
+				req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/fixture/data",
+					strings.NewReader(tc.body))
+				req.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, req)
+
+				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+				assert.Contains(t, w.Body.String(), "embedding")
+			})
+		}
+
+		t.Run("default projection preserves other columns in the schema only", func(t *testing.T) {
+			engine, _, _, rds := setupResourceDataHandlerTest(t)
+			expectValidatedResourceDataQuery(t, rds, resource, func(_ context.Context,
+				params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+				require.Equal(t, []string{"id", "label"}, params.OutputFields)
+				return &interfaces.ResourceDataQueryResult{
+					Entries: []map[string]any{{"id": 1, "label": "row one"}},
+				}, nil
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/fixture/data",
+				strings.NewReader(`{"paging":{"mode":"single","limit":10}}`))
+			req.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), "row one")
+			assert.NotContains(t, w.Body.String(), "embedding")
+			assert.Equal(t, "embedding", resource.SchemaDefinition[1].Name)
+		})
+	})
+
 	t.Run("queries resource data", func(t *testing.T) {
 		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()

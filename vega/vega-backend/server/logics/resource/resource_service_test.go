@@ -5427,6 +5427,34 @@ func TestResourceServiceInternalUpdateDiscoveryMetadata(t *testing.T) {
 		})
 	}
 
+	t.Run("refresh disables filtering for a field that becomes other", func(t *testing.T) {
+		rs, ra, _, _, _, _, _ := newTestService(t)
+		expectResourceServiceTransaction(t, rs, true)
+		current := &interfaces.Resource{
+			EntityMetadata: interfaces.EntityMetadata{ID: "table"}, Category: interfaces.ResourceCategoryTable, UpdateTime: 42,
+			SchemaDefinition: []*interfaces.Property{
+				{Name: "value", OriginalName: "value", Type: interfaces.DataType_String, Filterable: new(true)},
+				{Name: "label", OriginalName: "label", Type: interfaces.DataType_String, Filterable: new(false)},
+			},
+		}
+		refreshed := *current
+		refreshed.SchemaDefinition = []*interfaces.Property{
+			{Name: "value", OriginalName: "value", Type: interfaces.DataType_Other, Filterable: new(false)},
+			{Name: "label", OriginalName: "label", Type: interfaces.DataType_String, Filterable: new(true)},
+		}
+		ra.EXPECT().GetByID(gomock.Any(), gomock.Not(nil), current.ID).Return(current, nil)
+		ra.EXPECT().UpdateDiscoveryMetadata(gomock.Any(), gomock.Not(nil), &refreshed, int64(42)).
+			DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.Resource, _ int64) (int64, error) {
+				require.NotNil(t, got.SchemaDefinition[0].Filterable)
+				assert.False(t, *got.SchemaDefinition[0].Filterable)
+				assert.False(t, *got.SchemaDefinition[1].Filterable)
+				return 1, nil
+			})
+
+		require.NoError(t, rs.InternalUpdateDiscoveryMetadata(t.Context(), nil, &refreshed, 42))
+		assert.True(t, *current.SchemaDefinition[0].Filterable)
+	})
+
 	t.Run("rename preserves filterability and stale key configuration", func(t *testing.T) {
 		rs, ra, _, _, _, _, _ := newTestService(t)
 		expectResourceServiceTransaction(t, rs, true)

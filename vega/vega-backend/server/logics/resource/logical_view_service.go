@@ -69,9 +69,9 @@ func prepareLogicalView(ctx context.Context, lvs interfaces.LogicalViewService, 
 
 // QueryLogicalViewWithPaging queries a view with the registered service.
 func QueryLogicalViewWithPaging(ctx context.Context, view *interfaces.Resource,
-	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+	params *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 	if lvs := GetLogicalViewService(); lvs != nil {
-		return lvs.QueryWithPaging(ctx, view, params)
+		return lvs.QueryWithPaging(ctx, view, params, session)
 	}
 	return nil, logicalViewServiceUnavailable(ctx)
 }

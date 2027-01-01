@@ -31,10 +31,14 @@ info:
 
     Table 和逻辑视图统一以 `Resource.schema_definition[].name` 为唯一公开字段名称，字段、来源别名和输出别名
     精确区分大小写；不接受隐藏物理名称或源端大小写兼容。未知字段和大小写不符在访问连接器前返回安全 400。
-    投影 `*` / `alias.*` 按公开 Schema 顺序展开，`COUNT(*)` 保持函数语义；空或缺失 Schema 不回退源端解析，
-    但常量投影及 `COUNT(*)` 不需要字段。Table 的公开名称匹配后映射到物理列，结果仍保留公开名称。
+    投影 `*` / `alias.*` 按公开 Schema 顺序展开，并跳过类型为 `other` 的字段。
+    显式引用 `other` 字段时，在执行源端查询前返回 HTTP 400 `VegaBackend.Query.UnsupportedOutputField`。
+    星号展开后没有可查询的输出字段时返回 HTTP 400 `VegaBackend.Query.NoQueryableFields`。
+    空或缺失 Schema 不回退源端解析。常量投影及 `COUNT(*)` 不需要字段。Table 的公开名称匹配后映射到物理列，结果仍保留公开名称。
     SELECT、WHERE、JOIN ON 只解析来源列；GROUP BY 来源列优先，再输出别名；HAVING 和 ORDER BY 输出别名优先，
     再来源列，聚合函数内部参数始终解析来源列。子查询只公开其投影，UNION 只公开首分支结果名称。
+    显式输出别名不能占用当前 SELECT 作用域中的来源列公开名，包括类型为 `other` 的列。
+    允许直接投影保留本列名称，例如 `id AS id`。重命名或计算结果占用来源列名时返回 HTTP 400。
 
     UNION 分支须属于同一物理 Catalog，按列位置组合；结果列名取首分支，类型兼容性遵循源端规则。
     UNION（包括显式 UNION DISTINCT）去重，UNION ALL 保留重复行；混合链按左结合处理，括号保留分组。
@@ -301,6 +305,7 @@ components:
           能唯一对应一个公开字段则带上该公开字段名，否则为不带列名的 `query references an unknown column`
           （只在 SQL 查询首次执行时对应；游标翻页等路径不带列名）。
           连接器明确识别到源库拒绝日期格式或精度时，`metadata.reason` 为 `invalid_temporal_format`。
+          输出别名与来源列名冲突时，`metadata.reason` 为 `source_alias_conflict`。
           逻辑视图来源类型不支持 SQL 时，`metadata.reason` 为 `unsupported_view_sql_source`。
           其他连接器明确归类的参数错误固定为 `invalid source query parameter`。
           这些错误均不包含数据库驱动原文。

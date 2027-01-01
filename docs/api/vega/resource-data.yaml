@@ -625,8 +625,10 @@ components:
             返回 HTTP 400 `VegaBackend.Query.NoQueryableFields`。
             索引通道返回实际评分，包括读取自身已发布索引的自定义 SQL 查询视图和复合视图，以及读取来源
             Dataset 索引的衍生视图。SQL 物理表、自定义 SQL 查询视图和复合视图回源时省略系统评分字段，保留其余投影。
-            省略或传空列表使用默认投影。本地索引通道对 Binary/Other 字段保留 unavailable
-            展示语义，显式请求与默认投影一致；该占位表示索引中无法读取原值。
+            省略或传空列表使用默认投影。Table 和逻辑视图的回源及本地索引查询均在默认投影中省略
+            `other` 字段。筛选、分组、排序及聚合参数显式引用这类字段时返回 HTTP 400；`COUNT(*)` 仍可统计行数。
+            本地索引通道对无法读取的 Binary 字段保留 unavailable 展示语义，显式请求与默认投影一致。
+            API 资源走本地索引时，无法读取的 `other` 字段也可返回 unavailable。
             OpenSearch 明细查询按显式请求的公开名裁剪文档字段，保留选中嵌套字段的结构与文档元数据。
             系统评分占用 `_score` 响应键时，发布在该前缀下的业务子字段按完整公开名返回，例如 `_score.quality`。
             聚合查询只能指定分组字段和实际聚合结果别名（未指定 alias 时为 `__value`）；
@@ -843,7 +845,7 @@ components:
             当前查询无法提供该字段内容（例如该字段不在本地索引中）。
             它不表示源值为 NULL；真实空值返回 null，缺失字段仅表示本次未返回。
             `metadata` / `content` 分别表示 Binary 长度或 Base64 内容。
-            外部数据源查询中 Other 的值按源端返回，JSON 按上述字符串约定返回，均不按 ResourceValue 包装或解读。
+            Table 和逻辑视图查询省略 `other` 字段。JSON 按上述约定返回。
           type: array
           items:
             $ref: "#/components/schemas/Document"
@@ -863,8 +865,9 @@ components:
             type: string
     ResourceValue:
       description: |
-        Binary 字段的特殊值表示；本地索引中未存储的 Binary/Other 也可返回 unavailable。
-        源查询中 Other 字段直接返回源值，不使用该包装。真实空值返回 null；缺失字段不能解释为 NULL。
+        Binary 字段的特殊值表示。本地索引中未存储的 Binary 字段，以及 API 资源本地索引中无法读取的
+        `other` 字段，可返回 unavailable。
+        真实空值返回 null；缺失字段表示本次未返回。
       type: object
       required: [mode]
       properties:

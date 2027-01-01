@@ -28,6 +28,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/dataset"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_error"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/binding"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/compiler"
@@ -334,8 +335,11 @@ func (rqs *rawQueryService) prepareSQLBuilder(ctx context.Context, query *sb.Sel
 	for _, table := range sqlBuilderTables(query) {
 		bindSQLTableMetadata(table, resources[table.ResourceID])
 	}
-	if err := binding.BindColumnsWithConnector(query, resources, conn); err != nil {
+	if err := binding.BindColumnsWithConnector(query, resources, conn, false); err != nil {
 		_ = conn.Close(ctx)
+		if httpErr := query_error.OutputFieldHTTPError(ctx, err); httpErr != nil {
+			return nil, httpErr
+		}
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
 

@@ -745,6 +745,68 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 			})
 		}
 	})
+	t.Run("rejects Other columns before executing SQL", func(t *testing.T) {
+		for _, tc := range []struct {
+			sql, code, detail string
+		}{
+			{"SELECT opaque FROM {{orders}}", verrors.VegaBackend_Query_UnsupportedOutputField, `output field "opaque" is not supported by this query channel`},
+			{"SELECT COUNT(*) FROM {{orders}} WHERE opaque IS NOT NULL", verrors.VegaBackend_Query_UnsupportedOutputField, `output field "opaque" is not supported by this query channel`},
+			{"SELECT * FROM {{orders}}", verrors.VegaBackend_Query_NoQueryableFields, "resource schema has no queryable fields"},
+		} {
+			t.Run(tc.sql, func(t *testing.T) {
+				svc, rs, cs, _ := mysqlRawServices(t)
+				orders := builderTestResource()
+				orders.SchemaDefinition = []*interfaces.Property{{Name: "opaque", OriginalName: "private_original", Type: interfaces.DataType_Other}}
+				mysqlRawMetadata(rs, cs, orders)
+				connector := expectSQLPreparationConnector(t, cs, "mysql")
+				connector.EXPECT().Close(gomock.Any()).Return(nil)
+
+				result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: tc.sql})
+				assert.Nil(t, result)
+				var failure *httperrors.HTTPError
+				require.ErrorAs(t, err, &failure)
+				assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
+				assert.Equal(t, tc.code, failure.ErrorCode)
+				assert.Equal(t, tc.detail, failure.ErrorDetails)
+			})
+		}
+	})
+	t.Run("expands wildcards in schema order without Other columns", func(t *testing.T) {
+		for _, sql := range []string{"SELECT * FROM {{orders}}", "SELECT o.* FROM {{orders}} o"} {
+			t.Run(sql, func(t *testing.T) {
+				svc, rs, cs, _ := mysqlRawServices(t)
+				orders := builderTestResource()
+				orders.SchemaDefinition = []*interfaces.Property{
+					{Name: "id", Type: interfaces.DataType_Integer},
+					{Name: "opaque", OriginalName: "private_original", Type: interfaces.DataType_Other},
+					{Name: "label", Type: interfaces.DataType_String},
+				}
+				mysqlRawMetadata(rs, cs, orders)
+				connector := expectSQLPreparationConnector(t, cs, "mysql")
+				connector.EXPECT().Close(gomock.Any()).Return(nil)
+				columns := []interfaces.ColumnInfo{
+					{Name: "id", Type: interfaces.DataType_Integer},
+					{Name: "label", Type: interfaces.DataType_String},
+				}
+				entries := []map[string]any{{"id": 1, "label": "first"}}
+				connector.EXPECT().ExecuteSQLBuilder(gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, query *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
+						require.Len(t, query.ColumnsPart, 2)
+						for i, name := range []string{"id", "label"} {
+							column, ok := query.ColumnsPart[i].(*sb.Column)
+							require.True(t, ok, "unexpected projection %T", query.ColumnsPart[i])
+							assert.Equal(t, name, column.Name)
+						}
+						return &interfaces.ResourceDataQueryResult{Columns: columns, Entries: entries}, nil
+					})
+
+				result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: sql})
+				require.NoError(t, err)
+				assert.Equal(t, columns, result.Columns)
+				assert.Equal(t, entries, result.Entries)
+			})
+		}
+	})
 	t.Run("UNION walks all branches and binds repeated resource instances once", func(t *testing.T) {
 		svc, rs, cs, _ := mysqlRawServices(t)
 		orders := builderTestResource()
@@ -920,7 +982,7 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 		mysqlRawMetadata(rs, cs, resource, "test-table")
 		expectSQLPreparationConnector(t, cs, "test-table")
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{
-			Query: "SELECT ROUND(amount,0) AS amount,COUNT(*) AS n FROM {{orders}} GROUP BY amount", QueryFormat: interfaces.QueryFormatSQL,
+			Query: "SELECT ROUND(amount,0) AS rounded_amount,COUNT(*) AS n FROM {{orders}} GROUP BY amount", QueryFormat: interfaces.QueryFormatSQL,
 		})
 		require.NoError(t, err)
 		tables := sqlBuilderTables(prepared.Query)
@@ -928,6 +990,23 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 		assert.Equal(t, []string{"AMOUNT", "id"}, tables[0].ColumnNames)
 		assert.Equal(t, "AMOUNT", prepared.Query.GroupByPart[0].(*sb.Column).Name)
 		assert.Equal(t, "amount", resource.SchemaDefinition[0].Name)
+	})
+	t.Run("rejects an output alias that takes a source column name before executing SQL", func(t *testing.T) {
+		svc, rs, cs, _ := mysqlRawServices(t)
+		mysqlRawMetadata(rs, cs, builderTestResource())
+		connector := expectSQLPreparationConnector(t, cs, "mysql")
+		connector.EXPECT().Close(gomock.Any()).Return(nil)
+
+		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+			Query: "SELECT SUM(id) AS id FROM {{orders}}", QueryFormat: interfaces.QueryFormatSQL,
+		})
+		assert.Nil(t, result)
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
+		assert.Equal(t, verrors.VegaBackend_Query_InvalidParameter, failure.ErrorCode)
+		assert.Equal(t, `output alias "id" conflicts with a source column`, failure.ErrorDetails)
+		assert.Equal(t, map[string]any{"reason": string(interfaces.OutputFieldAliasConflict)}, failure.Metadata)
 	})
 	for _, connectorType := range []string{"mysql", "mariadb", "postgresql"} {
 		t.Run(connectorType+" composite key statistics use the native parser and builder", func(t *testing.T) {

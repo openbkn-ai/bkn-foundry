@@ -8,6 +8,7 @@ package driveradapters
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,7 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
+	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
@@ -129,6 +132,45 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, w.Result().StatusCode)
 		assert.Contains(t, w.Body.String(), "VegaBackend.Query.InvalidParameter.QueryTimeout")
 	})
+	for _, tc := range []struct {
+		name, query, code, detail string
+	}{
+		{
+			name:   "returns the unsupported output field error",
+			query:  "SELECT embedding FROM {{items}}",
+			code:   verrors.VegaBackend_Query_UnsupportedOutputField,
+			detail: `output field "embedding" is not supported by this query channel`,
+		},
+		{
+			name:   "returns the no queryable fields error",
+			query:  "SELECT * FROM {{items}}",
+			code:   verrors.VegaBackend_Query_NoQueryableFields,
+			detail: "resource schema has no queryable fields",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := vmock.NewMockRawQueryService(gomock.NewController(t))
+			failure := httperrors.NewHTTPError(context.Background(), http.StatusBadRequest, tc.code).WithErrorDetails(tc.detail)
+			service.EXPECT().Execute(gomock.Any(), gomock.Any()).Return(nil, failure)
+			engine := setupRawQueryHandlerTest(t, service)
+
+			payload, err := json.Marshal(map[string]string{"query_format": "sql", "query": tc.query})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(string(payload)))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var response struct {
+				Code    string `json:"error_code"`
+				Details string `json:"error_details"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			assert.Equal(t, tc.code, response.Code)
+			assert.Equal(t, tc.detail, response.Details)
+		})
+	}
 }
 
 func TestRestHandlerCloseCursor(t *testing.T) {

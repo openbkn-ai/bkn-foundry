@@ -15,9 +15,10 @@ import (
 )
 
 type publicColumn struct {
-	name     string
-	physical string
-	temporal calendarInfo
+	name      string
+	physical  string
+	temporal  calendarInfo
+	queryable bool
 }
 
 type relationColumns struct {
@@ -46,29 +47,35 @@ type columnScope struct {
 }
 
 type columnBinder struct {
-	resources map[string]*interfaces.Resource
-	origins   map[*sb.Column]columnOrigin
-	aliases   map[string]bool
-	nextAlias int
-	conn      interfaces.TableConnector
+	resources       map[string]*interfaces.Resource
+	origins         map[*sb.Column]columnOrigin
+	aliases         map[string]bool
+	nextAlias       int
+	conn            interfaces.TableConnector
+	savedDefinition bool
 }
 
 // BindColumns 校验并绑定 SQL 字段引用，原地改写查询树。
 // 按 SchemaDefinition.Name 精确匹配字段和别名，检查作用域、引用歧义、UNION 列数及分组/排序位置。
 // 绑定时展开投影星号和输出别名，按需将 Table 公开字段映射为 OriginalName，并补充来源限定。
+// 星号省略 other 字段，显式引用已解析的 other 字段会返回参数错误。
+// 显式输出别名不能占用来源列的公开名，直接投影保留本列名称除外。
 // 调用方须先完成权限、资源和来源检查；含 View 的查询须在展开固定过滤之前调用一次。
 // 校验失败时查询树可能已被部分改写，调用方应丢弃该查询树。
 func BindColumns(query *sb.SelectBuilder, resources map[string]*interfaces.Resource) error {
-	return BindColumnsWithConnector(query, resources, nil)
+	return BindColumnsWithConnector(query, resources, nil, false)
 }
 
 // BindColumnsWithConnector 在绑定字段时应用连接器提供的函数返回类型。
-func BindColumnsWithConnector(query *sb.SelectBuilder, resources map[string]*interfaces.Resource, conn interfaces.TableConnector) error {
+// savedDefinition 为 true 时，沿用已保存的输出别名并校验实际字段引用。
+func BindColumnsWithConnector(query *sb.SelectBuilder, resources map[string]*interfaces.Resource,
+	conn interfaces.TableConnector, savedDefinition bool) error {
 	binder := columnBinder{
-		resources: resources,
-		origins:   make(map[*sb.Column]columnOrigin),
-		aliases:   make(map[string]bool),
-		conn:      conn,
+		resources:       resources,
+		origins:         make(map[*sb.Column]columnOrigin),
+		aliases:         make(map[string]bool),
+		conn:            conn,
+		savedDefinition: savedDefinition,
 	}
 	binder.reserveAliases(query)
 	_, err := binder.selectQuery(query)
@@ -100,7 +107,11 @@ func (binder *columnBinder) relation(node sb.SqlNode) ([]relationColumns, error)
 			if resource.Category == interfaces.ResourceCategoryTable && field.OriginalName != "" {
 				physical = field.OriginalName
 			}
-			column := publicColumn{name: field.Name, physical: physical}
+			column := publicColumn{
+				name:      field.Name,
+				physical:  physical,
+				queryable: field.Type != interfaces.DataType_Other,
+			}
 			if interfaces.DataType_IsDate(field.Type) {
 				kind := calendarTime
 				if interfaces.DataType_HasDatePart(field.Type) {
@@ -152,9 +163,10 @@ func outputRelation(qualifier string, outputs []outputColumn) relationColumns {
 	relation := relationColumns{qualifier: qualifier, columns: make([]publicColumn, 0, len(outputs))}
 	for _, output := range outputs {
 		relation.columns = append(relation.columns, publicColumn{
-			name:     output.name,
-			physical: output.name,
-			temporal: output.temporal,
+			name:      output.name,
+			physical:  output.name,
+			temporal:  output.temporal,
+			queryable: true,
 		})
 	}
 	return relation
@@ -313,6 +325,7 @@ func outputTypeHints(outputs []outputColumn) (map[string]string, map[string][]st
 func bindProjection(projection []sb.SqlNode, scope columnScope) ([]sb.SqlNode, []outputColumn, error) {
 	var columns []sb.SqlNode
 	var outputs []outputColumn
+	omittedFields := false
 	for _, node := range projection {
 		if star, ok := node.(*sb.Star); ok {
 			matched := false
@@ -322,6 +335,10 @@ func bindProjection(projection []sb.SqlNode, scope columnScope) ([]sb.SqlNode, [
 				}
 				matched = true
 				for _, field := range relation.columns {
+					if !field.queryable {
+						omittedFields = true
+						continue
+					}
 					origin := columnOrigin{
 						qualifier: relation.qualifier,
 						table:     relation.table,
@@ -358,6 +375,11 @@ func bindProjection(projection []sb.SqlNode, scope columnScope) ([]sb.SqlNode, [
 		switch projection := node.(type) {
 		case *sb.Alias:
 			name = projection.Name
+			column, direct := projection.Expr.(*sb.Column)
+			keepsColumnName := direct && column.Name == name
+			if projection.Explicit && !scope.binder.savedDefinition && !keepsColumnName && scope.hasSourceColumn(name) {
+				return nil, nil, interfaces.NewOutputFieldError(interfaces.OutputFieldAliasConflict, name)
+			}
 		case *sb.Column:
 			name = projection.Name
 		}
@@ -379,9 +401,23 @@ func bindProjection(projection []sb.SqlNode, scope columnScope) ([]sb.SqlNode, [
 		})
 	}
 	if len(columns) == 0 {
+		if omittedFields {
+			return nil, nil, interfaces.NewOutputFieldError(interfaces.OutputFieldNoneQueryable, "")
+		}
 		return nil, nil, interfaces.NewConditionBuildError("query has no public output columns")
 	}
 	return columns, outputs, nil
+}
+
+func (scope columnScope) hasSourceColumn(name string) bool {
+	for _, source := range scope.sources {
+		for _, field := range source.columns {
+			if field.name == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validateGroupPosition(node sb.SqlNode, width uint64) error {
@@ -439,6 +475,9 @@ func (scope columnScope) column(column *sb.Column) (sb.SqlNode, error) {
 		}
 	}
 	if matched != nil {
+		if !matched.queryable {
+			return nil, interfaces.NewOutputFieldError(interfaces.OutputFieldUnsupported, matched.name)
+		}
 		if qualifier == "" && (len(scope.sources) > 1 || scope.preferOutput) {
 			qualifier = scope.binder.originQualifier(origin)
 		}
