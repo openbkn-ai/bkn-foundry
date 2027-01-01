@@ -18,6 +18,7 @@ import uvicorn
 
 from app import audit, config, db
 from app.main import create_app
+from app.notices import Notices
 from app.outbound import Outbound
 from app.peers import Peers
 
@@ -44,7 +45,8 @@ def main() -> None:
     peers = Peers(settings.hydra_admin_url, settings.safe_url)
     outbound = Outbound(settings.internal_hosts, resolve, Local(int(sys.argv[1])))
     engine = db.connect(os.environ[DSN])
-    app = create_app(settings, engine, peers, audit.connect(settings.audit, peers), outbound)
+    notices = Notices(engine, peers, settings.notify_url)
+    app = create_app(settings, engine, peers, audit.connect(settings.audit, peers), outbound, notices)
     listening = socket.create_server(("127.0.0.1", 0))
     print(listening.getsockname()[1], flush=True)
     uvicorn.Server(uvicorn.Config(app, access_log=False)).run(sockets=[listening])

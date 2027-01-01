@@ -27,6 +27,7 @@ from ..db import time_text
 from ..errors import RESOURCE_NOT_FOUND, RequestError
 from ..oauth import client, flow, grants, registration, setup
 from ..oauth.discovery import AuthorizationServer, host_of, proposed_scopes
+from ..state import CLIENT_REJECTED
 from .public import PREFIX, details, find, forbidden, not_found, shown_address
 from .shared import Body, ConnectionId, Uuid, http_address
 
@@ -156,6 +157,7 @@ def router() -> APIRouter:
             setup.Wish(**dict(body)),
         )
         platform.audit.record(request, audit.user(user), audit.UPDATE_CLIENT, row, 200)
+        platform.notices.settle(connection_id)
         return details(request, dataclasses.replace(connection, row=row))
 
     @api.post("/connections/{connection_id}/authorize")
@@ -192,6 +194,7 @@ def router() -> APIRouter:
         row = _editable(request, user, connection_id, audit.REVOKE).row
         if grant := grants.remove(platform.engine, *grants.shared(connection_id)):
             platform.audit.record(request, audit.user(user), audit.REVOKE, row, 204)
+            platform.notices.settle(connection_id)
             later.add_task(_revoke_there, request, grant, row)
 
     @api.get("/me/connections/{connection_id}")
@@ -245,6 +248,7 @@ def router() -> APIRouter:
         row = connections.by_id(platform.engine, [grant.f_connection_id]).get(grant.f_connection_id)
         if row:
             platform.audit.record(request, audit.user(user), audit.REVOKE, row, 204)
+        platform.notices.settle(grant.f_connection_id)
         later.add_task(_revoke_there, request, grant, row)
 
     return api
@@ -268,8 +272,12 @@ def open_router() -> APIRouter:
         query = {"state": state, "code": code, "iss": iss, "error": error}
         given = {name: value for name, value in query.items() if value is not None}
         back, cookie = flow.finish(settings, platform.engine, platform.outbound, given, request.cookies)
-        if back.row:
+        if back.result == flow.SUCCEEDED:
             platform.audit.record(request, audit.user(back.actor), audit.AUTHORIZE, back.row, 303)
+            platform.notices.settle(back.row.f_connection_id)
+        elif back.result == CLIENT_REJECTED:
+            # The user cannot do anything about it.
+            platform.notices.tell(back.row.f_connection_id, grants.SHARED)
         response = RedirectResponse(settings.studio_url + back.path, 303)
         # This address has the code in it.
         response.headers["Referrer-Policy"] = "no-referrer"

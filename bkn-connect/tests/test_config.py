@@ -76,7 +76,9 @@ def test_other_bad_values_are_refused(environ, name, value):
 
 
 def test_where_the_platform_is(environ):
-    settings = config.load(environ)
+    assert config.load(environ).notify_url == "http://bkn-notify:8080"
+    settings = config.load({**environ, "BKN_NOTIFY_URL": ""})
+    assert settings.notify_url is None
     assert (settings.hydra_admin_url, settings.safe_url) == (
         "http://bkn-safe-hydra-admin:4445",
         "http://bkn-safe:3000",

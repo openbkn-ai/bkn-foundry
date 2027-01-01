@@ -56,6 +56,8 @@ class Settings:
     studio_url: str | None = None
     hydra_admin_url: str = "http://bkn-safe-hydra-admin:4445"
     safe_url: str = "http://bkn-safe:3000"
+    # Unset, nobody is told when a call fails.
+    notify_url: str | None = None
     audit: Audit | None = None
     # The platform's own services, which no address of a connection or of an authorization server may
     # lead to.
@@ -98,6 +100,8 @@ def load(environ: Mapping[str, str] | None = None) -> Settings:
         studio_url=_url(env, "CONNECT_STUDIO_URL"),
         hydra_admin_url=_url(env, "CONNECT_HYDRA_ADMIN_URL") or Settings.hydra_admin_url,
         safe_url=_url(env, "CONNECT_SAFE_URL") or Settings.safe_url,
+        # The name other services of the platform use as well.
+        notify_url=_url(env, "BKN_NOTIFY_URL"),
         audit=_audit(env, required),
         internal_hosts=_internal_hosts(env),
         client_metadata_document=_client_metadata_document(env),

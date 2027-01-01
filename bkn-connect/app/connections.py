@@ -245,6 +245,7 @@ def delete_unused(c: Connection, connection_id: str) -> bool:
     ref = db.connection_ref.c
     if c.execute(select(ref.f_slot).where(ref.f_connection_id == connection_id).limit(1)).first():
         return False
-    for table in (db.connection_notice, db.connection_grant, db.connection_env, db.connection):
+    # Not the notices: they are still to be closed.
+    for table in (db.connection_grant, db.connection_env, db.connection):
         c.execute(delete(table).where(table.c.f_connection_id == connection_id))
     return True

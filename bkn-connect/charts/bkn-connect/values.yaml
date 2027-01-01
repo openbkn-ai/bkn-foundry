@@ -61,6 +61,12 @@ depServices:
     port: 3000
     protocol: http
 
+# bkn-notify in-cluster address (BKN_NOTIFY_URL), e.g. http://bkn-notify:8080.
+# It tells users and administrators that calls fail because somebody has to sign
+# in again or replace a credential. Empty turns this off and changes nothing else.
+bknNotify:
+  url: ""
+
 # Records of who created, changed, authorized or deleted a connection, for the
 # platform's audit. The same settings as bkn-safe's; the Secret holds the Kafka
 # account. Off, nothing is recorded.

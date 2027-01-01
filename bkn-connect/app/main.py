@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import audit, config, daily, db, errors, tracing
+from . import audit, config, daily, db, errors, notices, tracing
 from .outbound import Outbound
 from .peers import Peers
 from .routes import internal, oauth, public
@@ -26,12 +26,18 @@ log = logging.getLogger("bkn_connect")
 
 
 def create_app(
-    settings: config.Settings, engine: Engine, peers: Peers, auditor: audit.Audit, outbound: Outbound
+    settings: config.Settings,
+    engine: Engine,
+    peers: Peers,
+    auditor: audit.Audit,
+    outbound: Outbound,
+    notifier: notices.Notices,
 ) -> FastAPI:
     @asynccontextmanager
     async def running(_: FastAPI) -> AsyncIterator[None]:
-        end_daily = daily.start(engine, peers)
+        end_daily = daily.start(engine, peers, notifier)
         yield
+        notifier.close()
         end_daily()
         auditor.close()
         peers.close()
@@ -43,6 +49,7 @@ def create_app(
     app.state.peers = peers
     app.state.audit = auditor
     app.state.outbound = outbound
+    app.state.notices = notifier
     errors.install(app)
     tracing.install(app)
     app.include_router(internal.router())
@@ -97,11 +104,12 @@ def main() -> None:
         log.error("bkn-connect cannot start: %s", exc)
         sys.exit(1)
     log.setLevel(settings.log_level)
-    # One line for each request to Hydra and bkn-safe, otherwise.
+    # One line for each request to Hydra, bkn-safe and bkn-notify, otherwise.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     peers = Peers(settings.hydra_admin_url, settings.safe_url)
     auditor = audit.connect(settings.audit, peers)
-    app = create_app(settings, engine, peers, auditor, Outbound(settings.internal_hosts))
+    notifier = notices.connect(engine, peers, settings.notify_url)
+    app = create_app(settings, engine, peers, auditor, Outbound(settings.internal_hosts), notifier)
     # tracing writes the request log; uvicorn's own would include query strings.
     uvicorn.run(app, host=settings.host, port=settings.port, access_log=False)
 

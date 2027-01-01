@@ -68,7 +68,7 @@ class Return:
     result: str
     # Where in Studio to go. None: nobody knows where the user came from.
     page: str | None = None
-    # What was authorized, and by whom.
+    # The connection, if it is still as it was, and who came back.
     row: Row | None = None
     actor: str | None = None
 
@@ -162,11 +162,11 @@ def _authorized(
     # is looked at.
     issuer = query.get("iss")
     if this.iss_required if issuer is None else issuer != this.issuer:
-        return ISSUER_MISMATCH, None
+        return ISSUER_MISMATCH, row
     if "error" in query or not query.get("code"):
         error = error_code(query.get("error"))
         log.info("%s did not authorize connection %s: %s", this.issuer, row.f_connection_id, error)
-        return DECLINED if error == "access_denied" else REFUSED, None
+        return DECLINED if error == "access_denied" else REFUSED, row
     form = {
         "grant_type": "authorization_code",
         "code": query["code"],
@@ -178,12 +178,12 @@ def _authorized(
         secret = client.secret_of(row, settings.secret_keys)
         answer = client.token_request(http, this, secret, row.f_verify_tls, form)
     except KeyMissing:
-        return KEY_MISSING, None
+        return KEY_MISSING, row
     except TokenError as exc:
         if exc.reason == CLIENT_REJECTED:
             with engine.begin() as c:
                 client.judged(c, row, accepted=False)
-        return exc.reason, None
+        return exc.reason, row
 
     def work(c: Connection) -> bool:
         # Held until the end of the transaction, so that the connection is not deleted and its client

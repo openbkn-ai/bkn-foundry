@@ -49,6 +49,7 @@ app/
   caller.py          who is signed in, and for whom a service of the platform calls
   authz.py           what that user may do with which connections
   peers.py           requests to Hydra and bkn-safe
+  notices.py         telling those who can help when calls fail, over bkn-notify
   daily.py           what is looked after once a day
   audit.py           records for the platform's audit
   locale/            texts that people read
@@ -85,6 +86,7 @@ Environment variables; the chart sets them from `values.yaml`.
 | `CONNECT_CLIENT_METADATA_DOCUMENT` | `false` | `true` publishes the platform's description as an OAuth client; needs an https `CONNECT_PUBLIC_URL` |
 | `CONNECT_HYDRA_ADMIN_URL` | `http://bkn-safe-hydra-admin:4445` | checks access tokens |
 | `CONNECT_SAFE_URL` | `http://bkn-safe:3000` | permissions, names of accounts, AppKeys, credentials of background runs |
+| `BKN_NOTIFY_URL` | | address of bkn-notify, for example `http://bkn-notify:8080`; unset, nobody is told when calls fail |
 | `CONNECT_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error` |
 | `BKN_AUDIT_KAFKA_BROKERS` | | unset, nothing is recorded for the audit |
 | `BKN_AUDIT_KAFKA_USERNAME`, `BKN_AUDIT_KAFKA_PASSWORD` | | required with brokers; SASL PLAIN |
@@ -156,8 +158,8 @@ they are requested as well the next time somebody signs in. Until then the token
 is still used for all other calls.
 
 Once a day, for the first time ten minutes after the start, the authorizations of
-users who no longer exist are deleted. Every replica does this; doing it twice
-changes nothing.
+users who no longer exist are deleted, and notices that are solved but still open
+are closed. Every replica does this; doing it twice changes nothing.
 
 ### Where requests may go
 
@@ -178,6 +180,36 @@ which replaces the built-in list; or turn off checking for one connection.
 
 All of this is about the requests of bkn-connect itself. Calls to the external
 system are made by the calling service.
+
+## Notifications
+
+A call in the background, by a schedule or a program with an AppKey, has nobody
+who reads its error. So when a call fails for want of something that a person can
+do, bkn-connect also tells that person, over bkn-notify: users about their own
+authorization, administrators about a shared one, a fixed credential or the OAuth
+client. The six kinds, with their recipients and links, are in
+[`docs/api/bkn-notify/kinds.md`](../docs/api/bkn-notify/kinds.md). They have the
+name of the connection in them, which is that of the MCP server, and nothing else.
+
+- Only failed calls do this, and users who cannot sign in because the client is
+  rejected. Nothing is looked for in advance, and nobody is told that an
+  authorization will expire.
+- Nobody is told about calls with a draft, tests (`purpose: test`), calls without
+  a user who can be verified, other 403 answers, an authorization server that
+  cannot be reached and a missing encryption key.
+- It is one notice per problem and UTC day, however many calls fail in however many
+  replicas, until the problem is solved. Signing in again makes the next failure
+  another problem; renewing a token does not.
+- It is closed when the problem is solved, or the resource is deleted or no longer
+  published.
+
+No request waits for this. One thread in each replica does it, and reads from the
+database what is wrong now, so it does not matter in which order things arrive.
+`t_connection_notice` has the notices that are not closed. They are written there
+before they are sent; what bkn-notify did not take is sent again with the next
+failed call, and what it did not close is closed by the daily work, which also
+deletes what is older than 90 days. Each time there is a line
+`the notices of connection … are not up to date: …` in the log.
 
 ## Audit
 
@@ -250,10 +282,10 @@ its row locks. It drops and creates the five tables, so it accepts only a schema
 with `test` in its name.
 
 In tests, credentials are the strings in `tests/conftest.py`'s `MARKS`. After
-every test a fixture looks for them in the logs, the answers, the database and
-the audit records, where none may appear. Hydra, bkn-safe and Kafka are stood in
-for by `Platform` in the same file, the MCP server and its authorization server
-by `tests/mock_provider`.
+every test a fixture looks for them in the logs, the answers, the database, the
+notices and the audit records, where none may appear. Hydra, bkn-safe, bkn-notify
+and Kafka are stood in for by `Platform` in the same file, the MCP server and its
+authorization server by `tests/mock_provider`.
 
 The mock provider also runs on its own, for tests of other services:
 

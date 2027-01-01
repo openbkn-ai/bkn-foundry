@@ -15,6 +15,7 @@ data:
   {{- $hosts := hasKey $outbound "internalHosts" | ternary $outbound.internalHosts (list "*.svc" "*.cluster.local") }}
   CONNECT_INTERNAL_HOSTS: {{ join "," $hosts | quote }}
   CONNECT_CLIENT_METADATA_DOCUMENT: {{ (.Values.oauth | default dict).clientMetadataDocument | default false | toString | quote }}
+  BKN_NOTIFY_URL: {{ (.Values.bknNotify | default dict).url | default "" | quote }}
   {{- $rds := .Values.depServices.rds }}
   RDSHOST: {{ required "depServices.rds.host is required" $rds.host | quote }}
   RDSPORT: {{ $rds.port | default 3306 | toString | quote }}

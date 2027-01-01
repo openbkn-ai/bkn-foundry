@@ -25,7 +25,7 @@ from ..oauth.challenge import bearer
 from ..oauth.discovery import scopes_in
 from ..resource_types import ResourceType
 from ..state import State
-from .base import FORBIDDEN, Call, Item, Material, unusable
+from .base import FORBIDDEN, Call, Item, Material, Problem, for_administrator, of_settings, unusable
 
 # The page in Studio where users sign in for themselves.
 SIGN_IN = "/connections/authorize"
@@ -115,6 +115,29 @@ class OAuth:
             hit = c.execute(change.values(f_tested_at=db.utcnow(), f_test_error=error))
         return bool(hit.rowcount)
 
+    def problems(self, engine: Engine, row: Row, holder: str) -> list[Problem]:
+        connection_id, user = row.f_connection_id, grants.user_of(holder)
+        grant = grants.find(engine, connection_id, holder)
+        sign_in = f"{SIGN_IN}/{connection_id}"
+        found = []
+        if row.f_rejected_at and user is None:
+            found.append(of_settings("client.rejected", row))
+        if grant is None:
+            # That nobody has signed in for all is what an administrator has wanted.
+            if user is not None:
+                found.append(Problem("grant.missing", f"never:{connection_id}:{user}", (user,), sign_in))
+            return found
+        expired = grant.f_status != grants.ACTIVE
+        if expired or grant.f_needed_scopes:
+            # Not the generation, which is another one after every renewal.
+            key = f"grant:{grant.f_grant_id}:{grant.f_authorized_at:%Y%m%d%H%M%S%f}"
+            if user is None:
+                found.append(for_administrator("shared_grant.expired", key, row, grant.f_authorized_by))
+            else:
+                kind = "grant.expired" if expired else "grant.insufficient"
+                found.append(Problem(kind, key, (user,), sign_in))
+        return found
+
     def _holder(self, call: Call) -> str:
         return grants.SHARED if self._shared else grants.holder_of(call.caller.user)
 
@@ -130,14 +153,19 @@ class OAuth:
             raise self._unauthorized(call, exc.situation) from None
         except client.TokenError as exc:
             if exc.reason == state.CLIENT_REJECTED:
+                call.tell(grants.SHARED)
                 raise unusable(state.CLIENT_REJECTED) from None
             message = "The authorization server did not renew the token."
             raise RequestError(502, IDP_UNREACHABLE, message, reason=exc.reason) from None
+        if call.row.f_rejected_at:
+            # To renew the token, the client was accepted again.
+            call.settle()
         return Material(
             token.generation, {"Authorization": f"Bearer {token.value}"}, expires_at=token.expires_at
         )
 
     def _unauthorized(self, call: Call, situation: str) -> RequestError:
+        call.tell(self._holder(call))
         if self._shared:
             return unusable(_SHARED[situation])
         studio = call.settings.studio_url

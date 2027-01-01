@@ -38,6 +38,11 @@ def holder_of(user: str) -> str:
     return _USER + user
 
 
+def user_of(holder: str) -> str | None:
+    """None when it is the one for all."""
+    return holder.removeprefix(_USER) if holder.startswith(_USER) else None
+
+
 def find(engine: Engine, connection_id: str, holder: str) -> Row | None:
     with engine.connect() as c:
         return c.execute(select(_grant).where(*_is(connection_id, holder))).one_or_none()

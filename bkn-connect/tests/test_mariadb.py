@@ -4,9 +4,10 @@
 
 """What only a real MariaDB shows: the migration's tables, and requests at the same time."""
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from threading import Event
+from threading import Barrier, Event
 
 import pytest
 from sqlalchemy import delete, func, insert, inspect, select, update
@@ -18,7 +19,9 @@ from app.oauth import grants
 from app.rekey import rekey
 
 from .conftest import DSN, PUBLIC, SERVICE, issue, new_connection, resource
-from .oauth_steps import come_back, create, leave, refusal, result, save, shown, sign_in
+from .oauth_steps import authorize, come_back, create, leave, refusal, result, save, shown, sign_in
+from .test_internal_api import count, material
+from .test_oauth_tokens import as_user
 
 pytestmark = pytest.mark.mariadb
 
@@ -107,7 +110,7 @@ def test_a_connection_is_not_deleted_while_a_reference_is_added(engine, keys, po
         connections.refer(c, connection_id, resource(slot="release"))
         removal = pool.submit(references.remove, engine, SERVICE, "mcp", "m1", slot="draft")
         assert waits(removal)
-    assert removal.result() == (1, [])
+    assert removal.result() == ([connection_id], [])
     assert [r.f_slot for r in references.listed(engine, ids=["m1"])] == ["release"]
 
 
@@ -240,14 +243,14 @@ def test_of_two_clients_saved_at_the_same_time_one_is_refused(
 
 
 def test_a_connection_is_not_deleted_while_a_grant_is_stored(engine, pool, editor, returning, held):
-    _, back = returning
+    connection_id, back = returning
     reached, go = held("store")
     coming = pool.submit(come_back, editor, back)
     assert reached.wait(5)
     removal = pool.submit(references.remove, engine, SERVICE, "mcp", "m1")
     assert waits(removal)
     go.set()
-    assert result(coming.result()) == "succeeded" and removal.result()[0] == 1
+    assert result(coming.result()) == "succeeded" and removal.result()[0] == [connection_id]
     assert [rows(engine, t) for t in db.metadata.tables.values()] == [0] * 5
 
 
@@ -276,3 +279,38 @@ def test_a_grant_that_is_revoked_while_it_is_renewed_is_there_afterwards(
     monkeypatch.setattr(grants, "_account", revoked_meanwhile)
     assert result(come_back(editor, again)) == "succeeded"
     assert grant(engine).f_status == grants.ACTIVE
+
+
+def test_two_processes_tell_once(engine, platform, user, provider, personal, replicas, notices, monkeypatch):
+    """Twenty calls at the same time. None of them waits for bkn-notify."""
+    answered, publish, tried = Event(), platform.publish, []
+
+    def slowly(**body):
+        tried.append(body["dedup_key"])
+        assert answered.wait(10), "a call waited"
+        return publish(**body)
+
+    monkeypatch.setattr(platform, "publish", slowly)
+    everybody = Barrier(20)
+
+    def call(n):
+        everybody.wait()
+        return material(replicas[n % 2], personal, slot="release", headers=as_user("u-2"))
+
+    with ThreadPoolExecutor(20) as pool:
+        assert {answer.status_code for answer in pool.map(call, range(20))} == {409}
+    answered.set()
+    assert eventually(lambda: platform.notices) and len(set(tried)) == 1
+    assert notices() == [("grant.missing", "u-2", True)]
+    assert authorize(user("u-2"), provider, personal) == "succeeded"
+    assert notices() == [("grant.missing", "u-2", False)]
+    # One of the two may have written it down again meanwhile, but sees that it is solved.
+    assert eventually(lambda: count(engine, db.connection_notice) == 0)
+
+
+def eventually(met):
+    for _ in range(100):
+        if met():
+            return True
+        time.sleep(0.05)
+    return False
