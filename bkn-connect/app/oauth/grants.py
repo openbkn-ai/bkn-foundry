@@ -25,15 +25,17 @@ from ..crypto import KeyRing, grant_aad
 from .discovery import scopes_in
 
 SHARED = "shared"
+_USER = "user:"
 
 ACTIVE, INVALID = "active", "invalid"
-CLIENT_CHANGED = "client_changed"
+# Why a grant is not active any more. REFUSED: the authorization server did not renew it.
+EXPIRED, REFUSED, CLIENT_CHANGED = "expired", "refused", "client_changed"
 
 _grant = db.connection_grant
 
 
 def holder_of(user: str) -> str:
-    return f"user:{user}"
+    return _USER + user
 
 
 def find(engine: Engine, connection_id: str, holder: str) -> Row | None:
@@ -69,8 +71,7 @@ def store(
     """Keep the tokens in ``answer``, of the token endpoint. Needs the lock of the connection."""
     where = _is(row.f_connection_id, holder)
     before = c.scalar(select(_grant.c.f_generation).where(*where))
-    tokens = {k: answer[k] for k in ("access_token", "refresh_token") if isinstance(answer.get(k), str)}
-    kid, secret = keys.encrypt(tokens, grant_aad(row.f_connection_id, row.f_env, holder))
+    kid, secret = keys.encrypt(_tokens_in(answer), grant_aad(row.f_connection_id, row.f_env, holder))
     now = db.utcnow()
     # Left out when it is what was asked for (RFC 6749, section 5.1).
     scopes = scopes_in(answer["scope"]) if isinstance(answer.get("scope"), str) else tuple(asked)
@@ -96,6 +97,11 @@ def store(
         return
     this = {"f_connection_id": row.f_connection_id, "f_env": row.f_env, "f_holder": holder}
     c.execute(insert(_grant).values(f_grant_id=str(uuid.uuid4()), **this, **values))
+
+
+def _tokens_in(answer: dict[str, Any]) -> dict[str, str]:
+    named = {k: answer.get(k) for k in ("access_token", "refresh_token")}
+    return {k: v for k, v in named.items() if isinstance(v, str) and v}
 
 
 def expiry(answer: dict[str, Any]) -> Any:
@@ -137,6 +143,92 @@ def remove(engine: Engine, *which: Any) -> Row | None:
             same = (_grant.c.f_grant_id == row.f_grant_id, _grant.c.f_generation == row.f_generation)
             if c.execute(delete(_grant).where(*same)).rowcount:
                 return row
+
+
+def lock(engine: Engine, grant: Row, seconds: int) -> bool:
+    """Whether the caller is now the one to renew ``grant``. A lock that is not given back ends."""
+    now, until = db.utcnow(), _grant.c.f_lock_until
+    free = until.is_(None) | (until < now)
+    return _change(engine, grant, free, f_lock_until=now + timedelta(seconds=seconds))
+
+
+def unlock(engine: Engine, grant: Row) -> None:
+    _change(engine, grant, f_lock_until=None)
+
+
+def renew(engine: Engine, keys: KeyRing, grant: Row, tokens: dict[str, str], answer: dict[str, Any]) -> None:
+    """Keep what the token endpoint gave for the refresh token in ``tokens``, and give back the lock."""
+    # Not every server gives another refresh token.
+    aad = grant_aad(grant.f_connection_id, grant.f_env, grant.f_holder)
+    kid, secret = keys.encrypt({**tokens, **_tokens_in(answer)}, aad)
+    values = {
+        "f_generation": grant.f_generation + 1,
+        "f_secret": secret,
+        "f_key_id": kid,
+        "f_expires_at": expiry(answer),
+        "f_lock_until": None,
+    }
+    if isinstance(answer.get("scope"), str):
+        values["f_scopes"] = json.dumps(scopes_in(answer["scope"]))
+    _change(engine, grant, **values)
+
+
+def end(engine: Engine, grant: Row, reason: str) -> None:
+    """Its holder has to sign in again. The generation stays: it is this one that has ended."""
+    _change(
+        engine,
+        grant,
+        f_status=INVALID,
+        f_reason=reason,
+        f_secret=None,
+        f_key_id=None,
+        f_expires_at=None,
+        f_lock_until=None,
+    )
+
+
+def ask_for(engine: Engine, grant: Row, scopes: Sequence[str]) -> None:
+    """Scopes to ask for as well when its holder signs in the next time."""
+    needed = scopes_in([*scopes_of(grant.f_needed_scopes), *scopes])
+    _change(engine, grant, f_needed_scopes=json.dumps(needed))
+
+
+def used(engine: Engine, grant: Row) -> None:
+    """Accurate to the minute: a write with every call would be too much."""
+    now, last = db.utcnow(), grant.f_last_used_at
+    if last is None or now - last > timedelta(minutes=1):
+        _change(engine, grant, f_last_used_at=now)
+
+
+def _change(engine: Engine, grant: Row, *where: Any, **values: Any) -> bool:
+    """Only as long as it is the active grant that was read: not one that was made or renewed since."""
+    this = (_grant.c.f_grant_id == grant.f_grant_id, _grant.c.f_generation == grant.f_generation)
+    change = update(_grant).where(*this, _grant.c.f_status == ACTIVE, *where).values(values)
+    return db.transaction(engine, lambda c: c.execute(change).rowcount) > 0
+
+
+def is_current(engine: Engine, connection_id: str, generation: int) -> bool:
+    """Whether somebody's active grant of the connection has this generation."""
+    this = (_grant.c.f_connection_id == connection_id, _grant.c.f_env == db.PROD)
+    current = (_grant.c.f_generation == generation, _grant.c.f_status == ACTIVE)
+    with engine.connect() as c:
+        return c.execute(select(_grant.c.f_grant_id).where(*this, *current).limit(1)).first() is not None
+
+
+def users(engine: Engine) -> list[str]:
+    """Everybody who has a grant of their own."""
+    own = _grant.c.f_holder.startswith(_USER)
+    with engine.connect() as c:
+        return [
+            holder.removeprefix(_USER)
+            for holder in c.scalars(select(_grant.c.f_holder).where(own).distinct())
+        ]
+
+
+def forget(engine: Engine, user: str) -> int:
+    """Delete all grants of ``user``. Returns how many there were."""
+    with engine.begin() as c:
+        return c.execute(delete(_grant).where(_grant.c.f_holder == holder_of(user))).rowcount
 
 
 def scopes_of(column: str | None) -> list[str]:

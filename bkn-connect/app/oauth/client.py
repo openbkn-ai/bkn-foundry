@@ -17,9 +17,10 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote_plus
 
+from sqlalchemy import Connection, update
 from sqlalchemy.engine import Row
 
-from .. import outbound
+from .. import db, outbound
 from ..config import Settings
 from ..crypto import KeyRing, env_aad
 from ..errors import OAUTH_UNAVAILABLE, RequestError
@@ -59,11 +60,12 @@ class Client:
 
 
 class TokenError(Exception):
-    """No token. ``reason`` is one of the above or of ``outbound``."""
+    """No token. ``reason`` is one of the above or of ``outbound``, ``error`` what the server says."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, error: str | None = None):
         super().__init__(reason)
         self.reason = reason
+        self.error = error
 
 
 def unavailable(reason: str, **extra: Any) -> RequestError:
@@ -105,16 +107,16 @@ def token_request(
         answer = _post(http, client, secret, verify, client.token_endpoint, form)
     except OutboundError as exc:
         raise TokenError(exc.reason) from None
+    if answer.status >= 500:
+        log.warning("%s: %d", client.token_endpoint, answer.status)
+        raise TokenError(outbound.UNREACHABLE)
     found = answer.object() or {}
     if found.get("error") or answer.status == 401:
         # Also with a status of 200: some servers do that.
         error = registration.error_code(found.get("error"))
         log.warning("%s refused a token: %d %s", client.token_endpoint, answer.status, error)
         rejected = error in _CLIENT_ERRORS or (error is None and answer.status == 401)
-        raise TokenError(CLIENT_REJECTED if rejected else REFUSED)
-    if answer.status >= 500:
-        log.warning("%s: %d", client.token_endpoint, answer.status)
-        raise TokenError(outbound.UNREACHABLE)
+        raise TokenError(CLIENT_REJECTED if rejected else REFUSED, error)
     usable = str(found.get("token_type")).lower() == "bearer" and _is_token(found.get("access_token"))
     if answer.status != 200 or not usable:
         log.warning("%s: %d without a usable token", client.token_endpoint, answer.status)
@@ -125,6 +127,15 @@ def token_request(
 def _is_token(value: Any) -> bool:
     # It goes into a header.
     return isinstance(value, str) and value.isascii() and value.isprintable() and value.strip(" ") != ""
+
+
+def judged(c: Connection, row: Row, accepted: bool) -> None:
+    """The authorization server has accepted the client, or not. Unless it was replaced since."""
+    env = db.connection_env
+    this = (env.c.f_connection_id == row.f_connection_id, env.c.f_env == row.f_env)
+    rejected_at = None if accepted else db.utcnow()
+    unchanged = env.c.f_generation == row.f_generation
+    c.execute(update(env).where(*this, unchanged).values(f_rejected_at=rejected_at))
 
 
 def revoke(http: Outbound, client: Client, secret: str | None, verify: bool, tokens: dict[str, str]) -> None:

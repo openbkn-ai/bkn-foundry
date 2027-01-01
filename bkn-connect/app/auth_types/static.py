@@ -15,15 +15,15 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.engine import Engine, Row
 
 from .. import db, state
 from ..crypto import KeyMissing, KeyRing, env_aad
-from ..errors import CREDENTIAL_INVALID, KEY_MISSING, RequestError, invalid_parameter
+from ..errors import KEY_MISSING, RequestError, invalid_parameter, reference_not_found
 from ..resource_types import ResourceType
 from ..state import State
-from .base import Item, Material
+from .base import FORBIDDEN, Call, Item, Material, unusable
 
 _TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -77,24 +77,37 @@ class Static:
     def shown(self, row: Row) -> dict[str, Any]:
         return {"static_items": json.loads(row.f_static_items)}
 
-    def material(self, engine: Engine, keys: KeyRing, row: Row) -> Material:
+    def material(self, call: Call) -> Material:
         """Also after a rejection: some servers answer 401 to single tools only."""
+        return self._material(call.row, call.settings.secret_keys)
+
+    def _material(self, row: Row, keys: KeyRing) -> Material:
         if row.f_secret is None:
-            raise _unusable(state.CREDENTIAL_MISSING)
+            raise unusable(state.CREDENTIAL_MISSING)
         if row.f_key_id not in keys:
-            raise _unusable(state.KEY_MISSING)
+            raise unusable(state.KEY_MISSING)
         values = _opened(row, keys)
         material = Material(row.f_generation)
         for item in _stored(row):
             (material.headers if item.place == "header" else material.query)[item.name] = values[_key(item)]
         return material
 
-    def rejected(self, engine: Engine, keys: KeyRing, row: Row, generation: int, status: int) -> None:
-        if status == 403:
-            # The credential was accepted; it is not allowed to do this one thing.
-            raise _unusable("forbidden")
-        if _update(engine, row, generation, f_rejected_at=db.utcnow()):
-            raise _unusable(state.CREDENTIAL_REJECTED)
+    def renewed(self, call: Call, generation: int, status: int, challenge: str) -> Material:
+        row = call.row
+        if row.f_generation == generation:
+            if status == 403:
+                # The credential was accepted; it is not allowed to do this one thing.
+                raise unusable(FORBIDDEN)
+            if _update(call.engine, row, generation, f_rejected_at=db.utcnow()):
+                raise unusable(state.CREDENTIAL_REJECTED)
+            # It was replaced in the meantime, or deleted.
+            env = db.connection_env
+            this = (env.c.f_connection_id == row.f_connection_id, env.c.f_env == row.f_env)
+            with call.engine.connect() as c:
+                row = c.execute(select(env).where(*this)).one_or_none()
+            if row is None:
+                raise reference_not_found()
+        return self._material(row, call.settings.secret_keys)
 
     def tested(self, engine: Engine, row: Row, generation: int, error: str | None) -> bool:
         now = db.utcnow()
@@ -113,10 +126,6 @@ def _update(engine: Engine, row: Row, generation: int, **columns: Any) -> bool:
     with engine.begin() as c:
         hit = c.execute(update(env).where(*this, env.c.f_generation == generation).values(columns))
     return bool(hit.rowcount)
-
-
-def _unusable(reason: str) -> RequestError:
-    return RequestError(409, CREDENTIAL_INVALID, "The credential cannot be used.", reason=reason)
 
 
 def _key(item: Item) -> str:

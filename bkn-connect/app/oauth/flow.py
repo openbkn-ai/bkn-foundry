@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
-from sqlalchemy import Connection, update
+from sqlalchemy import Connection
 from sqlalchemy.engine import Engine, Row
 
 from .. import connections, db
@@ -174,9 +174,6 @@ def _authorized(
         "code_verifier": given["verifier"],
         "resource": this.resource,
     }
-    env = db.connection_env
-    setting = (env.c.f_connection_id == row.f_connection_id, env.c.f_env == row.f_env)
-    unchanged = (*setting, env.c.f_generation == row.f_generation)
     try:
         secret = client.secret_of(row, settings.secret_keys)
         answer = client.token_request(http, this, secret, row.f_verify_tls, form)
@@ -185,7 +182,7 @@ def _authorized(
     except TokenError as exc:
         if exc.reason == CLIENT_REJECTED:
             with engine.begin() as c:
-                c.execute(update(env).where(*unchanged).values(f_rejected_at=db.utcnow()))
+                client.judged(c, row, accepted=False)
         return exc.reason, None
 
     def work(c: Connection) -> bool:
@@ -194,8 +191,7 @@ def _authorized(
         if not connections.lock(c, row.f_connection_id) or _current(c, given) is None:
             return False
         grants.store(c, settings.secret_keys, row, given["holder"], given["actor"], answer, given["scopes"])
-        # The authorization server has just accepted the client.
-        c.execute(update(env).where(*unchanged).values(f_rejected_at=None))
+        client.judged(c, row, accepted=True)
         return True
 
     return (SUCCEEDED, row) if db.transaction(engine, work) else (SETTINGS_CHANGED, None)

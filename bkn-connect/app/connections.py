@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from . import db
 from .auth_types import AUTH_TYPES, Item
 from .crypto import KeyRing, env_aad
-from .errors import IDEMPOTENCY_CONFLICT, REFERENCE_CONFLICT, REFERENCE_NOT_FOUND, RequestError
+from .errors import IDEMPOTENCY_CONFLICT, REFERENCE_CONFLICT, RequestError, reference_not_found
 from .oauth.grants import SHARED
 from .resource_types import RESOURCE_TYPES
 
@@ -45,11 +45,6 @@ class NewConnection:
     verify_tls: bool
     auth_type: str
     items: Sequence[Item] = field(repr=False)
-
-
-def not_found() -> RequestError:
-    # The same for a connection of another service: that it exists is not the caller's business.
-    return RequestError(404, REFERENCE_NOT_FOUND, "This service has no such reference to the connection.")
 
 
 def with_settings():
@@ -77,7 +72,7 @@ def find(c: Connection, connection_id: str, service: str, resource: Resource | N
     con = db.connection.c.f_connection_id
     row = c.execute(with_settings().where(con == connection_id, con.in_(mine))).one_or_none()
     if row is None:
-        raise not_found()
+        raise reference_not_found()
     return row
 
 
@@ -225,7 +220,7 @@ def change(
 
     def work(c: Connection) -> tuple[Row, bool]:
         if not lock(c, connection_id):
-            raise not_found()
+            raise reference_not_found()
         row = find(c, connection_id, service)
         settings = {}
         if items is not None:

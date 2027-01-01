@@ -17,7 +17,8 @@ from pydantic import AfterValidator, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from .. import audit, connections, db, material, references
-from ..auth_types import AUTH_TYPES, Material
+from ..auth_types import AUTH_TYPES, Call, Material
+from ..caller import caller_of
 from ..connections import NewConnection, Resource
 from ..errors import UNAUTHORIZED, RequestError
 from ..oauth import grants
@@ -136,6 +137,12 @@ class ReconcileBody(Body):
     references: Annotated[list[ReferenceBody], Field(max_length=20_000)]
 
 
+def _call(request: Request, service: str, connection_id: str, body: MaterialBody) -> Call:
+    state = request.app.state
+    row = material.find(state.engine, connection_id, body.resource.of(service), body.target)
+    return Call(row, caller_of(request, body.kn_id), state.engine, state.settings, state.outbound)
+
+
 def _material(response: Response, issued: Material) -> dict:
     response.headers["Cache-Control"] = "no-store"
     return {
@@ -209,11 +216,7 @@ def router() -> APIRouter:
         connection_id: ConnectionId,
         body: MaterialBody,
     ) -> dict:
-        state = request.app.state
-        issued = material.issue(
-            state.engine, state.settings.secret_keys, connection_id, body.resource.of(service), body.target
-        )
-        return _material(response, issued)
+        return _material(response, material.issue(_call(request, service, connection_id, body)))
 
     @api.post("/connections/{connection_id}/invalidate")
     def invalidate_material(
@@ -223,17 +226,8 @@ def router() -> APIRouter:
         connection_id: ConnectionId,
         body: InvalidateBody,
     ) -> dict:
-        state = request.app.state
-        issued = material.reject(
-            state.engine,
-            state.settings.secret_keys,
-            connection_id,
-            body.resource.of(service),
-            body.target,
-            body.generation,
-            body.status,
-        )
-        return _material(response, issued)
+        call = _call(request, service, connection_id, body)
+        return _material(response, material.reject(call, body.generation, body.status, body.challenge))
 
     @api.post("/connections/{connection_id}/test-result")
     def record_test_result(

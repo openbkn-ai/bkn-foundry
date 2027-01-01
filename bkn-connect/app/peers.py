@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from typing import Any
 
 import httpx
@@ -17,6 +17,7 @@ from .errors import IDENTITY_UNAVAILABLE, RequestError
 log = logging.getLogger("bkn_connect")
 
 TIMEOUT = 5.0
+MAX_CONTACTS = 200  # that bkn-safe takes at a time
 
 
 class Peers:
@@ -28,6 +29,23 @@ class Peers:
 
     def introspect(self, token: str) -> dict[str, Any]:
         return self._post(f"{self._hydra}/admin/oauth2/introspect", data={"token": token})
+
+    def introspect_key(self, token: str) -> dict[str, Any]:
+        """An AppKey, ``bak_…``."""
+        return self._post(f"{self._safe}/api/safe/v1/api-keys/introspect", json={"token": token})
+
+    def introspect_execution(self, token: str) -> dict[str, Any]:
+        """The credential of a background run, ``bex_…``."""
+        return self._post(f"{self._safe}/api/safe/v1/execution-grants/introspect", json={"token": token})
+
+    def enabled(self, accounts: Sequence[str]) -> dict[str, bool]:
+        """Whether each of the accounts may be used. One that does not exist is left out."""
+        found = {}
+        for i in range(0, len(accounts), MAX_CONTACTS):
+            ids = accounts[i : i + MAX_CONTACTS]
+            answer = self._post(f"{self._safe}/api/safe/in/v1/users/contacts", json={"ids": ids})
+            found |= {entry["id"]: entry["enabled"] is True for entry in answer["entries"]}
+        return found
 
     def allowed(self, account: str, operation: str, resource_type: str, ids: Collection[str]) -> set[str]:
         """Those of ``ids`` with which ``account`` may do ``operation``; none for a disabled account.

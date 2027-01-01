@@ -28,6 +28,9 @@ REFERENCE_NOT_FOUND = "REFERENCE_NOT_FOUND"
 REFERENCE_CONFLICT = "REFERENCE_CONFLICT"
 TARGET_NOT_ALLOWED = "TARGET_NOT_ALLOWED"
 CREDENTIAL_INVALID = "CREDENTIAL_INVALID"
+AUTHORIZATION_REQUIRED = "AUTHORIZATION_REQUIRED"
+IDENTITY_MISSING = "IDENTITY_MISSING"
+IDP_UNREACHABLE = "IDP_UNREACHABLE"
 KEY_MISSING = "KEY_MISSING"
 IDENTITY_UNAVAILABLE = "IDENTITY_UNAVAILABLE"
 OAUTH_UNAVAILABLE = "OAUTH_UNAVAILABLE"
@@ -35,7 +38,6 @@ CONFIRMATION_REQUIRED = "CONFIRMATION_REQUIRED"
 SETTINGS_CHANGED = "SETTINGS_CHANGED"
 DISCOVERY_FAILED = "DISCOVERY_FAILED"
 REGISTRATION_FAILED = "REGISTRATION_FAILED"
-NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
 
 
 class RequestError(Exception):
@@ -53,6 +55,11 @@ def invalid_parameter(field: str, reason: str) -> RequestError:
     """For what a type cannot check, in the form of the framework's validation errors."""
     details = [{"field": field, "reason": reason}]
     return RequestError(400, INVALID_PARAMETER, f"Invalid parameter: {field}", details=details)
+
+
+def reference_not_found() -> RequestError:
+    # The same for a connection of another service: that it exists is not the caller's business.
+    return RequestError(404, REFERENCE_NOT_FOUND, "This service has no such reference to the connection.")
 
 
 def _response(request: Request, status: int, code: str, message: str, **extra: Any) -> JSONResponse:

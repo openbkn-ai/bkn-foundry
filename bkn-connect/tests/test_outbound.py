@@ -11,6 +11,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 from ipaddress import ip_address
 from pathlib import Path
 
@@ -270,6 +271,19 @@ def test_the_certificate_is_checked_for_the_name(server, certificate, monkeypatc
     assert reached("ticket.example.com", True) == 200
     assert reached("other.example.com", True) == outbound.CERTIFICATE_INVALID
     assert asked_for == ["ticket.example.com"] * 3 + ["other.example.com"]
+
+
+def test_nothing_is_sent_when_the_name_took_too_long(monkeypatch):
+    monkeypatch.setattr(outbound, "DEADLINE", 0.05)
+    sent = []
+
+    def slowly(*args, **more):
+        time.sleep(0.1)
+        return names()(*args, **more)
+
+    with pytest.raises(OutboundError, match=outbound.UNREACHABLE):
+        ask(f"https://{PUBLIC}/", slowly, sent.append)
+    assert not sent
 
 
 def test_a_server_cannot_keep_a_request_waiting(server, monkeypatch):

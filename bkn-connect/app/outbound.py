@@ -22,6 +22,7 @@ import logging
 import re
 import socket
 import ssl
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -126,6 +127,7 @@ class Outbound:
     ) -> Answer:
         """One request. Redirects are not followed. ``read``: whether the body is wanted; one that
         is an event stream may never end."""
+        deadline = time.monotonic() + DEADLINE
         try:
             target = httpx.URL(url)
             host = target.raw_host.decode("ascii")
@@ -148,20 +150,27 @@ class Outbound:
         try:
             # Only asynchronous code can be given a limit for the whole: a server that sends a byte
             # now and then never exceeds the limits of the single steps.
-            return asyncio.run(self._first(map(request, addresses), verify, read))
+            return asyncio.run(self._first(map(request, addresses), verify, read, deadline))
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as exc:
             reason = CERTIFICATE_INVALID if _is_certificate(exc) else UNREACHABLE
             log.warning("%s %s: %s (%s)", method, host, reason, type(exc).__name__)
             raise OutboundError(reason) from None
 
-    async def _first(self, requests: Iterable[httpx.Request], verify: bool, read: bool) -> Answer:
+    async def _first(
+        self, requests: Iterable[httpx.Request], verify: bool, read: bool, deadline: float
+    ) -> Answer:
         """The answer of the first address that a connection can be made to."""
         problem: Exception | None = None
+        left = deadline - time.monotonic()
+        if left <= 0:
+            # To find the address has taken all the time. Nothing may be sent any more: whoever holds a
+            # lock for this request counts on it.
+            raise TimeoutError
         # No proxy: it would resolve the name itself. A client for this request only: an open
         # connection is known by its address, and could then serve another name at the same address,
         # whose certificate nobody has checked.
         async with (
-            asyncio.timeout(DEADLINE),
+            asyncio.timeout(left),
             httpx.AsyncClient(verify=self._tls[verify], trust_env=False, transport=self._transport) as client,
         ):
             for request in requests:

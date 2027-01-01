@@ -4,11 +4,11 @@
 
 """The ways to authenticate. A new one is an entry here, not a branch elsewhere."""
 
-from .base import AuthType, Item, Material
+from .base import AuthType, Call, Item, Material
 from .oauth import OAuth
 from .static import Static
 
-__all__ = ["AUTH_TYPES", "AuthType", "Item", "Material"]
+__all__ = ["AUTH_TYPES", "AuthType", "Call", "Item", "Material"]
 
 AUTH_TYPES: dict[str, AuthType] = {
     "static": Static(),

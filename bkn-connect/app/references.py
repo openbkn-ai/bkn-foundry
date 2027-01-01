@@ -15,7 +15,7 @@ from sqlalchemy.engine import Engine, Row
 
 from . import connections, db
 from .connections import Resource
-from .errors import RequestError
+from .errors import RequestError, reference_not_found
 
 log = logging.getLogger("bkn_connect")
 
@@ -27,7 +27,7 @@ UNREPORTED_AGE = timedelta(minutes=10)
 def add(engine: Engine, connection_id: str, resource: Resource) -> None:
     def work(c: Connection) -> None:
         if not connections.lock(c, connection_id):
-            raise connections.not_found()
+            raise reference_not_found()
         connections.find(c, connection_id, resource.service)
         connections.refer(c, connection_id, resource)
 

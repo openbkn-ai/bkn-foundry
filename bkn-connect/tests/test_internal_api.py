@@ -11,12 +11,12 @@ import pytest
 from sqlalchemy import func, select, update
 
 from app import crypto, db
-from app.auth_types import AUTH_TYPES, Item, Material
+from app.auth_types import AUTH_TYPES, Item, Material, static
 from app.resource_types import RESOURCE_TYPES, ResourceType
 from app.routes.shared import ItemBody
 from app.state import READY
 
-from .conftest import ADDRESS, AS_SERVICE, IN, OUT, SERVICE_KEY, VALUE
+from .conftest import ADDRESS, AS_SERVICE, IN, OUT, SERVICE_KEY, TOKEN, VALUE
 
 HEADER = {"in": "header", "name": "Authorization", "value": VALUE}
 QUERY = {"in": "query", "name": "api_key", "value": VALUE + "&é"}
@@ -291,6 +291,28 @@ def test_a_rejected_credential(api):
     assert states(api) == [("m1", "draft", "ready", None)]
 
 
+def test_changes_while_a_rejection_is_reported(api, monkeypatch):
+    connection_id = create(api).json()["id"]
+    path, update_row = f"{IN}/connections/{connection_id}", static._update
+
+    def report_while(change):
+        def meanwhile(*args, **columns):
+            monkeypatch.setattr(static, "_update", update_row)
+            change()
+            return update_row(*args, **columns)
+
+        monkeypatch.setattr(static, "_update", meanwhile)
+        generation = material(api, connection_id).json()["generation"]
+        return material(api, connection_id, generation=generation, status=401)
+
+    new = {"static_items": [{**HEADER, "value": "new"}]}
+    replaced = report_while(lambda: api.patch(path, json=new))
+    assert (replaced.json()["generation"], replaced.json()["headers"]) == (2, {"Authorization": "new"})
+    last = {"resource_type": "mcp", "resource_id": "m1"}
+    gone = report_while(lambda: api.delete(f"{IN}/references", params=last))
+    assert problem(gone)[:2] == (404, "REFERENCE_NOT_FOUND")
+
+
 def test_results_of_tests(api, engine):
     connection_id = create(api).json()["id"]
 
@@ -395,11 +417,11 @@ def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatc
         def state(self, row, keys):
             return READY
 
-        def material(self, engine, keys, row):
-            return Material(row.f_generation, {"X-Fixed": "1"})
+        def material(self, call):
+            return Material(call.row.f_generation, {"X-Fixed": call.caller.user})
 
-        def rejected(self, engine, keys, row, generation, status):
-            pass
+        def renewed(self, call, generation, status, challenge):
+            return Material(generation + 1, {"X-Fixed": challenge})
 
         def tested(self, engine, row, generation, error):
             return True
@@ -427,8 +449,12 @@ def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatc
     connection_id = api.post(f"{IN}/connections", json=body, headers={"Idempotency-Key": "t"}).json()["id"]
     call = {"target": "https://t.example.com/orders", "resource": resource}
     path = f"{IN}/connections/{connection_id}"
-    assert api.post(f"{path}/material", json=call).json()["headers"] == {"X-Fixed": "1"}
-    assert api.post(f"{path}/invalidate", json={**call, "generation": 7, "status": 401}).status_code == 200
+    assert api.post(f"{path}/material", json=call).json()["error_code"] == "IDENTITY_MISSING"
+    issued = api.post(f"{path}/material", json=call, headers={"Authorization": f"Bearer {TOKEN}u-7"})
+    assert issued.json()["headers"] == {"X-Fixed": "u-7"}
+    report = {**call, "generation": 7, "status": 401, "challenge": "Fixed"}
+    again = api.post(f"{path}/invalidate", json=report).json()
+    assert (again["generation"], again["headers"]) == (8, {"X-Fixed": "Fixed"})
     assert api.post(f"{path}/test-result", json={"generation": 7, "error": None}).json() == {"recorded": True}
     assert states(api, resource_type="toolbox") == [("t1", "only", "ready", None)]
     platform.granted["u-1", "tool_box", "t1"] = ["read", "write"]
