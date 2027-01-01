@@ -239,3 +239,28 @@ func TestCompactPastTheLimitDropsTheCommentsFirst(t *testing.T) {
 		t.Fatalf("want the whole model without comments, got %v", got)
 	}
 }
+
+// The mark outlives the mapping rules it was read from, at every level of the answer.
+func TestEveryDetailLevelKeepsTheUnmappedMark(t *testing.T) {
+	fixture := func() *KnowledgeNetworkDetail {
+		return &KnowledgeNetworkDetail{RelationTypes: []*RelationType{{ID: "rt_1", Name: "r", Type: "direct",
+			SourceObjectTypeID: "a", TargetObjectTypeID: "b", Status: RelationTypeStatusNoMapping}}}
+	}
+	d := fixture()
+	d.Slim(DetailLevelCompact)
+	if got := marshalled(t, d)["relation_types"]; !reflect.DeepEqual(got, []any{"a-[r]->b (status: no_mapping)"}) {
+		t.Errorf("compact: relation types = %v", got)
+	}
+	for name, reduce := range map[string]func(*KnowledgeNetworkDetail){
+		"summary": func(d *KnowledgeNetworkDetail) { d.Slim(DetailLevelSummary) },
+		"full":    func(d *KnowledgeNetworkDetail) { d.Slim(DetailLevelFull) },
+		"outline": func(d *KnowledgeNetworkDetail) { d.ReduceToOutline() },
+		"index":   func(d *KnowledgeNetworkDetail) { ReduceToRelationTypeIndex(d.RelationTypes) },
+	} {
+		d := fixture()
+		reduce(d)
+		if got := marshalled(t, d)["relation_types"].([]any)[0].(map[string]any)["status"]; got != "no_mapping" {
+			t.Errorf("%s: status = %v", name, got)
+		}
+	}
+}

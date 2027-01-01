@@ -83,6 +83,13 @@
             "target_object_type_id": {
               "type": "string",
               "description": "终点对象类 ID"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "no_mapping"
+              ],
+              "description": "仅在关系还没有映射到数据时出现，值为 no_mapping：可以据此说明两个对象类有什么关系，但不能沿它查询实例；不要在 Cypher 或子图查询里走这条关系。其余关系不带这个键。"
             }
           },
           "additionalProperties": true

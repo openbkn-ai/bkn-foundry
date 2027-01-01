@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 还没有映射到数据的关系类，在 `search_schema`、`get_kn_detail` 和 `get_relation_types` 里带 `status: no_mapping`：模型可以说明两个对象类有什么关系，又不会去沿这条关系查询。`compact` 写法在行末注明 `(status: no_mapping)`。没有映射规则，或间接关系缺少关联资源、缺少任一端的映射，都算未映射。其余关系类的返回不变。
 - 没有绑定数据源的对象类，各工具现在照常返回它的数据属性和主键；之前权限过滤会把它们全部去掉。这些属性和已绑定对象类一样按调用者权限检查，对象类带 `status: no_data`。因为没有数据可查，`get_kn_detail` 的 `detail_level=compact` 和精简的 `search_schema` 还保留说明和显示名（`compact` 超过上限时先省去说明），`notice` 说明不要去查实例，`search_instance` 会列出没有执行检索的对象类。生成的 SDK 工具包指纹不变。
   - 发布注意：先升级 bkn-backend。连接旧版 bkn-backend 时，这些对象类仍和以前一样只列出、不带属性。
 - `/mcp-compact` 的业务工具及其参数改用短说明，因为这些定义随每次模型调用重发。工具列表、参数名、类型、枚举和必填项不变，`/mcp` 的完整说明也不变。短说明放在 `locales/<locale>/compact_descriptions.json`；企业版通过 `mcptool.Instructions.CompactEdits` 补充自己的部分。生成的 SDK 工具包指纹不变。

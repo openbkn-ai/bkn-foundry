@@ -290,3 +290,22 @@ func TestOmitRelationDeclarationsKeepsLifecycleAndFallbackMarking(t *testing.T) 
 		}
 	}
 }
+
+// Recall returns a relation that is not mapped to data yet, marked: it says how the two concepts
+// relate, and a query cannot follow it.
+func TestConvertRelationTypesToLocal_Unmapped(t *testing.T) {
+	relation := otherRelation()
+	relation.Status = interfaces.RelationTypeStatusNoMapping
+	for _, brief := range []bool{true, false} {
+		got := (&localSearchImpl{}).convertRelationTypesToLocal(context.Background(),
+			[]*interfaces.RelationType{relation}, nil, brief)
+		if len(got) != 1 || got[0].Status != "no_mapping" {
+			t.Fatalf("brief=%v: got %+v, want the relation marked no_mapping", brief, got)
+		}
+	}
+	short := interfaces.ShortSearchSchema(map[string]any{"relation_types": []any{map[string]any{
+		"concept_id": "rt_1", "concept_name": "r", "source_object_type_id": "a", "target_object_type_id": "b", "status": "no_mapping"}}})
+	if got := short["relation_types"].([]any)[0]; got != "a-[r]->b (status: no_mapping)" {
+		t.Fatalf("short form = %v", got)
+	}
+}

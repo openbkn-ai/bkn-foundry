@@ -329,6 +329,8 @@ type KnSearchRelationType struct {
 	Verification    string                  `json:"verification,omitempty"`
 	Lifecycle       *Lifecycle              `json:"lifecycle,omitempty"`
 	DataProperties  []*KnSearchDataProperty `json:"data_properties,omitempty"`
+	// Status is "no_mapping" on a relation that is not mapped to data yet, which no query can follow.
+	Status string `json:"status,omitempty"`
 	// Fallback is the relation's fallback path with the rule for using it. A fallback path does
 	// not appear in the response on its own: it comes with its primary relation.
 	Fallback *KnSearchRelationFallback `json:"fallback,omitempty"`

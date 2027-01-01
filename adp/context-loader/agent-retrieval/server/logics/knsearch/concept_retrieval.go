@@ -1014,6 +1014,7 @@ func (s *localSearchImpl) convertRelationTypesToLocal(ctx context.Context, relat
 			Cardinality:        rel.Cardinality,
 			Verification:       rel.Verification,
 			Lifecycle:          rel.Lifecycle.Inactive(),
+			Status:             rel.Status,
 		}
 		if rel.Importance != interfaces.RelationImportancePrimary {
 			local.Importance = rel.Importance
