@@ -656,11 +656,14 @@ func readResultStatement(query *sb.SelectBuilder) (table.SQLStatement, error) {
 	} else {
 		const alias = "_vega_source"
 		projected = *sb.Select().FromSelect(query, alias)
+		names := make(map[string]bool, len(columns))
 		for _, projection := range columns {
 			_, name := projectionExpression(projection)
-			if name == "" {
+			if name == "" || names[name] {
+				// 保留原投影，由 DescribeSQLRows 提示重复列需要显式别名。
 				return readStatement(query)
 			}
+			names[name] = true
 			projected.Columns(&sb.Column{Qualifier: alias, Name: name})
 		}
 	}

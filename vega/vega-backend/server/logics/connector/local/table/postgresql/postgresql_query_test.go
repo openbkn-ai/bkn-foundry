@@ -1265,9 +1265,10 @@ func TestPostgresqlTimeProjectionPreservesQuerySemantics(t *testing.T) {
 		{"cast after ordering by timestamp alias", func(q *sb.SelectBuilder) {
 			q.OrderBy(sb.Order{Expr: createdAlias})
 		}, outer + original + ` ORDER BY "created" ASC NULLS FIRST) AS "_vega_source"`},
-		{"cast after distinct", func(q *sb.SelectBuilder) {
+		{"cast after distinct with explicit aliases", func(q *sb.SelectBuilder) {
 			q.DistinctPart = true
-		}, outer + `SELECT DISTINCT "e"."created" AS "created", "e"."id" FROM events AS "e") AS "_vega_source"`},
+			q.Columns(&sb.Alias{Expr: id, Name: "other_id"})
+		}, `SELECT CAST("_vega_source"."created" AS pg_catalog.timestamptz) AS "created", "_vega_source"."id", "_vega_source"."other_id" FROM (SELECT DISTINCT "e"."created" AS "created", "e"."id", "e"."id" AS "other_id" FROM events AS "e") AS "_vega_source"`},
 		{"cast after grouping by timestamp position", func(q *sb.SelectBuilder) {
 			q.GroupBy(&sb.Literal{Value: json.Number("1")}, id)
 		}, outer + original + ` GROUP BY 1, "e"."id") AS "_vega_source"`},
@@ -1348,18 +1349,25 @@ func TestPostgresqlConnectorOpenTableRead(t *testing.T) {
 
 // TestPostgresqlConnectorOpenSQLBuilder 检查 Rows 转交、重复列关闭及取消前不创建连接。
 func TestPostgresqlConnectorOpenSQLBuilder(t *testing.T) {
-	t.Run("duplicate names close Rows before returning error", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
+	t.Run("duplicate names with distinct timestamp close Rows before returning error", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		connector := &PostgresqlConnector{db: db, connected: true}
-		mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"id", "id"}).AddRow(1, 2)).RowsWillBeClosed()
-		rows, columns, err := connector.OpenSQLBuilder(context.Background(), sb.Select(&sb.Star{}))
+		id := &sb.Column{Name: "id"}
+		query := sb.Select(id, id, &sb.Column{Name: "created"}).
+			From(&sb.Table{SourceIdentifier: "events", ColumnOriginalTypes: map[string]string{"created": "timestamp"}})
+		query.DistinctPart = true
+		mock.ExpectQuery(`SELECT DISTINCT "id", "id", "created" FROM events`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "id", "created"})).RowsWillBeClosed()
+		rows, columns, err := connector.OpenSQLBuilder(t.Context(), query)
 		if rows != nil {
 			assert.NoError(t, rows.Err())
 			defer func() { assert.NoError(t, rows.Close()) }()
 		}
-		require.Error(t, err)
+		var invalid *interfaces.ConditionBuildError
+		require.ErrorAs(t, err, &invalid)
+		assert.ErrorContains(t, err, "use explicit aliases")
 		assert.Nil(t, rows)
 		assert.Nil(t, columns)
 		require.NoError(t, mock.ExpectationsWereMet())
