@@ -138,7 +138,7 @@ func parseCalendarOperand(fieldType string, value any, keepFraction bool) (any, 
 		}
 	}
 	parsed, recognized, err := common.ParseCalendarValue(value)
-	if !recognized && err == nil {
+	if !recognized {
 		switch fieldType {
 		case interfaces.DataType_Timestamp:
 			// 数值字符串使用与 JSON 整数相同的毫秒绑定。
@@ -159,9 +159,6 @@ func parseCalendarOperand(fieldType string, value any, keepFraction bool) (any, 
 			}
 		}
 	}
-	if !recognized && err != nil {
-		return nil, err
-	}
 	if err != nil || !recognized {
 		return nil, &interfaces.TemporalFormatError{
 			ConditionBuildError: interfaces.NewConditionBuildError("invalid %s value %v; supported formats: YYYY-MM-DD, RFC3339, YYYY-MM-DD[ T]HH:mm:ss[.fraction], or integer epoch milliseconds", fieldType, value),
@@ -171,12 +168,8 @@ func parseCalendarOperand(fieldType string, value any, keepFraction bool) (any, 
 		if fieldType == interfaces.DataType_Date {
 			return parsed.WallClockText(), nil
 		}
-		location, err := common.ServerLocation()
-		if err != nil {
-			return nil, interfaces.NewServerTimeZoneError()
-		}
 		year, month, day := parsed.Time.Date()
-		return time.Date(year, month, day, 0, 0, 0, 0, location), nil
+		return time.Date(year, month, day, 0, 0, 0, 0, time.Local), nil
 	}
 	if keepFraction && common.ISODatetimeFractionDigits(text) > 0 {
 		return parsed, nil
@@ -210,17 +203,13 @@ func normalizeTemporalCondition(cfg *interfaces.FilterCondCfg, fields map[string
 		values = array
 	}
 
-	location, err := common.ServerLocation()
-	if err != nil {
-		return nil, interfaces.NewServerTimeZoneError()
-	}
 	normalized := make([]any, len(values))
 	for i, value := range values {
 		if native, ok := value.(time.Time); ok && field.Type == interfaces.DataType_Datetime {
 			nativeType := strings.ToLower(field.OriginalType)
 			if nativeType != "" && nativeType != "timestamptz" && !strings.Contains(nativeType, "with time zone") && !strings.Contains(nativeType, "with local time zone") && !strings.Contains(nativeType, "datetimeoffset") {
 				// 无时区源列的原生游标承载墙上时间，不把驱动附带的 UTC 载体误认成绝对时刻。
-				value = time.Date(native.Year(), native.Month(), native.Day(), native.Hour(), native.Minute(), native.Second(), native.Nanosecond(), location)
+				value = time.Date(native.Year(), native.Month(), native.Day(), native.Hour(), native.Minute(), native.Second(), native.Nanosecond(), time.Local)
 			}
 		}
 		parsed, err := normalizeTemporalQueryValue(field.Type, value)

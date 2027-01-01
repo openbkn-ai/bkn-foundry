@@ -149,7 +149,7 @@ func (c *MariaDBConnector) GetFieldConfig() map[string]interfaces.ConnectorField
 		"username":  {Name: "Username", Type: "string", Description: "Database username", Required: true, Encrypted: false},
 		"password":  {Name: "Password", Type: "string", Description: "Database password", Required: true, Encrypted: true},
 		"databases": {Name: "Databases", Type: "array", Description: "Optional database names; leave empty to connect at instance scope", Required: false, Encrypted: false},
-		"options":   {Name: "Connection options", Type: "object", Description: "Optional connection options such as charset and timeout. time_zone: if omitted, use the service time zone; an empty or whitespace-only string leaves the database session default. Non-empty values are trimmed and validated by the database. Driver loc always uses the service time zone.", Required: false, Encrypted: false},
+		"options":   {Name: "Connection options", Type: "object", Description: "Optional connection options such as charset and timeout. time_zone accepts a named zone or a fixed offset in ±HH:MM format. Omit time_zone to use the service time zone. Named zones require time zone data on the source. DATETIME is interpreted in the session time zone. DATETIME and TIMESTAMP results are displayed in the service time zone.", Required: false, Encrypted: false},
 	}
 }
 
@@ -215,7 +215,11 @@ func (c *MariaDBConnector) normalizeOptions(options map[string]any) (map[string]
 			if !ok {
 				return nil, fmt.Errorf("mariadb option %q must be a string", name)
 			}
-			value = strings.TrimSpace(zone)
+			zone = strings.TrimSpace(zone)
+			if _, err := common.ParseTimeZone(zone); err != nil {
+				return nil, fmt.Errorf("mariadb option %q must be a non-empty supported named time zone or fixed offset", name)
+			}
+			value = zone
 		case "charset", "collation":
 			text, ok := value.(string)
 			if !ok || strings.TrimSpace(text) == "" {
@@ -250,32 +254,20 @@ func (c *MariaDBConnector) normalizeOptions(options map[string]any) (map[string]
 	return normalized, nil
 }
 
-// connectionString builds a driver DSN without selecting a default database.
-func (c *MariaDBConnector) connectionString() string {
+// connectionString 生成连接字符串并设置数据库会话时区。
+func (c *MariaDBConnector) connectionString(zone string) string {
 	values := url.Values{}
 	values.Set("charset", "utf8mb4")
 	values.Set("parseTime", "true")
 
-	// time_zone 显式为空时不设置会话时区；其余值由数据库验证，loc 保持服务时区。
-	serverZone := common.ServerTimeZone()
-	zone := serverZone
-	if zone == "UTC" {
-		// 固定零偏移可用于没有安装命名时区表的 MySQL 实例。
-		zone = "+00:00"
-	}
 	for k, v := range c.config.Options {
-		if k == "time_zone" {
-			zone = v.(string)
-			continue
+		if k != "time_zone" {
+			values.Set(k, v.(string))
 		}
-		values.Set(k, v.(string))
 	}
-	values.Set("loc", serverZone)
-	if zone != "" {
-		// 驱动将系统变量值作为 SQL 表达式发送，URL 编码前先转义字符串字面量。
-		escaped := strings.ReplaceAll(strings.ReplaceAll(zone, "\\", "\\\\"), "'", "''")
-		values.Set("time_zone", "'"+escaped+"'")
-	}
+	// 驱动将系统变量值作为 SQL 表达式发送，URL 编码前先转义字符串字面量。
+	escaped := strings.ReplaceAll(strings.ReplaceAll(zone, "\\", "\\\\"), "'", "''")
+	values.Set("time_zone", "'"+escaped+"'")
 
 	return fmt.Sprintf("%s:%s@tcp(%s)/?%s",
 		c.config.Username,
@@ -323,12 +315,34 @@ func (c *MariaDBConnector) connect(ctx context.Context, pingTimeout time.Duratio
 		return nil
 	}
 
-	db, err := sql.Open("mysql", c.connectionString())
-	if err != nil {
-		return connectionError(ctx, "mariadb connection failed", err)
+	const operation = "mariadb connection failed"
+	zone, configured := c.config.Options["time_zone"].(string)
+	location := time.Local
+	if configured {
+		var err error
+		location, err = common.ParseTimeZone(zone)
+		if err != nil {
+			return connectionError(ctx, operation, interfaces.NewServerTimeZoneError())
+		}
+	} else {
+		zone = location.String()
+		if zone == "UTC" {
+			// 沿用零偏移默认值，兼容未安装命名时区表的数据库。
+			zone = "+00:00"
+		}
 	}
+	config, err := mysql.ParseDSN(c.connectionString(zone))
+	if err != nil {
+		return connectionError(ctx, operation, err)
+	}
+	config.Loc = location
+	connector, err := mysql.NewConnector(config)
+	if err != nil {
+		return connectionError(ctx, operation, err)
+	}
+	db := sql.OpenDB(connector)
 
-	if err := pingMariaDBConnection(ctx, db, pingTimeout, "mariadb connection failed"); err != nil {
+	if err := pingMariaDBConnection(ctx, db, pingTimeout, operation); err != nil {
 		_ = db.Close()
 		return err
 	}
@@ -449,9 +463,17 @@ func connectionError(ctx context.Context, operation string, err error) error {
 			return fmt.Errorf("%s: %w", operation, cause)
 		}
 	}
+	var zoneError *interfaces.ServerTimeZoneError
+	if errors.As(err, &zoneError) {
+		return zoneError
+	}
 	var sourceError *mysql.MySQLError
 	if errors.As(err, &sourceError) {
-		return fmt.Errorf("%s: %w", operation, &mysql.MySQLError{Number: sourceError.Number, Message: "source rejected the connection request"})
+		message := "source rejected the connection request"
+		if sourceError.Number == 1298 { // ER_UNKNOWN_TIME_ZONE
+			message = "source rejected the session time zone. Check the source time zone tables for named zones or use a supported fixed offset"
+		}
+		return fmt.Errorf("%s: %w", operation, &mysql.MySQLError{Number: sourceError.Number, Message: message})
 	}
 	return errors.New(operation)
 }

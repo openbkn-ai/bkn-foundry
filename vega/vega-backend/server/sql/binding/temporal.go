@@ -330,12 +330,8 @@ func bindTemporalCastInput(cast *sb.Cast, target calendarInfo) error {
 		literal.FractionDigits = 0
 	case sb.CastDateTime, sb.CastTimestamp:
 		if literal.DateOnly {
-			location, err := common.ServerLocation()
-			if err != nil {
-				return interfaces.NewServerTimeZoneError()
-			}
 			year, month, day := literal.Time.Date()
-			literal.Time = time.Date(year, month, day, 0, 0, 0, 0, location)
+			literal.Time = time.Date(year, month, day, 0, 0, 0, 0, time.Local)
 			literal.DateOnly = false
 		}
 		roundTemporalCast(&literal, cast.Parameters)

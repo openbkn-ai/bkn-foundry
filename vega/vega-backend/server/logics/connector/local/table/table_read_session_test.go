@@ -142,11 +142,14 @@ func testOpenReadSessionProjectionMetadata(t *testing.T, rawSQL bool) {
 
 	const first = "2026-08-13 09:30:00.123456789"
 	const second = "2026-08-13 09:30:00.123456790"
-	query := SQLStatement{Text: "SELECT event_time AS recorded_at, label FROM events"}
+	stamp := time.Date(2026, time.August, 13, 9, 30, 0, 0, time.UTC)
+	query := SQLStatement{Text: "SELECT event_time AS recorded_at, label, created_at, updated_at FROM events"}
 	rows := sqlmock.NewRowsWithColumnDefinition(
 		sqlmock.NewColumn("recorded_at").OfType("CHAR", ""),
 		sqlmock.NewColumn("label").OfType("VARCHAR", ""),
-	).AddRow(first, first).AddRow(second, second)
+		sqlmock.NewColumn("created_at").OfType("VARCHAR", ""),
+		sqlmock.NewColumn("updated_at").OfType("DATETIME", time.Time{}).WithPrecisionAndScale(0, 3),
+	).AddRow(first, first, "2026-08-13 09:30:00", stamp).AddRow(second, second, "2026-08-13 09:30:00", stamp)
 	driver.ExpectBegin()
 	driver.ExpectQuery(query.Text).WillReturnRows(rows).RowsWillBeClosed()
 	driver.ExpectRollback()
@@ -157,11 +160,16 @@ func testOpenReadSessionProjectionMetadata(t *testing.T, rawSQL bool) {
 	reader.EXPECT().BeginReadTx(ctx).
 		DoAndReturn(func(txCtx context.Context) (*sql.Tx, error) { return db.BeginTx(txCtx, nil) })
 	connector.EXPECT().MapType("CHAR").Return(interfaces.DataType_String)
-	connector.EXPECT().MapType("VARCHAR").Return(interfaces.DataType_String)
-	connector.EXPECT().IsWallClockType(gomock.Any()).Return(false).Times(2)
+	connector.EXPECT().MapType("VARCHAR").Return(interfaces.DataType_String).Times(2)
+	connector.EXPECT().MapType("DATETIME").Return(interfaces.DataType_Datetime)
+	connector.EXPECT().IsWallClockType(gomock.Any()).Return(false).Times(4)
 	fields := map[string]*interfaces.Property{
 		"recorded_at": {Name: "recorded_at", Type: interfaces.DataType_Datetime, OriginalType: "timestamp_ns",
 			Attributes: map[string]any{"datetime_precision": 9}},
+		"created_at": {Name: "created_at", Type: interfaces.DataType_Datetime, OriginalType: "datetime",
+			Attributes: map[string]any{"datetime_precision": 0}},
+		"updated_at": {Name: "updated_at", Type: interfaces.DataType_Datetime, OriginalType: "timestamp",
+			Attributes: map[string]any{"datetime_precision": 6}},
 	}
 	if !rawSQL {
 		fields["label"] = &interfaces.Property{Name: "label", Type: interfaces.DataType_String}
@@ -169,22 +177,24 @@ func testOpenReadSessionProjectionMetadata(t *testing.T, rawSQL bool) {
 	wantColumns := []interfaces.ColumnInfo{
 		{Name: "recorded_at", Type: interfaces.DataType_Datetime, NativeType: "timestamp_ns", DatetimePrecision: new(9)},
 		{Name: "label", Type: interfaces.DataType_String, NativeType: "VARCHAR"},
+		{Name: "created_at", Type: interfaces.DataType_Datetime, NativeType: "datetime", DatetimePrecision: new(0)},
+		{Name: "updated_at", Type: interfaces.DataType_Datetime, NativeType: "DATETIME", DatetimePrecision: new(3)},
 	}
 	reader.EXPECT().ScanQueryRow(gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(func(rows *sql.Rows, columns []interfaces.ColumnInfo, options interfaces.QueryRowOptions) (map[string]any, error) {
 			assert.Equal(t, rawSQL, options.RawSQL)
 			assert.Equal(t, rawSQL, options.PreserveBinaryContent)
 			assert.Equal(t, fields, options.Fields)
-			assert.Equal(t, []int{0}, options.TemporalColumns)
+			assert.Equal(t, []int{0, 2, 3}, options.TemporalColumns)
 			assert.Equal(t, []int{1}, options.NormalColumns)
-			assert.Equal(t, []string{interfaces.DataType_String, interfaces.DataType_String}, options.SourceColumnTypes)
+			assert.Equal(t, []string{interfaces.DataType_String, interfaces.DataType_String, interfaces.DataType_String, interfaces.DataType_Datetime}, options.SourceColumnTypes)
 			return scanTestQueryRow(rows, columns, options)
 		}).Times(2)
 
 	var resource *interfaces.Resource
 	var params *interfaces.ResourceDataQueryParams
 	if !rawSQL {
-		resource = &interfaces.Resource{SchemaDefinition: []*interfaces.Property{fields["recorded_at"], fields["label"]}}
+		resource = &interfaces.Resource{SchemaDefinition: []*interfaces.Property{fields["recorded_at"], fields["label"], fields["created_at"], fields["updated_at"]}}
 		params = &interfaces.ResourceDataQueryParams{}
 	}
 	session, err := OpenReadSession(ctx, &tableSessionConnectorMock{connector, reader}, query, nil, resource, params, fields, 0)
@@ -194,7 +204,7 @@ func testOpenReadSessionProjectionMetadata(t *testing.T, rawSQL bool) {
 		page, err := session.ReadPage(ctx, 1)
 		require.NoError(t, err)
 		assert.Equal(t, wantColumns, page.Columns)
-		assert.Equal(t, []map[string]any{{"recorded_at": value, "label": value}}, page.Entries)
+		assert.Equal(t, []map[string]any{{"recorded_at": value, "label": value, "created_at": "2026-08-13 09:30:00", "updated_at": stamp}}, page.Entries)
 		assert.Equal(t, i == 0, page.HasMore)
 	}
 	require.NoError(t, session.Close())

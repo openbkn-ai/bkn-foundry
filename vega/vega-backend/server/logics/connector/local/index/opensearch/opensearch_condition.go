@@ -1060,10 +1060,7 @@ func indexBeforeQuery(cond *filter_condition.BeforeCond, now time.Time) (map[str
 	if cond.Lfield.Type != interfaces.DataType_Date && cond.Lfield.Type != interfaces.DataType_Datetime {
 		return nil, interfaces.NewConditionBuildError("index before requires a date or datetime field")
 	}
-	location, err := common.ServerLocation()
-	if err != nil {
-		return nil, interfaces.NewServerTimeZoneError()
-	}
+	location := time.Local
 	cutoff := indexBeforeCutoff(now, interval, normalizedUnit, location)
 	if cond.Lfield.Type == interfaces.DataType_Date {
 		switch normalizedUnit {
@@ -1148,10 +1145,7 @@ func (c *OpenSearchConnector) convertFilterConditionCurrent(condition interfaces
 }
 
 func indexCurrentQuery(cond *filter_condition.CurrentCond, now time.Time) (map[string]any, error) {
-	location, err := common.ServerLocation()
-	if err != nil {
-		return nil, interfaces.NewServerTimeZoneError()
-	}
+	location := time.Local
 	now = now.In(location)
 	year, month, day := now.Date()
 	if cond.Lfield.Type == interfaces.DataType_Date {

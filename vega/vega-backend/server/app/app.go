@@ -138,7 +138,9 @@ func (app *App) start() error {
 // connectors, but does not finalize the factory, start workers, or listen for
 // HTTP requests.
 func Boot(_ Options) (*App, error) {
-
+	if err := common.ValidateServerTimeZone(); err != nil {
+		return nil, err
+	}
 	logger.Info("Server Initializing")
 
 	// Initialize the service configuration

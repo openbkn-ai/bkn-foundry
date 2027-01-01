@@ -34,6 +34,7 @@ const (
 	CastDate             CastType = "date"
 	CastDateTime         CastType = "datetime"
 	CastTimestamp        CastType = "timestamp"
+	CastTimestampTZ      CastType = "timestamptz" // 供内部投影使用。
 	CastTime             CastType = "time"
 	CastFloat            CastType = "float"
 	CastDouble           CastType = "double"

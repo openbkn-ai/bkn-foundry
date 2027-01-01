@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
@@ -252,10 +251,15 @@ func (s *tableReadSession) openRows(ctx context.Context) error {
 			return errors.New("unexpected structured projection column")
 		}
 		if field != nil {
-			if (s.scanOptions.RawSQL || s.declaredProjection) && strings.EqualFold(field.OriginalType, "timestamp_ns") {
+			explicitProjection := s.scanOptions.RawSQL || s.declaredProjection
+			textualTime := interfaces.DataType_IsString(column.Type) && interfaces.DataType_IsDate(field.Type)
+			if explicitProjection && textualTime {
 				ApplyResultField(&s.columns[i], field)
-			} else if field.Type != "" {
-				s.columns[i].Type = field.Type
+			} else {
+				if field.Type != "" {
+					s.columns[i].Type = field.Type
+				}
+				fillResultDatetimePrecision(&s.columns[i], field)
 			}
 			if s.detailQuery && (field.Type == interfaces.DataType_Json ||
 				field.Type == interfaces.DataType_Binary && s.scanOptions.BinaryMode == nil) {

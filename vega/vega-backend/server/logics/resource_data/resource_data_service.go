@@ -480,10 +480,6 @@ func (rds *resourceDataService) prepareQueryParams(ctx context.Context, res *int
 	}
 	normalized, err := filter_condition.NormalizeHavingTemporalValues(params, fieldMap)
 	if err != nil {
-		var zoneErr *interfaces.ServerTimeZoneError
-		if errors.As(err, &zoneErr) {
-			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).WithErrorDetails(zoneErr.Error())
-		}
 		if httpErr := query_error.TemporalFormatHTTPError(ctx, err, verrors.VegaBackend_Resource_InvalidParameter); httpErr != nil {
 			return nil, httpErr.WithErrorDetails(err.Error())
 		}
@@ -521,10 +517,6 @@ func (rds *resourceDataService) prepareQueryParams(ctx context.Context, res *int
 	if params.FixedFilterCondCfg != nil && fixedActual == nil {
 		fixedActual, err = filter_condition.NewFilterCondition(ctx, params.FixedFilterCondCfg, fieldMap)
 		if err != nil {
-			var zoneErr *interfaces.ServerTimeZoneError
-			if errors.As(err, &zoneErr) {
-				return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).WithErrorDetails(zoneErr.Error())
-			}
 			otellog.LogError(ctx, "Build stored view condition failed", err)
 			return nil, interfaces.NewStoredConditionBuildError(err)
 		}
@@ -533,10 +525,6 @@ func (rds *resourceDataService) prepareQueryParams(ctx context.Context, res *int
 	if actualFilterCond == nil {
 		actualFilterCond, err = filter_condition.NewFilterCondition(ctx, params.FilterCondCfg, fieldMap)
 		if err != nil {
-			var zoneErr *interfaces.ServerTimeZoneError
-			if errors.As(err, &zoneErr) {
-				return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).WithErrorDetails(zoneErr.Error())
-			}
 			otellog.LogError(ctx, "Create filter condition failed", err)
 			if httpErr := query_error.TemporalFormatHTTPError(ctx, err, verrors.VegaBackend_Resource_InvalidParameter); httpErr != nil {
 				return nil, httpErr.WithErrorDetails(err.Error())

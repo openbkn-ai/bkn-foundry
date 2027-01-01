@@ -26,7 +26,7 @@ const (
 
 // compositeGroupSource 共用普通分组和精确去重的日历分桶规则。
 func compositeGroupSource(position int, group *interfaces.GroupByItem, field string,
-	schema []*interfaces.Property) (map[string]any, error) {
+	schema []*interfaces.Property) map[string]any {
 	definition := map[string]any{"field": field, "missing_bucket": true}
 	kind := "terms"
 	if group.CalendarInterval != "" {
@@ -34,14 +34,10 @@ func compositeGroupSource(position int, group *interfaces.GroupByItem, field str
 		kind = "date_histogram"
 		definition["calendar_interval"] = group.CalendarInterval
 		if isIndexCalendarField(property.Type) {
-			location, err := common.ServerLocation()
-			if err != nil {
-				return nil, interfaces.NewServerTimeZoneError()
-			}
-			definition["time_zone"] = location.String()
+			definition["time_zone"] = time.Local.String()
 		}
 	}
-	return map[string]any{strconv.Itoa(position): map[string]any{kind: definition}}, nil
+	return map[string]any{strconv.Itoa(position): map[string]any{kind: definition}}
 }
 
 // executeGroupedQuery 在同一快照上枚举已有分组。NULL 键由引擎直接返回，不使用替代值。
@@ -81,10 +77,7 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 		if err != nil {
 			return nil, err
 		}
-		source, err := compositeGroupSource(i, group, field.name, resource.SchemaDefinition)
-		if err != nil {
-			return nil, err
-		}
+		source := compositeGroupSource(i, group, field.name, resource.SchemaDefinition)
 		sources = append(sources, source)
 	}
 

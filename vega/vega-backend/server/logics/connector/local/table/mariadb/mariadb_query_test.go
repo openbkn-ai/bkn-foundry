@@ -600,7 +600,7 @@ func TestMariaDBConnectorBuildHavingCondition(t *testing.T) {
 		sql, args, err := render(expression)
 		require.NoError(t, err)
 		assert.Equal(t, "((MIN(`created`) >= CAST(? AS DATETIME(6))) AND (MIN(`created`) <= CAST(? AS DATETIME(6))))", sql)
-		assert.Equal(t, []any{timestamp, timestamp}, args)
+		assert.Equal(t, []any{timestamp.Local(), timestamp.Local()}, args)
 	})
 
 	for _, upper := range []bool{false, true} {
@@ -1395,38 +1395,65 @@ func TestOrderToSql(t *testing.T) {
 	assert.Nil(t, args)
 }
 
+func TestDecodeTemporalValue(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	column := interfaces.ColumnInfo{Name: "created", Type: interfaces.DataType_Datetime}
+	for _, tc := range []struct {
+		name  string
+		value time.Time
+	}{
+		{"local year exceeds 9999", time.Date(9999, time.December, 31, 20, 0, 0, 0, time.UTC)},
+		{"UTC year precedes 1", time.Date(0, time.December, 31, 20, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value, err := decodeTemporalValue(tc.value, column)
+			require.ErrorContains(t, err, "invalid calendar value")
+			assert.Nil(t, value)
+		})
+	}
+	t.Run("preserves the MySQL zero date", func(t *testing.T) {
+		value, err := decodeTemporalValue(time.Time{}, column)
+		require.NoError(t, err)
+		assert.Equal(t, common.MillisTime{}, value)
+	})
+}
+
 func TestMariaDBConnectorExecuteSQLBuilder(t *testing.T) {
 	t.Run("decodes native dates and rejects unexpected date text", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		connector := &MariaDBConnector{db: db, connected: true}
-		stamp := time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.FixedZone("driver", 20700))
-		query := sb.Select(&sb.Column{Name: "created"}, &sb.Column{Name: "clock"}, &sb.Column{Name: "day"}).From(&sb.Table{SourceIdentifier: "events"})
+		stamp := time.Date(2026, 1, 2, 23, 4, 5, 123456000, time.UTC)
+		query := sb.Select(&sb.Column{Name: "created"}, &sb.Column{Name: "updated"}, &sb.Column{Name: "clock"}, &sb.Column{Name: "day"}).From(&sb.Table{SourceIdentifier: "events"})
 		columns := []*sqlmock.Column{
 			sqlmock.NewColumn("created").OfType("DATETIME", time.Time{}),
+			sqlmock.NewColumn("updated").OfType("TIMESTAMP", time.Time{}),
 			sqlmock.NewColumn("clock").OfType("TIME", ""),
 			sqlmock.NewColumn("day").OfType("DATE", time.Time{}),
 		}
 		mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(columns...).
-			AddRow(stamp, []byte("03:04:05.123456"), stamp).
-			AddRow(nil, nil, []byte("2026-01-03")).AddRow(nil, nil, nil)).RowsWillBeClosed()
+			AddRow(stamp, stamp, []byte("23:04:05.123456"), stamp).
+			AddRow(nil, nil, nil, []byte("2026-01-03")).AddRow(nil, nil, nil, nil)).RowsWillBeClosed()
 		result, err := connector.ExecuteSQLBuilder(t.Context(), query)
 		require.NoError(t, err)
 		require.Len(t, result.Entries, 3)
 		instant, ok := result.Entries[0]["created"].(common.MillisTime)
 		require.True(t, ok)
-		assert.Equal(t, "2026-01-02T03:04:05.123456+05:45", instant.Format(time.RFC3339Nano))
+		assert.True(t, instant.Equal(stamp))
+		assert.Equal(t, "2026-01-03T07:04:05.123456+08:00", instant.Format(time.RFC3339Nano))
 		wire, err := json.Marshal(result.Entries)
 		require.NoError(t, err)
-		assert.JSONEq(t, `[{"created":"2026-01-02T03:04:05.123+05:45","clock":"03:04:05.123456","day":"2026-01-02"},
-			{"created":null,"clock":null,"day":"2026-01-03"},{"created":null,"clock":null,"day":null}]`, string(wire))
+		assert.JSONEq(t, `[{"created":"2026-01-03T07:04:05.123+08:00","updated":"2026-01-03T07:04:05.123+08:00","clock":"23:04:05.123456","day":"2026-01-02"},
+			{"created":null,"updated":null,"clock":null,"day":"2026-01-03"},{"created":null,"updated":null,"clock":null,"day":null}]`, string(wire))
 
 		mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(columns...).
-			AddRow("2026-01-02 03:04:05", nil, nil)).RowsWillBeClosed()
+			AddRow("2026-01-02 03:04:05", nil, nil, nil)).RowsWillBeClosed()
 		result, err = connector.ExecuteSQLBuilder(t.Context(), query)
 		assert.Nil(t, result)
 		require.ErrorContains(t, err, `unable to format date-time result column "created"`)
@@ -1671,7 +1698,7 @@ func TestSQLBuilderArguments(t *testing.T) {
 }
 
 func TestMariaDBConnectorOpenTableRead(t *testing.T) {
-	if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 		return
 	}
 	db, mock, err := sqlmock.New()
@@ -1700,9 +1727,11 @@ func TestMariaDBConnectorOpenTableRead(t *testing.T) {
 	defer func() { _ = session.Close() }()
 	page, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
+	serviceZone, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
 	assert.Equal(t, []map[string]any{{
 		"data":    nil,
-		"created": common.MillisTime{Time: stamp},
+		"created": common.MillisTime{Time: stamp.In(serviceZone)},
 		"payload": interfaces.ResourceValue{
 			Mode:   interfaces.ResourceValueModeUnavailable,
 			Reason: interfaces.ResourceValueReasonNotRequested,

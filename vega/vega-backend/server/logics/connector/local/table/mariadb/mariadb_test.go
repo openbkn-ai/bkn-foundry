@@ -9,9 +9,9 @@ package mariadb
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"maps"
 	"strings"
 	"testing"
@@ -25,6 +25,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
@@ -50,7 +51,7 @@ func TestMariaDBConnectorMetadataAndConfig(t *testing.T) {
 			"username":  {Name: "Username", Type: "string", Description: "Database username", Required: true, Encrypted: false},
 			"password":  {Name: "Password", Type: "string", Description: "Database password", Required: true, Encrypted: true},
 			"databases": {Name: "Databases", Type: "array", Description: "Optional database names; leave empty to connect at instance scope", Required: false, Encrypted: false},
-			"options":   {Name: "Connection options", Type: "object", Description: "Optional connection options such as charset and timeout. time_zone: if omitted, use the service time zone; an empty or whitespace-only string leaves the database session default. Non-empty values are trimmed and validated by the database. Driver loc always uses the service time zone.", Required: false, Encrypted: false},
+			"options":   {Name: "Connection options", Type: "object", Description: "Optional connection options such as charset and timeout. time_zone accepts a named zone or a fixed offset in ±HH:MM format. Omit time_zone to use the service time zone. Named zones require time zone data on the source. DATETIME is interpreted in the session time zone. DATETIME and TIMESTAMP results are displayed in the service time zone.", Required: false, Encrypted: false},
 		}, fields)
 		require.Contains(t, fields, "password")
 		assert.True(t, fields["password"].Encrypted)
@@ -163,9 +164,10 @@ func TestMariaDBConnectorNew(t *testing.T) {
 		require.NoError(t, err)
 		maria := connector.(*MariaDBConnector)
 		assert.Equal(t, cfg["options"], maria.config.Options)
-		assert.Contains(t, maria.connectionString(), "timeout=5s")
-		assert.Contains(t, maria.connectionString(), "readTimeout=10s")
-		assert.Contains(t, maria.connectionString(), "writeTimeout=10s")
+		dsn := maria.connectionString("+00:00")
+		assert.Contains(t, dsn, "timeout=5s")
+		assert.Contains(t, dsn, "readTimeout=10s")
+		assert.Contains(t, dsn, "writeTimeout=10s")
 	})
 
 	t.Run("normalizes boolean tls for driver", func(t *testing.T) {
@@ -177,7 +179,8 @@ func TestMariaDBConnectorNew(t *testing.T) {
 		require.NoError(t, err)
 		maria := connector.(*MariaDBConnector)
 		assert.Equal(t, "true", maria.config.Options["tls"])
-		assert.Contains(t, maria.connectionString(), "tls=true")
+		dsn := maria.connectionString("+00:00")
+		assert.Contains(t, dsn, "tls=true")
 	})
 
 	t.Run("rejects unsupported connection option", func(t *testing.T) {
@@ -221,6 +224,18 @@ func TestMariaDBConnectorNormalizeOptions(t *testing.T) {
 		assert.Equal(t, map[string]any{"timeout": "5s", "readTimeout": "1.5s", "writeTimeout": "0s"}, got)
 	})
 
+	t.Run("normalizes named zones and fixed offsets", func(t *testing.T) {
+		for _, zone := range []string{" Asia/Shanghai ", "+08:00", "-05:30", "+05:45", "-00:00", "+00:00", "UTC", " America/New_York "} {
+			t.Run(zone, func(t *testing.T) {
+				input := map[string]any{"time_zone": zone}
+				got, err := connector.normalizeOptions(input)
+				require.NoError(t, err)
+				assert.Equal(t, strings.TrimSpace(zone), got["time_zone"])
+				assert.Equal(t, zone, input["time_zone"])
+			})
+		}
+	})
+
 	tests := []struct {
 		name    string
 		options map[string]any
@@ -230,6 +245,13 @@ func TestMariaDBConnectorNormalizeOptions(t *testing.T) {
 		{"null timezone", map[string]any{"time_zone": nil}, "time_zone"},
 		{"numeric timezone", map[string]any{"time_zone": 8}, "time_zone"},
 		{"boolean timezone", map[string]any{"time_zone": false}, "time_zone"},
+		{"invalid timezone name", map[string]any{"time_zone": "Unknown/Zone"}, "time_zone"},
+		{"invalid timezone offset", map[string]any{"time_zone": "+08:60"}, "time_zone"},
+		{"short timezone offset", map[string]any{"time_zone": "+8:00"}, "time_zone"},
+		{"system timezone", map[string]any{"time_zone": "SYSTEM"}, "time_zone"},
+		{"local timezone", map[string]any{"time_zone": "Local"}, "time_zone"},
+		{"empty timezone", map[string]any{"time_zone": ""}, "time_zone"},
+		{"blank timezone", map[string]any{"time_zone": "  "}, "time_zone"},
 		{"charset fallback", map[string]any{"charset": "utf8mb4,utf8"}, ""},
 		{"collation", map[string]any{"collation": "utf8mb4_general_ci"}, ""},
 		{"timeout", map[string]any{"timeout": "500ms"}, ""},
@@ -290,38 +312,51 @@ func TestMariaDBConnectorNormalizeOptions(t *testing.T) {
 }
 
 func TestMariaDBConnectorConnectionString(t *testing.T) {
-	t.Run("missing service zone preserves the UTC default", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "") {
+	connector := &MariaDBConnector{config: &mariadbConfig{
+		Host: "2001:db8::1", Port: 3306,
+	}}
+	dsn := connector.connectionString("+08:00")
+	assert.Contains(t, dsn, "@tcp([2001:db8::1]:3306)/")
+	assert.Contains(t, dsn, "time_zone=%27%2B08%3A00%27")
+	assert.NotContains(t, dsn, "&loc=")
+
+	parsed, err := mysql.ParseDSN(connector.connectionString(`Zone\'Alias`))
+	require.NoError(t, err)
+	assert.Equal(t, `'Zone\\''Alias'`, parsed.Params["time_zone"])
+}
+
+func TestMariaDBConnectorConnectTimeZone(t *testing.T) {
+	t.Run("service UTC uses a fixed offset without an override", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "UTC") {
 			return
 		}
 		instance, err := NewMySQLConnector().New(validMariaDBConfig(3306))
 		require.NoError(t, err)
-		parsed, err := mysql.ParseDSN(instance.(*MariaDBConnector).connectionString())
-		require.NoError(t, err)
-		assert.Equal(t, "'+00:00'", parsed.Params["time_zone"])
-		assert.Equal(t, "UTC", parsed.Loc.String())
+		config := captureMariaDBDriverConfig(t, instance)
+		assert.Equal(t, "'+00:00'", config.Params["time_zone"])
+		assert.Same(t, time.Local, config.Loc)
 	})
 
-	t.Run("time_zone distinguishes absent empty and user supplied values", func(t *testing.T) {
+	t.Run("time_zone overrides the service time zone", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
 		cases := []struct {
-			name    string
-			options map[string]any
-			want    string
-			present bool
+			name           string
+			options        map[string]any
+			sessionZone    string
+			driverLocation string
 		}{
-			{"absent", nil, "'Asia/Shanghai'", true},
-			{"empty", map[string]any{"time_zone": ""}, "", false},
-			{"blank", map[string]any{"time_zone": "  "}, "", false},
-			{"offset", map[string]any{"time_zone": "+08:00"}, "'+08:00'", true},
-			{"name", map[string]any{"time_zone": "Asia/Shanghai"}, "'Asia/Shanghai'", true},
-			{"trimmed", map[string]any{"time_zone": " UTC "}, "'UTC'", true},
-			{"database validates", map[string]any{"time_zone": "Unknown/Zone"}, "'Unknown/Zone'", true},
-			{"offset is database validated", map[string]any{"time_zone": "+99:99"}, "'+99:99'", true},
-			{"SQL string escaping", map[string]any{"time_zone": "zone';SET @x=1;--"}, "'zone'';SET @x=1;--'", true},
-			{"backslash escaping", map[string]any{"time_zone": `zone\';SET @x=1;--`}, `'zone\\'';SET @x=1;--'`, true},
+			{"absent", nil, "'Asia/Shanghai'", "Asia/Shanghai"},
+			{"offset", map[string]any{"time_zone": "+08:00"}, "'+08:00'", "+08:00"},
+			{"name", map[string]any{"time_zone": "Asia/Shanghai"}, "'Asia/Shanghai'", "Asia/Shanghai"},
+			{"UTC offset", map[string]any{"time_zone": "+00:00"}, "'+00:00'", "UTC"},
+			{"negative UTC offset", map[string]any{"time_zone": "-00:00"}, "'-00:00'", "UTC"},
+			{"other hourly offset", map[string]any{"time_zone": "-05:00"}, "'-05:00'", "-05:00"},
+			{"fractional offset", map[string]any{"time_zone": "+05:45"}, "'+05:45'", "+05:45"},
+			{"other name", map[string]any{"time_zone": "America/New_York"}, "'America/New_York'", "America/New_York"},
+			{"trimmed UTC name", map[string]any{"time_zone": " UTC "}, "'UTC'", "UTC"},
+			{"fractional offset with whitespace", map[string]any{"time_zone": " -05:30 "}, "'-05:30'", "-05:30"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -331,32 +366,32 @@ func TestMariaDBConnectorConnectionString(t *testing.T) {
 					originalOptions := maps.Clone(tc.options)
 					instance, err := builder.New(cfg)
 					require.NoError(t, err)
-					dsn := instance.(*MariaDBConnector).connectionString()
-					parsed, err := mysql.ParseDSN(dsn)
-					require.NoError(t, err)
-					zone, exists := parsed.Params["time_zone"]
-					assert.Equal(t, tc.present, exists)
-					assert.Equal(t, tc.want, zone)
-					assert.Equal(t, "Asia/Shanghai", parsed.Loc.String())
-					assert.True(t, parsed.ParseTime)
+					config := captureMariaDBDriverConfig(t, instance)
+					assert.Equal(t, tc.sessionZone, config.Params["time_zone"])
+					require.NotNil(t, config.Loc)
+					assert.Equal(t, tc.driverLocation, config.Loc.String())
+					if tc.options == nil {
+						assert.Same(t, time.Local, config.Loc)
+					}
+					assert.True(t, config.ParseTime)
 					assert.Equal(t, originalOptions, cfg["options"])
 				}
 			})
 		}
 	})
-	t.Run("IPv6 uses service timezone", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
-			return
-		}
-		connector := &MariaDBConnector{config: &mariadbConfig{
-			Host: "2001:db8::1", Port: 3306, Username: "root", Password: "secret",
-		}}
+}
 
-		connectionString := connector.connectionString()
-		assert.Contains(t, connectionString, "@tcp([2001:db8::1]:3306)/")
-		assert.Contains(t, connectionString, "loc=Asia%2FShanghai")
-		assert.Contains(t, connectionString, "time_zone=%27Asia%2FShanghai%27")
+func captureMariaDBDriverConfig(t *testing.T, connector interfaces.Connector) *mysql.Config {
+	t.Helper()
+	var config *mysql.Config
+	patch := gomonkey.ApplyFunc(mysql.NewConnector, func(got *mysql.Config) (driver.Connector, error) {
+		config = got
+		return nil, context.Canceled
 	})
+	defer patch.Reset()
+	require.ErrorIs(t, connector.Connect(t.Context()), context.Canceled)
+	require.NotNil(t, config)
+	return config
 }
 
 func TestMariaDBConnectorValidateDatabases(t *testing.T) {
@@ -601,7 +636,7 @@ func TestMariaDBConnectorConnect(t *testing.T) {
 			defer func() { _ = db.Close() }()
 			parent := t.Context()
 			var requests []<-chan struct{}
-			patches := gomonkey.ApplyFunc(sql.Open, func(string, string) (*sql.DB, error) { return db, nil })
+			patches := gomonkey.ApplyFunc(sql.OpenDB, func(driver.Connector) *sql.DB { return db })
 			defer patches.Reset()
 			patches.ApplyMethod(db, "PingContext", func(_ *sql.DB, ctx context.Context) error {
 				if err := ctx.Err(); err != nil {
@@ -644,21 +679,36 @@ func TestMariaDBConnectorConnect(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
-	for _, cause := range []error{errors.New("private-driver-fixture"), &mysql.MySQLError{Number: 1045, Message: "private-driver-fixture"}, context.Canceled, context.DeadlineExceeded} {
+	for _, cause := range []error{
+		errors.New("private-driver-fixture"),
+		&mysql.MySQLError{Number: 1045, Message: "private-driver-fixture"},
+		&mysql.MySQLError{Number: 1298, Message: "private-driver-fixture"},
+		context.Canceled,
+		context.DeadlineExceeded,
+	} {
 		t.Run("driver errors exclude source contents "+cause.Error(), func(t *testing.T) {
-			patches := gomonkey.ApplyFunc(sql.Open, func(string, string) (*sql.DB, error) { return nil, cause })
+			db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
+			require.NoError(t, err)
+			mock.ExpectPing().WillReturnError(cause)
+			mock.ExpectClose()
+			patches := gomonkey.ApplyFunc(sql.OpenDB, func(driver.Connector) *sql.DB { return db })
 			defer patches.Reset()
 			connector := &MariaDBConnector{config: &mariadbConfig{}}
-			err := connector.Connect(context.Background())
+			err = connector.Connect(context.Background())
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "private-driver-fixture")
+			require.NoError(t, mock.ExpectationsWereMet())
 			var originalErr *mysql.MySQLError
 			if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
 				assert.ErrorIs(t, err, cause)
 			} else if errors.As(cause, &originalErr) {
 				var sourceErr *mysql.MySQLError
 				require.ErrorAs(t, err, &sourceErr)
-				assert.Equal(t, uint16(1045), sourceErr.Number)
+				assert.Equal(t, originalErr.Number, sourceErr.Number)
+				if originalErr.Number == 1298 {
+					assert.Contains(t, sourceErr.Message, "time zone tables")
+					assert.Contains(t, sourceErr.Message, "fixed offset")
+				}
 			}
 		})
 	}

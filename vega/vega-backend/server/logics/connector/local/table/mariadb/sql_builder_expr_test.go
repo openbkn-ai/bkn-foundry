@@ -20,8 +20,7 @@ import (
 // mustCalendarTime builds the expected time in the configured service timezone.
 func mustCalendarTime(t *testing.T, text string) time.Time {
 	t.Helper()
-	location, err := common.ServerLocation()
-	require.NoError(t, err)
+	location := time.Local
 	layout := time.DateOnly
 	if len(text) > len(time.DateOnly) {
 		layout = time.DateTime

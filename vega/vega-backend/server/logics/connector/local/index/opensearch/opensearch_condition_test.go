@@ -52,13 +52,6 @@ func TestOpenSearchConnectorConvertFilterConditionCurrent(t *testing.T) {
 		assert.Equal(t, "2026-12-25T00:00:00Z", bounds["gte"])
 		assert.Equal(t, "2026-12-26T00:00:00Z", bounds["lt"])
 	})
-	t.Run("invalid timezone returns configuration error", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
-			return
-		}
-		_, err := connector.convertFilterConditionCurrent(condition)
-		require.ErrorAs(t, err, new(*interfaces.ServerTimeZoneError))
-	})
 }
 
 func TestOpenSearchConnectorConvertFilterConditionMultiMatch(t *testing.T) {
@@ -1949,14 +1942,6 @@ func TestIndexBeforeQuery(t *testing.T) {
 			assert.Contains(t, err.Error(), "unit")
 			assert.Nil(t, got)
 		}
-	})
-	t.Run("invalid zone retains server configuration classification", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
-			return
-		}
-		_, err := indexBeforeQuery(&filter_condition.BeforeCond{Lfield: &interfaces.Property{Name: "at", OriginalName: "at", Type: interfaces.DataType_Datetime}, Value: []any{float64(3), "day"}}, now)
-		var zoneErr *interfaces.ServerTimeZoneError
-		require.ErrorAs(t, err, &zoneErr)
 	})
 	for _, values := range [][]any{{float64(0), "day"}, {float64(-1), "month"}, {float64(1.5), "day"}, {float64(2147483648), "day"}, {float64(3), "unknown"}} {
 		t.Run(fmt.Sprint(values), func(t *testing.T) {

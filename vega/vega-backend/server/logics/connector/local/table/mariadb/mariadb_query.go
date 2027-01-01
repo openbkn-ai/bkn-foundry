@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,11 +31,20 @@ import (
 	fc "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
 
+// projectionSQLToken 区分列限定名和 SQL 字面量中的同名文本。
+var projectionSQLToken = regexp.MustCompile("'(?:''|[^'])*'|`(?:``|[^`])*`[.]?")
+
 // sqlBuffer 只按写入顺序拼接节点及参数，并保留第一个错误。
 type sqlBuffer struct {
 	text strings.Builder
 	args []any
 	err  error
+}
+
+type parameterizedProjection struct {
+	position int
+	text     string
+	args     []any
 }
 
 // decodeColumnValue 使用结构化投影识别原生向量。驱动将向量和普通二进制列都报告为 VARBINARY。
@@ -75,8 +86,8 @@ func decodeVectorValue(value any, dimension int) (any, error) {
 	return elements, nil
 }
 
-// decodeTemporalValue 使用驱动按 parseTime 和 loc 配置解码的日期与时间值。
-func decodeTemporalValue(value any, column interfaces.ColumnInfo, _ *time.Location, _ bool) (any, error) {
+// decodeTemporalValue 将驱动按会话时区解析的日期时间换到 Vega 服务时区。
+func decodeTemporalValue(value any, column interfaces.ColumnInfo) (any, error) {
 	if column.Type == interfaces.DataType_Date {
 		if native, ok := value.(time.Time); ok {
 			return native.Format(time.DateOnly), nil
@@ -89,6 +100,14 @@ func decodeTemporalValue(value any, column interfaces.ColumnInfo, _ *time.Locati
 	native, ok := value.(time.Time)
 	if !ok {
 		return nil, fmt.Errorf("unable to format date-time result column %q", column.Name)
+	}
+	// MySQL 零日期由驱动返回 Go 零值，保留原有表示。
+	if native.IsZero() {
+		return common.MillisTime{Time: native}, nil
+	}
+	native = native.Local()
+	if err := common.ValidateCalendarInstantYears(native); err != nil {
+		return nil, err
 	}
 	return common.MillisTime{Time: native}, nil
 }
@@ -144,7 +163,7 @@ func (*MariaDBConnector) ScanQueryRow(rows *sql.Rows, columns []interfaces.Colum
 	}
 	for _, i := range options.TemporalColumns {
 		column := columns[i]
-		value, err := decodeTemporalValue(values[i], column, nil, options.RawSQL)
+		value, err := decodeTemporalValue(values[i], column)
 		if err != nil {
 			return nil, err
 		}
@@ -714,11 +733,21 @@ func ToSql(q *sb.SelectBuilder) (string, []any, error) {
 		b.writeString(" WHERE ")
 		b.writeParts(q.WherePart, " AND ")
 	}
+	var qualifier string
+	var projections []parameterizedProjection
+	if b.err == nil && (len(q.GroupByPart) > 0 || q.DistinctPart && len(q.OrderByPart) > 0) {
+		qualifier = singleSourceQualifier(q)
+		projections = collectParameterizedProjections(q.ColumnsPart, qualifier)
+	}
 	if len(q.GroupByPart) != 0 {
 		b.writeString(" GROUP BY ")
 		for i, group := range q.GroupByPart {
 			if i > 0 {
 				b.writeString(", ")
+			}
+			if position := parameterizedProjectionPosition(projections, group, qualifier); position > 0 {
+				b.writeString(strconv.Itoa(position))
+				continue
 			}
 			// 整数字面量保留位置语义，范围及聚合合法性由源端判断。
 			if param, ok := group.(*sb.Literal); ok && param != nil {
@@ -740,6 +769,12 @@ func ToSql(q *sb.SelectBuilder) (string, []any, error) {
 			if i != 0 {
 				b.writeString(", ")
 			}
+			if order.Position == 0 && order.Nulls == sb.NullsDefault {
+				if position := parameterizedProjectionPosition(projections, order.Expr, qualifier); position > 0 {
+					order.Expr = nil
+					order.Position = uint64(position)
+				}
+			}
 			b.writePart(&order)
 		}
 	}
@@ -753,6 +788,82 @@ func ToSql(q *sb.SelectBuilder) (string, []any, error) {
 		b.writeString(" OFFSET " + strconv.FormatUint(q.OffsetPart, 10))
 	}
 	return b.result()
+}
+
+// collectParameterizedProjections 记录带参数的投影，供分组和排序引用同一个表达式。
+func collectParameterizedProjections(columns []sb.SqlNode, qualifier string) []parameterizedProjection {
+	var projections []parameterizedProjection
+	for i, expr := range columns {
+		if _, star := expr.(*sb.Star); star {
+			// 未展开的星号无法确定实际投影位置。
+			return nil
+		}
+		if alias, ok := expr.(*sb.Alias); ok {
+			expr = alias.Expr
+		}
+		text, args, err := render(expr)
+		if err == nil && len(args) > 0 {
+			projections = append(projections, parameterizedProjection{
+				position: i + 1,
+				text:     projectionComparisonSQL(text, qualifier),
+				args:     args,
+			})
+		}
+	}
+	return projections
+}
+
+func parameterizedProjectionPosition(projections []parameterizedProjection, expr sb.SqlNode, qualifier string) int {
+	if len(projections) == 0 || expr == nil {
+		return 0
+	}
+	text, args, err := render(expr)
+	if err != nil || len(args) == 0 {
+		return 0
+	}
+	text = projectionComparisonSQL(text, qualifier)
+	for _, projection := range projections {
+		if text == projection.text && reflect.DeepEqual(args, projection.args) {
+			return projection.position
+		}
+	}
+	return 0
+}
+
+// singleSourceQualifier 只在当前 SELECT 有唯一来源时为投影匹配提供表限定名。
+func singleSourceQualifier(query *sb.SelectBuilder) string {
+	if len(query.JoinsPart) > 0 {
+		return ""
+	}
+	var name string
+	switch source := query.FromPart.(type) {
+	case *sb.Table:
+		name = source.Alias
+		if name == "" {
+			name = source.SourceName
+		}
+	case *sb.Subquery:
+		name = source.Alias
+	case *sb.Union:
+		name = source.Alias
+	}
+	quoted, err := quoteIdentifier(name)
+	if err != nil {
+		return ""
+	}
+	return quoted + "."
+}
+
+func projectionComparisonSQL(text, qualifier string) string {
+	if qualifier == "" || !strings.Contains(text, qualifier) {
+		return text
+	}
+	return projectionSQLToken.ReplaceAllStringFunc(text, func(token string) string {
+		if token == qualifier {
+			return ""
+		}
+		return token
+	})
 }
 
 func tableSql(t sb.Table) (string, []any, error) {

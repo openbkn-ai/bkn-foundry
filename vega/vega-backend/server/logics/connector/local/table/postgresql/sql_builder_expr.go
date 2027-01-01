@@ -597,7 +597,12 @@ func (b *pgSQLBuffer) selectQuery(q *sb.SelectBuilder) {
 		b.havingAliases = map[string]sb.SqlNode{}
 		for _, column := range q.ColumnsPart {
 			if alias, ok := column.(*sb.Alias); ok && alias != nil {
-				b.havingAliases[alias.Name] = alias.Expr
+				expr := alias.Expr
+				if cast, ok := expr.(*sb.Cast); ok && cast.Type == sb.CastTimestampTZ {
+					// 内部时间戳转换只用于输出，HAVING 仍使用源表达式。
+					expr = cast.Expr
+				}
+				b.havingAliases[alias.Name] = expr
 			}
 		}
 		b.write(" HAVING ")
@@ -749,6 +754,8 @@ func (b *pgSQLBuffer) cast(c sb.Cast) {
 	case sb.CastDateTime, sb.CastTimestamp:
 		target = "TIMESTAMP"
 		maxParameters = 1
+	case sb.CastTimestampTZ:
+		target = "pg_catalog.timestamptz"
 	case sb.CastTime:
 		target = "TIME"
 		maxParameters = 1

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 	"uuid"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
@@ -232,13 +233,12 @@ func (ds *datasetService) getDocuments(ctx context.Context, res *interfaces.Reso
 			WithErrorDetails("local index returned a document count different from the requested IDs")
 	}
 	dateProperties := index.TemporalResultProperties(res.SchemaDefinition, nil)
-	location, _ := common.ServerLocation()
 	for i, document := range loadedDocuments {
 		if document == nil && !ignoreMissing {
 			return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound).
 				WithErrorDetails(fmt.Sprintf("document %s not found", docIDs[i]))
 		}
-		if err := index.FormatTemporalResultFields(document, dateProperties, location); err != nil {
+		if err := index.FormatTemporalResultFields(document, dateProperties, time.Local); err != nil {
 			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
 				WithErrorDetails(err.Error())
 		}
@@ -392,11 +392,6 @@ func (ds *datasetService) DeleteDocumentsByQuery(ctx context.Context, res *inter
 	}
 	actualFilterCond, err := filter_condition.NewFilterCondition(ctx, params.FilterCondCfg, fieldMap)
 	if err != nil {
-		var zoneErr *interfaces.ServerTimeZoneError
-		if errors.As(err, &zoneErr) {
-			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).WithErrorDetails(zoneErr.Error())
-		}
-
 		span.SetStatus(codes.Error, "Build dataset delete condition failed")
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
 			WithErrorDetails(err.Error())

@@ -87,13 +87,9 @@ func ISODatetimeFractionDigits(value string) int {
 
 // ParseCalendarValue 使用部署时区解析日历常量。
 // 方言专用字符串返回 false 和 nil，由 SQL 绑定交给源库。
-// 时区配置错误返回 false 和 ServerTimeZoneError，已识别的非法值返回 true 和格式错误。
+// 已识别的非法值返回 true 和格式错误。
 func ParseCalendarValue(value any) (CalendarValue, bool, error) {
-	location, err := ServerLocation()
-	if err != nil {
-		return CalendarValue{}, false, interfaces.NewServerTimeZoneError()
-	}
-	return parseCalendarValue(value, location)
+	return parseCalendarValue(value, time.Local)
 }
 
 func parseCalendarValue(value any, location *time.Location) (CalendarValue, bool, error) {
@@ -155,8 +151,8 @@ func parseCalendarValue(value any, location *time.Location) (CalendarValue, bool
 
 func calendarInstant(value time.Time, location *time.Location, fraction int) (CalendarValue, bool, error) {
 	local := value.In(location)
-	if !validCalendarInstantYears(local) {
-		return CalendarValue{}, true, errInvalidCalendar
+	if err := ValidateCalendarInstantYears(local); err != nil {
+		return CalendarValue{}, true, err
 	}
 	if fraction < 0 {
 		fraction = ISODatetimeFractionDigits(value.Format(time.RFC3339Nano))
@@ -164,9 +160,13 @@ func calendarInstant(value time.Time, location *time.Location, fraction int) (Ca
 	return CalendarValue{Time: local, Absolute: true, fraction: fraction}, true, nil
 }
 
-func validCalendarInstantYears(value time.Time) bool {
+// ValidateCalendarInstantYears 检查当前时区及 UTC 下的年份是否均在 1 到 9999 之间。
+func ValidateCalendarInstantYears(value time.Time) error {
 	year, utcYear := value.Year(), value.UTC().Year()
-	return year >= 1 && year <= 9999 && utcYear >= 1 && utcYear <= 9999
+	if year < 1 || year > 9999 || utcYear < 1 || utcYear > 9999 {
+		return errInvalidCalendar
+	}
+	return nil
 }
 
 // ValidateTemporalLiteralYear 检查生成 SQL 所用日历值的年份，包括 CAST 舍入产生的进位。
@@ -180,20 +180,12 @@ func ValidateTemporalLiteralYear(literal *sb.TemporalLiteral) error {
 
 // InterpretWallClock 在部署时区解释驱动承载的无时区日历读数。
 func InterpretWallClock(value time.Time) (time.Time, error) {
-	location, err := ServerLocation()
-	if err != nil {
-		return time.Time{}, interfaces.NewServerTimeZoneError()
-	}
-	return DateTimeInLocation(value, location, true)
+	return DateTimeInLocation(value, time.Local, true)
 }
 
 // TimeInServerLocation 将绝对时刻换到部署时区并检查 RFC3339 年份范围。
 func TimeInServerLocation(value time.Time) (time.Time, error) {
-	location, err := ServerLocation()
-	if err != nil {
-		return time.Time{}, interfaces.NewServerTimeZoneError()
-	}
-	return DateTimeInLocation(value, location, false)
+	return DateTimeInLocation(value, time.Local, false)
 }
 
 // DateTimeInLocation 按指定时区解释日历读数或转换绝对时刻，并检查年份范围。
@@ -215,8 +207,8 @@ func DateTimeInLocation(value time.Time, location *time.Location, wallClock bool
 	if value.Location() != location {
 		value = value.In(location)
 	}
-	if !validCalendarInstantYears(value) {
-		return time.Time{}, errInvalidCalendar
+	if err := ValidateCalendarInstantYears(value); err != nil {
+		return time.Time{}, err
 	}
 	return value, nil
 }

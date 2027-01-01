@@ -8,6 +8,7 @@ package raw_query
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -187,8 +188,8 @@ func TestRawQueryServiceExecute(t *testing.T) {
 				resource := builderTestResource()
 				resource.SourceIdentifier = `"public"."orders"`
 				resource.SchemaDefinition = []*interfaces.Property{
-					{Name: "document", Type: interfaces.DataType_Json},
-					{Name: "label", Type: interfaces.DataType_String},
+					{Name: "document", Type: interfaces.DataType_Json, OriginalType: "jsonb"},
+					{Name: "label", Type: interfaces.DataType_String, OriginalType: "varchar"},
 				}
 				mysqlRawMetadata(rs, cs, resource, "postgresql")
 				mock := nativeSQLConnectorMocks(t, cs, "postgresql", 1)[0]
@@ -1605,17 +1606,24 @@ func nativeSQLConnectorMocks(t *testing.T, cs *vmock.MockCatalogService, connect
 		}
 	}
 	opened := 0
-	patch := gomonkey.ApplyFunc(sql.Open, func(driver, _ string) (*sql.DB, error) {
-		expectedDriver := "mysql"
-		if connectorType == "postgresql" {
-			expectedDriver = "postgres"
-		}
-		require.Equal(t, expectedDriver, driver)
+	openNext := func() *sql.DB {
 		require.Less(t, opened, len(dbs), "no extra data query or connection may be opened")
 		db := dbs[opened]
 		opened++
-		return db, nil
-	})
+		return db
+	}
+	var patch *gomonkey.Patches
+	if connectorType == "postgresql" {
+		patch = gomonkey.ApplyFunc(sql.Open, func(driverName, _ string) (*sql.DB, error) {
+			require.Equal(t, "postgres", driverName)
+			return openNext(), nil
+		})
+	} else {
+		patch = gomonkey.ApplyFunc(sql.OpenDB, func(connector driver.Connector) *sql.DB {
+			require.IsType(t, &mysqldriver.MySQLDriver{}, connector.Driver())
+			return openNext()
+		})
+	}
 	t.Cleanup(func() {
 		rawQueryCursorSessions.CloseIdleSessions()
 		patch.Reset()
@@ -1775,15 +1783,16 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 			assert.Equal(t, map[string]any{"reason": interfaces.TemporalFormatErrorReason}, failure.Metadata)
 		})
 	}
-	t.Run("date predicates use the same values for count and page", func(t *testing.T) {
+	t.Run("offset time predicates bind the same instant for count and page", func(t *testing.T) {
 		svc, rs, cs, _ := mysqlRawServices(t)
 		mysqlRawMetadata(rs, cs, builderTestResource())
 		mock := nativeSQLConnectorMocks(t, cs, "mysql", 1)[0]
-		base := "SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` BETWEEN CAST('2025-01-01' AS DATE) AND CAST('2026-01-01T07:59:59.123456789' AS DATETIME(6)))"
+		base := "SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` BETWEEN CAST('2025-01-01' AS DATE) AND CAST(? AS DATETIME(6)))"
+		instant := time.Date(2025, time.December, 31, 23, 59, 59, 123456789, time.UTC).Local()
 		mock.ExpectQuery("SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + base + ") AS `_raw_query_total`").
-			WithoutArgs().
+			WithArgs(instant).
 			WillReturnRows(sqlmock.NewRows([]string{rawQueryTotalCountColumn}).AddRow(2)).RowsWillBeClosed()
-		mock.ExpectQuery(base + " LIMIT 1").WithoutArgs().
+		mock.ExpectQuery(base + " LIMIT 1").WithArgs(instant).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7)).RowsWillBeClosed()
 		mock.ExpectClose()
 
@@ -1798,6 +1807,60 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 		require.NotNil(t, result.TotalCount)
 		assert.EqualValues(t, 2, *result.TotalCount)
 		assert.Equal(t, []map[string]any{{"id": int64(7)}}, result.Entries)
+	})
+	t.Run("repeated offset expressions refer to the projected parameter", func(t *testing.T) {
+		const expr = "CASE WHEN o.created >= '2026-01-02T09:00:00+08:00' THEN 'new' ELSE 'old' END"
+		const unqualified = "CASE WHEN created >= '2026-01-02T09:00:00+08:00' THEN 'new' ELSE 'old' END"
+		const renderedUnqualified = "CASE WHEN (`created` >= CAST(? AS DATETIME(6))) THEN 'new' ELSE 'old' END"
+		const different = "CASE WHEN o.created >= '2026-01-02T10:00:00+08:00' THEN 'new' ELSE 'old' END"
+		const rendered = "CASE WHEN (`o`.`created` >= CAST(? AS DATETIME(6))) THEN 'new' ELSE 'old' END"
+		const from = " FROM `sales.eu`.`order.items` AS `o`"
+		instant := time.Date(2026, time.January, 2, 1, 0, 0, 0, time.UTC).Local()
+		for _, tc := range []struct {
+			name, query, statement string
+			args                   []driver.Value
+		}{
+			{"group", "SELECT " + expr + " AS bucket, COUNT(*) AS n FROM {{orders}} AS o GROUP BY " + expr,
+				"SELECT " + rendered + " AS `bucket`, COUNT(*) AS `n`" + from + " GROUP BY 1", []driver.Value{instant}},
+			{"distinct order", "SELECT DISTINCT " + expr + " AS bucket FROM {{orders}} AS o ORDER BY " + expr + " DESC",
+				"SELECT DISTINCT " + rendered + " AS `bucket`" + from + " ORDER BY 1 DESC", []driver.Value{instant}},
+			{"group resolves unqualified column", "SELECT " + unqualified + " AS bucket, COUNT(*) AS n FROM {{orders}} AS o GROUP BY " + expr,
+				"SELECT " + renderedUnqualified + " AS `bucket`, COUNT(*) AS `n`" + from + " GROUP BY 1", []driver.Value{instant}},
+			{"distinct order resolves unqualified column", "SELECT DISTINCT " + unqualified + " AS bucket FROM {{orders}} AS o ORDER BY " + unqualified,
+				"SELECT DISTINCT " + renderedUnqualified + " AS `bucket`" + from + " ORDER BY 1 ASC", []driver.Value{instant}},
+
+			{"separate bound value", "SELECT " + expr + " AS bucket, COUNT(*) AS n FROM {{orders}} AS o GROUP BY " + expr + ", " + different,
+				"SELECT " + rendered + " AS `bucket`, COUNT(*) AS `n`" + from + " GROUP BY 1, " + rendered, []driver.Value{instant, instant.Add(time.Hour)}},
+			{"qualifier text inside literal",
+				"SELECT " + strings.Replace(unqualified, "'new'", "'`o`.`label`'", 1) + " AS bucket, COUNT(*) AS n FROM {{orders}} AS o GROUP BY " +
+					strings.Replace(unqualified, "'new'", "'`o`.`label`'", 1) + ", " + strings.Replace(expr, "'new'", "'`label`'", 1),
+				"SELECT " + strings.Replace(renderedUnqualified, "'new'", "'`o`.`label`'", 1) + " AS `bucket`, COUNT(*) AS `n`" + from +
+					" GROUP BY 1, " + strings.Replace(rendered, "'new'", "'`label`'", 1), []driver.Value{instant, instant}},
+			{"separate joined columns",
+				"SELECT " + expr + " AS bucket, COUNT(*) AS n FROM {{orders}} AS o JOIN {{orders}} AS p ON o.id = p.id GROUP BY " +
+					expr + ", " + strings.Replace(expr, "o.created", "p.created", 1),
+				"SELECT " + rendered + " AS `bucket`, COUNT(*) AS `n`" + from +
+					" INNER JOIN `sales.eu`.`order.items` AS `p` ON (`o`.`id` = `p`.`id`) GROUP BY 1, " +
+					strings.Replace(rendered, "`o`.`created`", "`p`.`created`", 1), []driver.Value{instant, instant}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc, rs, cs, _ := mysqlRawServices(t)
+				mysqlRawMetadata(rs, cs, builderTestResource())
+				mock := nativeSQLConnectorMocks(t, cs, "mysql", 1)[0]
+				rows := sqlmock.NewRows([]string{"bucket"}).AddRow("new")
+				if strings.Contains(tc.query, "COUNT(*)") {
+					rows = sqlmock.NewRows([]string{"bucket", "n"}).AddRow("new", 1)
+				}
+				mock.ExpectQuery(tc.statement + " LIMIT 1").WithArgs(tc.args...).WillReturnRows(rows).RowsWillBeClosed()
+				mock.ExpectClose()
+				result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+					QueryFormat: interfaces.QueryFormatSQL, Query: tc.query, Paging: interfaces.PagingRequest{Limit: 1},
+				})
+				require.NoError(t, err)
+				require.Len(t, result.Entries, 1)
+				assert.Equal(t, "new", result.Entries[0]["bucket"])
+			})
+		}
 	})
 	for _, tc := range []struct{ name, operand string }{
 		{"compact date", "'20240101'"},
@@ -2765,6 +2828,114 @@ func TestRawQueryServiceMariaDBSQLBuilder(t *testing.T) {
 
 // TestRawQueryServicePostgreSQLSQLBuilder 覆盖生产 parser、PG 连接器、COUNT 及保留 Rows 的服务闭环。
 func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
+	t.Run("expanded star converts only direct timestamps without time zone", func(t *testing.T) {
+		svc, rs, cs, _ := mysqlRawServices(t)
+		resource := builderTestResource()
+		resource.SourceIdentifier = `"public"."orders"`
+		resource.SchemaDefinition = append(resource.SchemaDefinition,
+			&interfaces.Property{Name: "instant", Type: interfaces.DataType_Timestamp, OriginalType: "timestamptz"})
+		mysqlRawMetadata(rs, cs, resource, "postgresql")
+
+		mock := nativeSQLConnectorMocks(t, cs, "postgresql", 1)[0]
+		mock.ExpectQuery(`SELECT "o"."id", CAST("o"."created" AS pg_catalog.timestamptz) AS "created", "o"."instant", COALESCE("o"."created", "o"."created") AS "calculated" FROM "public"."orders" AS "o" LIMIT 1`).
+			WithoutArgs().WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+			sqlmock.NewColumn("id").OfType("INT8", int64(0)),
+			sqlmock.NewColumn("created").OfType("TIMESTAMPTZ", time.Time{}),
+			sqlmock.NewColumn("instant").OfType("TIMESTAMPTZ", time.Time{}),
+			sqlmock.NewColumn("calculated").OfType("TIMESTAMP", time.Time{}),
+		)).RowsWillBeClosed()
+		mock.ExpectClose()
+
+		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+			QueryFormat: interfaces.QueryFormatSQL,
+			Query:       "SELECT o.*, COALESCE(o.created, o.created) AS calculated FROM {{orders}} AS o",
+			Paging:      interfaces.PagingRequest{Limit: 1},
+		})
+		require.NoError(t, err)
+		require.Len(t, result.Columns, 4)
+		assert.Equal(t, "TIMESTAMPTZ", result.Columns[1].NativeType)
+		assert.Equal(t, "TIMESTAMPTZ", result.Columns[2].NativeType)
+		assert.Equal(t, "TIMESTAMP", result.Columns[3].NativeType)
+	})
+	t.Run("nested passthrough converts only physical timestamps", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		svc, rs, cs, _ := mysqlRawServices(t)
+		resource := builderTestResource()
+		resource.SourceIdentifier = `"public"."orders"`
+		mysqlRawMetadata(rs, cs, resource, "postgresql")
+
+		mock := nativeSQLConnectorMocks(t, cs, "postgresql", 1)[0]
+		statement := `SELECT CAST("v"."wall" AS pg_catalog.timestamptz) AS "wall", "v"."calculated" FROM (SELECT "s"."source_wall" AS "wall", "s"."calc" AS "calculated" FROM (SELECT "o"."created" AS "source_wall", COALESCE("o"."created", "o"."created") AS "calc" FROM "public"."orders" AS "o") AS "s") AS "v" LIMIT 1`
+		instant := time.Date(2026, time.January, 2, 9, 0, 0, 0, time.FixedZone("session", 3600))
+		wall := time.Date(2026, time.January, 2, 9, 0, 0, 0, time.UTC)
+		mock.ExpectQuery(statement).WithoutArgs().WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+			sqlmock.NewColumn("wall").OfType("TIMESTAMPTZ", time.Time{}),
+			sqlmock.NewColumn("calculated").OfType("TIMESTAMP", time.Time{}),
+		).AddRow(instant, wall)).RowsWillBeClosed()
+		mock.ExpectClose()
+
+		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+			QueryFormat: interfaces.QueryFormatSQL,
+			Query: "SELECT v.wall, v.calculated FROM (SELECT s.source_wall AS wall, s.calc AS calculated " +
+				"FROM (SELECT o.created AS source_wall, COALESCE(o.created, o.created) AS calc FROM {{orders}} AS o) AS s) AS v",
+			Paging: interfaces.PagingRequest{Limit: 1},
+		})
+		require.NoError(t, err)
+		require.Len(t, result.Columns, 2)
+		assert.Equal(t, "TIMESTAMPTZ", result.Columns[0].NativeType)
+		assert.Equal(t, "TIMESTAMP", result.Columns[1].NativeType)
+		body, err := json.Marshal(result.Entries)
+		require.NoError(t, err)
+		assert.JSONEq(t, `[{"wall":"2026-01-02T16:00:00+08:00","calculated":"2026-01-02T09:00:00+08:00"}]`, string(body))
+	})
+	t.Run("union converts only direct timestamps in every branch", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		const left = `SELECT "created" AS "wall" FROM "public"."orders"`
+		const right = `SELECT "created" AS "other" FROM "public"."orders"`
+		const union = `(` + left + ` UNION ALL ` + right + `) AS "_union_result"`
+		const query = "SELECT created AS wall FROM {{orders}} UNION ALL SELECT created AS other FROM {{orders}}"
+		instant := time.Date(2026, time.January, 2, 9, 0, 0, 0, time.FixedZone("session", 3600))
+		wall := time.Date(2026, time.January, 2, 9, 0, 0, 0, time.UTC)
+		for _, tc := range []struct {
+			name, query, statement, native, display string
+			value                                   time.Time
+		}{
+			{"top-level order and limit", query + " ORDER BY 1 LIMIT 1",
+				`SELECT CAST("_vega_source"."wall" AS pg_catalog.timestamptz) AS "wall" FROM (SELECT * FROM ` +
+					union + ` ORDER BY 1 ASC NULLS FIRST LIMIT 1) AS "_vega_source"`,
+				"TIMESTAMPTZ", "2026-01-02T16:00:00+08:00", instant},
+			{"outer view", "SELECT v.wall FROM (" + query + ") AS v",
+				`SELECT CAST("v"."wall" AS pg_catalog.timestamptz) AS "wall" FROM (SELECT * FROM ` + union + `) AS "v" LIMIT 1`,
+				"TIMESTAMPTZ", "2026-01-02T16:00:00+08:00", instant},
+			{"computed branch", "SELECT created AS wall FROM {{orders}} UNION ALL SELECT COALESCE(created, created) AS other FROM {{orders}}",
+				`SELECT * FROM (` + left + ` UNION ALL SELECT COALESCE("created", "created") AS "other" FROM "public"."orders") AS "_union_result" LIMIT 1`,
+				"TIMESTAMP", "2026-01-02T09:00:00+08:00", wall},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc, rs, cs, _ := mysqlRawServices(t)
+				resource := builderTestResource()
+				resource.SourceIdentifier = `"public"."orders"`
+				mysqlRawMetadata(rs, cs, resource, "postgresql")
+				mock := nativeSQLConnectorMocks(t, cs, "postgresql", 1)[0]
+				column := sqlmock.NewColumn("wall").OfType(tc.native, time.Time{})
+				mock.ExpectQuery(tc.statement).WithoutArgs().WillReturnRows(sqlmock.NewRowsWithColumnDefinition(column).AddRow(tc.value)).RowsWillBeClosed()
+				mock.ExpectClose()
+				result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+					QueryFormat: interfaces.QueryFormatSQL, Query: tc.query, Paging: interfaces.PagingRequest{Limit: 1},
+				})
+				require.NoError(t, err)
+				require.Len(t, result.Columns, 1)
+				assert.Equal(t, tc.native, result.Columns[0].NativeType)
+				body, err := json.Marshal(result.Entries)
+				require.NoError(t, err)
+				assert.JSONEq(t, `[{"wall":"`+tc.display+`"}]`, string(body))
+			})
+		}
+	})
 	t.Run("datetime output uses the deployment zone for both SQL paging modes", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
@@ -2774,18 +2945,21 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 				svc, rs, cs, cf := mysqlRawServices(t)
 				resource := builderTestResource()
 				resource.SourceIdentifier = `"public"."orders"`
+				resource.SchemaDefinition = append(resource.SchemaDefinition,
+					&interfaces.Property{Name: "instant", Type: interfaces.DataType_Timestamp, OriginalType: "timestamptz"})
 				mysqlRawMetadata(rs, cs, resource, "postgresql")
 				at := time.Date(2024, 2, 1, 5, 0, 0, 123456789, time.UTC)
+				wall := time.Date(2024, 2, 1, 5, 0, 0, 123456789, time.Local)
 				rows := sqlmock.NewRowsWithColumnDefinition(
-					sqlmock.NewColumn("wall").OfType("TIMESTAMP", time.Time{}),
+					sqlmock.NewColumn("wall").OfType("TIMESTAMPTZ", time.Time{}),
 					sqlmock.NewColumn("instant").OfType("TIMESTAMPTZ", time.Time{}),
-				).AddRow(at, at)
+				).AddRow(wall, at)
 				paging := interfaces.PagingRequest{Limit: 1, Mode: mode}
 				mock := nativeSQLConnectorMocks(t, cs, "postgresql", 1)[0]
-				statement := `SELECT "created" AS "wall", "created" AS "instant" FROM "public"."orders"`
+				statement := `SELECT CAST("created" AS pg_catalog.timestamptz) AS "wall", "instant" AS "instant" FROM "public"."orders"`
 				if mode == interfaces.PagingModeCursor {
 					mock.ExpectBegin()
-					rows.AddRow(at.Add(time.Hour), at.Add(time.Hour))
+					rows.AddRow(wall.Add(time.Hour), at.Add(time.Hour))
 				} else {
 					statement += " LIMIT 1"
 				}
@@ -2796,7 +2970,7 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 				mock.ExpectClose()
 				result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 					QueryFormat: interfaces.QueryFormatSQL,
-					Query:       "SELECT created AS wall, created AS instant FROM {{orders}}",
+					Query:       "SELECT created AS wall, instant AS instant FROM {{orders}}",
 					Paging:      paging,
 				})
 				require.NoError(t, err)
@@ -2984,7 +3158,7 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		resource.SourceIdentifier = `"public"."orders"`
-		resource.SchemaDefinition = append(resource.SchemaDefinition, &interfaces.Property{Name: "payload", Type: interfaces.DataType_Binary})
+		resource.SchemaDefinition = append(resource.SchemaDefinition, &interfaces.Property{Name: "payload", Type: interfaces.DataType_Binary, OriginalType: "bytea"})
 		mysqlRawMetadata(rs, cs, resource, "postgresql")
 		mocks := nativeSQLConnectorMocks(t, cs, "postgresql", 1)
 		mocks[0].ExpectBegin()

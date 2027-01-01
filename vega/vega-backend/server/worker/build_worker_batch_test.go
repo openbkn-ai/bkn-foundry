@@ -50,8 +50,7 @@ func TestBuildBatchCursorFilter(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
-		location, err := common.ServerLocation()
-		require.NoError(t, err)
+		location := time.Local
 		instant := time.Date(2026, 10, 19, 14, 30, 0, 123456789, location)
 		for _, tc := range []struct {
 			kind  string
@@ -90,8 +89,7 @@ func TestBuildBatchCursorFilter(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
-		location, err := common.ServerLocation()
-		require.NoError(t, err)
+		location := time.Local
 		connector := &postgresql.PostgresqlConnector{}
 		for _, tc := range []struct {
 			kind, nativeType, sqlType, want string
@@ -1267,8 +1265,7 @@ func TestTemporalBuildKeysMatchSourceRowsAndCheckpoint(t *testing.T) {
 	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 		return
 	}
-	loc, err := common.ServerLocation()
-	require.NoError(t, err)
+	loc := time.Local
 	first := time.Date(2026, 8, 13, 9, 0, 0, 123456000, loc)
 	second := first.Add(time.Microsecond)
 	const day = "2026-08-13"

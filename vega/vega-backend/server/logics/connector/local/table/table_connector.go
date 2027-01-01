@@ -24,6 +24,13 @@ func ApplyResultField(column *interfaces.ColumnInfo, field *interfaces.Property)
 	if field.OriginalType != "" && !strings.EqualFold(column.NativeType, field.OriginalType) {
 		column.NativeType = field.OriginalType
 	}
+	fillResultDatetimePrecision(column, field)
+}
+
+func fillResultDatetimePrecision(column *interfaces.ColumnInfo, field *interfaces.Property) {
+	if column.DatetimePrecision != nil || !interfaces.DataType_IsDate(column.Type) {
+		return
+	}
 	if precision, ok := common.NumberAsInt64(field.Attributes["datetime_precision"]); ok && precision >= 0 && precision <= 9 {
 		column.DatetimePrecision = new(int(precision))
 	}

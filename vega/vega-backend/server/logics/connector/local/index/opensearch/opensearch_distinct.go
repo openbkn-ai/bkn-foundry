@@ -84,10 +84,7 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 		if err != nil {
 			return nil, err
 		}
-		source, err := compositeGroupSource(i, group, groupField, resource.SchemaDefinition)
-		if err != nil {
-			return nil, err
-		}
+		source := compositeGroupSource(i, group, groupField, resource.SchemaDefinition)
 		groupFields[name] = true
 		sources = append(sources, source)
 	}

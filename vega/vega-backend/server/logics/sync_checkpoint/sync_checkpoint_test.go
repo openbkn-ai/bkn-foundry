@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
@@ -98,8 +97,7 @@ func TestValidateCursor(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
-		location, err := common.ServerLocation()
-		require.NoError(t, err)
+		location := time.Local
 		first := time.Date(2026, time.August, 25, 8, 0, 0, 123456789, location)
 		second := first.Add(time.Nanosecond)
 		keys := []string{"day", "recorded", "observed"}
