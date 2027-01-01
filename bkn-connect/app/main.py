@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import audit, config, db, errors, tracing
+from . import audit, config, daily, db, errors, tracing
 from .outbound import Outbound
 from .peers import Peers
 from .routes import internal, oauth, public
@@ -30,7 +30,9 @@ def create_app(
 ) -> FastAPI:
     @asynccontextmanager
     async def running(_: FastAPI) -> AsyncIterator[None]:
+        end_daily = daily.start(engine, peers)
         yield
+        end_daily()
         auditor.close()
         peers.close()
 
@@ -49,7 +51,9 @@ def create_app(
     app.include_router(oauth.open_router())
 
     @app.get("/health/alive")
-    def alive() -> dict[str, str]:
+    async def alive() -> dict[str, str]:
+        # Asynchronous: it needs no thread. All of them may be waiting for a slow authorization server,
+        # and to restart the process would not help.
         return {"status": "ok"}
 
     @app.get("/health/ready")

@@ -10,7 +10,7 @@ bkn-docs: `docs/foundry/bkn-connect/design/issue-567-mcp-connection-design.md`.
 | API | Prefix | Exposed | Callers |
 | --- | --- | --- | --- |
 | Public | `/api/bkn-connect/v1` | Ingress | Studio, with the access token of the signed-in user |
-| Internal | `/api/bkn-connect/in/v1` | Cluster only | platform services, with `X-Service-Id` and `X-Service-Key` |
+| Internal | `/api/bkn-connect/in/v1` | Cluster only | platform services, with `X-Service-Id` and `X-Service-Key`; for `oauth_personal` also with the token of the user they act for |
 
 The internal API hands out credentials. The chart refuses an Ingress path that
 would reach it.
@@ -18,8 +18,7 @@ would reach it.
 Both are described in [`docs/api/bkn-connect`](../docs/api/bkn-connect/):
 `connections.yaml` and `internal.yaml`. There are fixed credentials (`static`)
 and OAuth, with one account for all callers (`oauth_shared`) or one for each
-user (`oauth_personal`). OAuth can be set up and authorized; handing out its
-tokens follows, and until then the internal API answers 501 for it.
+user (`oauth_personal`).
 
 A connection has no permissions of its own. Whoever may view or modify the
 resource that uses it, for example the MCP server, may view the connection or
@@ -43,12 +42,14 @@ app/
   outbound.py        requests to addresses that others have named
   oauth/             finding the authorization server (discovery.py, challenge.py),
                      becoming its client (registration.py, client.py, setup.py),
-                     signing in (flow.py), what users have authorized (grants.py)
+                     signing in (flow.py), what users have authorized (grants.py),
+                     the token for one call, renewed when it is due (tokens.py)
   auth_types/        one entry per way to authenticate
   resource_types.py  one entry per kind of resource that uses connections
-  caller.py          who is signed in, for the public API
+  caller.py          who is signed in, and for whom a service of the platform calls
   authz.py           what that user may do with which connections
   peers.py           requests to Hydra and bkn-safe
+  daily.py           what is looked after once a day
   audit.py           records for the platform's audit
   locale/            texts that people read
   errors.py          error answers: error_code, message, trace_id
@@ -83,7 +84,7 @@ Environment variables; the chart sets them from `values.yaml`.
 | `CONNECT_INTERNAL_HOSTS` | | where OAuth requests must not go, see below; the chart sets `*.svc,*.cluster.local` |
 | `CONNECT_CLIENT_METADATA_DOCUMENT` | `false` | `true` publishes the platform's description as an OAuth client; needs an https `CONNECT_PUBLIC_URL` |
 | `CONNECT_HYDRA_ADMIN_URL` | `http://bkn-safe-hydra-admin:4445` | checks access tokens |
-| `CONNECT_SAFE_URL` | `http://bkn-safe:3000` | permissions, names of accounts |
+| `CONNECT_SAFE_URL` | `http://bkn-safe:3000` | permissions, names of accounts, AppKeys, credentials of background runs |
 | `CONNECT_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error` |
 | `BKN_AUDIT_KAFKA_BROKERS` | | unset, nothing is recorded for the audit |
 | `BKN_AUDIT_KAFKA_USERNAME`, `BKN_AUDIT_KAFKA_PASSWORD` | | required with brokers; SASL PLAIN |
@@ -121,6 +122,43 @@ leaves out queries, as the one of the callback has the code in it. The log of a
 gateway in front may have it: the code cannot be used without what is in
 `state`.
 
+### Handing out tokens
+
+A calling service asks for the credential of every call and gets the access
+token as a header. With `oauth_personal` it passes on the token of the user it
+acts for: the sign-in token, an AppKey (`bak_…`) or the credential of a
+background run (`bex_…`, only together with the knowledge network it was issued
+for). An account id proves nothing and is not looked at. Without a user who can
+be verified and whose account is enabled the answer is 409 `IDENTITY_MISSING`,
+also for the token of an application.
+
+A token is renewed one minute before it expires, and when the calling service
+reports that the external system answered 401. Where the authorization server
+does not say how long a token lasts, it is used until then. Without a refresh
+token it is used to its end.
+
+Many authorization servers take an authorization back when a refresh token is
+used twice. So one request renews a grant while the others wait, in all
+replicas: `f_lock_until` is set with a conditional update, for 30 seconds, and
+no request to a server is sent later than 15 seconds after that. The clocks of
+the replicas may differ by a few seconds, not more. If the one request gets no
+token, those that waited fail with it.
+
+| What the authorization server says | The authorization | The calling service gets |
+| --- | --- | --- |
+| no answer, a status of 500 or above | stays | 502 `IDP_UNREACHABLE`; the next call tries again |
+| `invalid_grant`, or what some servers say instead | ends | `oauth_personal`: 409 `AUTHORIZATION_REQUIRED` with the address where the user signs in; `oauth_shared`: 409 `CREDENTIAL_INVALID` |
+| `invalid_client` | stays | 409 `CREDENTIAL_INVALID`; the connection shows `client_rejected` until a token is given out again or the client is replaced |
+| anything else | stays | 502 `IDP_UNREACHABLE` with the reason `refused` or `unusable_answer` |
+
+When the external system asks for more scopes (403, `insufficient_scope`),
+they are requested as well the next time somebody signs in. Until then the token
+is still used for all other calls.
+
+Once a day, for the first time ten minutes after the start, the authorizations of
+users who no longer exist are deleted. Every replica does this; doing it twice
+changes nothing.
+
 ### Where requests may go
 
 Addresses come from administrators and from external servers. `outbound.py`
@@ -134,7 +172,7 @@ for those. Other private networks are allowed, as most companies have their
 servers there.
 
 Redirects are not followed, an answer may have 1 MiB, and a request ends after
-15 seconds. Proxy settings of the environment are ignored: a proxy would resolve
+15 seconds, finding the address included. Proxy settings of the environment are ignored: a proxy would resolve
 the name again. An authority of the company's own is added with `SSL_CERT_FILE`,
 which replaces the built-in list; or turn off checking for one connection.
 
@@ -201,6 +239,11 @@ docker run -d --rm --name connect-test-db -p 127.0.0.1:33317:3306 \
 BKN_CONNECT_TEST_DSN='mysql+pymysql://root:pw@127.0.0.1:33317/bkn_connect_test?charset=utf8mb4' \
   make test-integration
 ```
+
+One of these tests sends 20 calls at a time to two processes when a token is
+due, and checks that the authorization server is asked once. It does so 5 times.
+After changes to `oauth/tokens.py` or `oauth/grants.py`, run it more often, with
+the same `BKN_CONNECT_TEST_DSN`: `make test-refresh-race COUNT=100`.
 
 `make test-integration` runs all tests on MariaDB, with those added that need
 its row locks. It drops and creates the five tables, so it accepts only a schema

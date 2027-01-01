@@ -11,13 +11,13 @@ from threading import Event
 import pytest
 from sqlalchemy import delete, func, insert, inspect, select, update
 
-from app import connections, crypto, db, main, material, references
+from app import connections, crypto, db, main, references
 from app.auth_types import Item
 from app.errors import RequestError
 from app.oauth import grants
 from app.rekey import rekey
 
-from .conftest import ADDRESS, DSN, PUBLIC, SERVICE, new_connection, resource
+from .conftest import DSN, PUBLIC, SERVICE, issue, new_connection, resource
 from .oauth_steps import come_back, create, leave, refusal, result, save, shown, sign_in
 
 pytestmark = pytest.mark.mariadb
@@ -139,7 +139,7 @@ def test_a_replacement_during_rekeying_is_kept(engine, pool):
         rekeying = pool.submit(rekey, engine, after)
         assert waits(rekeying)
     assert rekeying.result() == (1, {})
-    issued = material.issue(engine, crypto.KeyRing(new), connection_id, resource(), ADDRESS)
+    issued = issue(engine, crypto.KeyRing(new), connection_id)
     assert (issued.generation, issued.headers) == (2, {"Authorization": "new"})
 
 

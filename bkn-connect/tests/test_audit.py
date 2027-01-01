@@ -200,4 +200,6 @@ def test_the_producer_starts_without_reaching_kafka(environ, start, platform, ca
     assert create(client).status_code == 201
     client.app.state.audit._worker.shutdown()
     caplog.set_level(logging.DEBUG)
-    assert "audit record lost: create" in caplog.text and "_MSG_TIMED_OUT" in caplog.text
+    (lost,) = [line for line in caplog.messages if line.startswith("audit record lost: create")]
+    # From the library, or from us when it is slow to say so.
+    assert ": _MSG_TIMED_OUT " in lost or ": timeout " in lost

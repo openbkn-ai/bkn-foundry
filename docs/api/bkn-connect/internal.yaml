@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: 统一连接 · 内部 API（集群内部）
-  version: 0.2.0
+  version: 0.3.0
   description: |
     How a service of the platform registers a connection to an external system
     and gets the credential for one call. Reachable only inside the cluster:
@@ -21,8 +21,15 @@ info:
     never one too few, and `POST /references/reconcile` removes it.
 
     **Generations.** A credential has a generation that grows with every
-    replacement. Reports about a credential name the generation they are about;
-    a report about an old one changes nothing.
+    replacement; for OAuth, with every sign-in and every renewal of the token.
+    Reports about a credential name the generation they are about; a report
+    about an old one changes nothing.
+
+    **Whose account.** With `oauth_personal` the credential is that of the user
+    the call is made for. Pass that user's own token on, as `Authorization:
+    Bearer`: an access token, an AppKey (`bak_…`) or the credential of a
+    background run (`bex_…`). It is checked with every request. An account id is
+    not enough.
 
     Ignore fields of an answer you do not know. In a request, a field, an
     `auth_type` or a resource type that bkn-connect does not know is refused
@@ -178,6 +185,16 @@ paths:
 
         A fixed credential that has been rejected is still handed out, as some
         servers answer 401 to single tools only.
+
+        An OAuth token is renewed first when it is about to expire. One request
+        at a time does that and the others wait for it, so the answer may take
+        up to 50 seconds when the authorization server is slow.
+      security:
+        - ServiceId: []
+          ServiceKey: []
+        - ServiceId: []
+          ServiceKey: []
+          UserToken: []
       requestBody:
         required: true
         content:
@@ -202,9 +219,11 @@ paths:
         '404':
           $ref: '#/components/responses/ReferenceNotFound'
         '409':
-          $ref: '#/components/responses/CredentialInvalid'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
+          $ref: '#/components/responses/NoCredential'
+        '502':
+          $ref: '#/components/responses/AuthorizationServerUnreachable'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
   /connections/{connection_id}/invalidate:
     parameters:
       - $ref: '#/components/parameters/ConnectionId'
@@ -221,6 +240,23 @@ paths:
         meantime. A 401 to the current one is recorded, and the connection's
         state becomes `credential_rejected`; a 403 is not, as the credential
         itself was accepted.
+
+        With OAuth, a 401 has the token renewed. When that is not possible, the
+        authorization has expired. After a 403 with the error
+        `insufficient_scope` the user has to sign in again, and is then asked
+        for the scopes that `challenge` names; if they have been granted
+        already, it is a 403 like any other. The token stays in use for what it
+        is allowed to do.
+
+        If the newer credential is refused as well, do not report that: the
+        authorization is valid, and the account may simply not be allowed to
+        make the call.
+      security:
+        - ServiceId: []
+          ServiceKey: []
+        - ServiceId: []
+          ServiceKey: []
+          UserToken: []
       requestBody:
         required: true
         content:
@@ -248,9 +284,11 @@ paths:
         '404':
           $ref: '#/components/responses/ReferenceNotFound'
         '409':
-          $ref: '#/components/responses/CredentialInvalid'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
+          $ref: '#/components/responses/NoCredential'
+        '502':
+          $ref: '#/components/responses/AuthorizationServerUnreachable'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
   /connections/{connection_id}/test-result:
     parameters:
       - $ref: '#/components/parameters/ConnectionId'
@@ -259,9 +297,10 @@ paths:
       operationId: recordTestResult
       summary: Report the result of a connection test
       description: |
-        A test that passed also clears an earlier rejection. Do not report a
-        server that could not be reached: that says nothing about the
-        credential.
+        A test that passed also clears an earlier rejection of a fixed
+        credential. Do not report a server that could not be reached: that says
+        nothing about the credential. An OAuth connection is `ready` only after
+        a test since its settings were last changed.
       requestBody:
         required: true
         content:
@@ -285,15 +324,13 @@ paths:
                 properties:
                   recorded:
                     type: boolean
-                    description: False when the credential has been replaced since the test; nothing was kept.
+                    description: False when the credential has been replaced or renewed since the test; nothing was kept.
         '400':
           $ref: '#/components/responses/InvalidParameter'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/ReferenceNotFound'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
   /references:
     put:
       tags: [References]
@@ -466,6 +503,10 @@ components:
       in: header
       name: X-Service-Key
       description: That service's key, from the Secret `bkn-connect-keys`.
+    UserToken:
+      type: http
+      scheme: bearer
+      description: The token of the user the call is made for. Used for `oauth_personal` only.
   parameters:
     ConnectionId:
       name: connection_id
@@ -525,17 +566,16 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
-    NotImplemented:
-      description: '`NOT_IMPLEMENTED`: tokens of the OAuth types are not handed out yet.'
+    IdentityUnavailable:
+      description: '`IDENTITY_UNAVAILABLE`: for `oauth_personal`, the user cannot be checked right now.'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
-    CredentialInvalid:
+    AuthorizationServerUnreachable:
       description: |
-        `CREDENTIAL_INVALID`: the connection has no credential that can be
-        used; an administrator has to act. `reason` is one of the reasons of a
-        state, or `forbidden` when the external system answered 403.
+        `IDP_UNREACHABLE`: the token has to be renewed, and the authorization
+        server gives no usable answer. The authorization stays valid.
       content:
         application/json:
           schema:
@@ -546,11 +586,59 @@ components:
                 properties:
                   reason:
                     type: string
-          example:
-            error_code: CREDENTIAL_INVALID
-            message: The credential cannot be used.
-            trace_id: 4bf92f3577b34da6a3ce929d0e0e4736
-            reason: credential_rejected
+                    enum: [unreachable, certificate_invalid, address_not_allowed, unusable_answer, refused]
+                    description: '`refused`: with an error that is about neither the user nor the platform.'
+    NoCredential:
+      description: |
+        There is no credential to be used for this call.
+
+        `CREDENTIAL_INVALID`: an administrator has to act. `reason` is one of
+        the reasons of a state, or `forbidden` when the external system
+        answered 403.
+
+        `AUTHORIZATION_REQUIRED`, for `oauth_personal`: the user has to sign in
+        to the external system, at `authorize_url`. `situation` tells why.
+
+        `IDENTITY_MISSING`, for `oauth_personal`: no token of a user came with
+        the request, or it is not valid, or it is an application's, or the user
+        is disabled, or it belongs to another knowledge network than `kn_id`.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - type: object
+                properties:
+                  reason:
+                    type: string
+                    description: Only with `CREDENTIAL_INVALID`.
+                  situation:
+                    type: string
+                    enum: [never, expired, scope]
+                    description: |
+                      Only with `AUTHORIZATION_REQUIRED`. `never`: not signed in
+                      yet; `expired`: the authorization has ended; `scope`: it
+                      does not cover what was to be done.
+                  authorize_url:
+                    type: string
+                    nullable: true
+                    description: |
+                      Only with `AUTHORIZATION_REQUIRED`. A page in Studio. Null
+                      when the public address of Studio is not configured.
+          examples:
+            rejected:
+              value:
+                error_code: CREDENTIAL_INVALID
+                message: The credential cannot be used.
+                trace_id: 4bf92f3577b34da6a3ce929d0e0e4736
+                reason: credential_rejected
+            authorize:
+              value:
+                error_code: AUTHORIZATION_REQUIRED
+                message: The user has to sign in to the external system.
+                trace_id: 4bf92f3577b34da6a3ce929d0e0e4736
+                situation: never
+                authorize_url: https://openbkn.example.com/studio/connections/authorize/6f1d7f0e-0c4c-4a43-9d57-1c1a2f1f7f55
     Material:
       description: The credential.
       headers:
@@ -747,7 +835,9 @@ components:
           minLength: 1
           maxLength: 128
           pattern: ^[!-~]+$
-          description: The knowledge network the call comes from. Without effect for `static`.
+          description: |
+            The knowledge network the call comes from. The credential of a
+            background run (`bex_…`) is good for one network and needs it here.
         purpose:
           type: string
           enum: [call, test]
@@ -783,7 +873,9 @@ components:
           type: string
           maxLength: 2048
           default: ''
-          description: The `WWW-Authenticate` header of that answer. Without effect for `static`.
+          description: |
+            The `WWW-Authenticate` header of that answer. Used with OAuth and
+            403 only.
     Material:
       type: object
       required: [generation, headers, query, expires_at]
@@ -802,7 +894,9 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: Null when there is no known end, as with `static`.
+          description: |
+            Null when there is no known end: with `static`, and when the
+            authorization server does not say.
     TestResult:
       type: object
       additionalProperties: false

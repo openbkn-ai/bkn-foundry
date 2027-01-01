@@ -5,7 +5,7 @@
 """OAuth: one account that all callers share, or each caller's own.
 
 ``f_oauth`` and ``f_secret`` hold the platform's client at the authorization server; the tokens are in
-``t_connection_grant``. Handing them out is still to come.
+``t_connection_grant``.
 """
 
 from __future__ import annotations
@@ -14,15 +14,27 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import update
 from sqlalchemy.engine import Engine, Row
 
 from .. import db, state
-from ..crypto import KeyRing
-from ..errors import NOT_IMPLEMENTED, RequestError, invalid_parameter
-from ..oauth import client, grants
+from ..crypto import KeyMissing, KeyRing
+from ..errors import AUTHORIZATION_REQUIRED, IDP_UNREACHABLE, RequestError, invalid_parameter
+from ..oauth import client, grants, tokens
+from ..oauth.challenge import bearer
+from ..oauth.discovery import scopes_in
 from ..resource_types import ResourceType
 from ..state import State
-from .base import Item, Material
+from .base import FORBIDDEN, Call, Item, Material, unusable
+
+# The page in Studio where users sign in for themselves.
+SIGN_IN = "/connections/authorize"
+# What it means for all when the shared account has to sign in.
+_SHARED = {
+    tokens.NEVER: state.UNAUTHORIZED,
+    tokens.EXPIRED: state.GRANT_EXPIRED,
+    tokens.SCOPE: state.SCOPE_INSUFFICIENT,
+}
 
 
 class OAuth:
@@ -74,14 +86,68 @@ class OAuth:
             }
         }
 
-    def material(self, engine: Engine, keys: KeyRing, row: Row) -> Material:
-        raise _to_come()
+    def material(self, call: Call) -> Material:
+        return self._material(call, None)
 
-    def rejected(self, engine: Engine, keys: KeyRing, row: Row, generation: int, status: int) -> None:
-        raise _to_come()
+    def renewed(self, call: Call, generation: int, status: int, challenge: str) -> Material:
+        if status == 401:
+            return self._material(call, generation)
+        grant = grants.find(call.engine, call.row.f_connection_id, self._holder(call))
+        if grant is None or (grant.f_status, grant.f_generation) != (grants.ACTIVE, generation):
+            return self._material(call, None)
+        # The token itself was accepted, and goes on being used for what it is allowed to do.
+        asked = bearer([challenge])
+        missing = set(scopes_in(asked.get("scope"))) - set(grants.scopes_of(grant.f_scopes))
+        if asked.get("error") != "insufficient_scope" or not missing:
+            # Signing in again would change nothing.
+            raise unusable(FORBIDDEN)
+        grants.ask_for(call.engine, grant, sorted(missing))
+        raise self._unauthorized(call, tokens.SCOPE)
 
     def tested(self, engine: Engine, row: Row, generation: int, error: str | None) -> bool:
-        raise _to_come()
+        if not grants.is_current(engine, row.f_connection_id, generation):
+            return False
+        env = db.connection_env
+        this = (env.c.f_connection_id == row.f_connection_id, env.c.f_env == row.f_env)
+        # ``row`` was read before the grant: if its client is another one now, so is the generation.
+        change = update(env).where(*this, env.c.f_generation == row.f_generation)
+        with engine.begin() as c:
+            hit = c.execute(change.values(f_tested_at=db.utcnow(), f_test_error=error))
+        return bool(hit.rowcount)
+
+    def _holder(self, call: Call) -> str:
+        return grants.SHARED if self._shared else grants.holder_of(call.caller.user)
+
+    def _material(self, call: Call, rejected: int | None) -> Material:
+        if not call.row.f_oauth:
+            raise unusable(state.CLIENT_MISSING)
+        holder = self._holder(call)
+        try:
+            token = tokens.access_token(call.settings, call.engine, call.http, call.row, holder, rejected)
+        except KeyMissing:
+            raise unusable(state.KEY_MISSING) from None
+        except tokens.Unauthorized as exc:
+            raise self._unauthorized(call, exc.situation) from None
+        except client.TokenError as exc:
+            if exc.reason == state.CLIENT_REJECTED:
+                raise unusable(state.CLIENT_REJECTED) from None
+            message = "The authorization server did not renew the token."
+            raise RequestError(502, IDP_UNREACHABLE, message, reason=exc.reason) from None
+        return Material(
+            token.generation, {"Authorization": f"Bearer {token.value}"}, expires_at=token.expires_at
+        )
+
+    def _unauthorized(self, call: Call, situation: str) -> RequestError:
+        if self._shared:
+            return unusable(_SHARED[situation])
+        studio = call.settings.studio_url
+        return RequestError(
+            409,
+            AUTHORIZATION_REQUIRED,
+            "The user has to sign in to the external system.",
+            situation=situation,
+            authorize_url=studio and f"{studio}{SIGN_IN}/{call.row.f_connection_id}",
+        )
 
 
 def _grant_problem(row: Row, keys: KeyRing) -> State | None:
@@ -97,7 +163,3 @@ def _grant_problem(row: Row, keys: KeyRing) -> State | None:
 def _no_items(items: Sequence[Item]) -> None:
     if items:
         raise invalid_parameter("static_items", "not_used")
-
-
-def _to_come() -> RequestError:
-    return RequestError(501, NOT_IMPLEMENTED, "Tokens are not handed out yet.")

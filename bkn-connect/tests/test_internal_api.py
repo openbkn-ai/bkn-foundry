@@ -16,7 +16,7 @@ from app.resource_types import RESOURCE_TYPES, ResourceType
 from app.routes.shared import ItemBody
 from app.state import READY
 
-from .conftest import ADDRESS, AS_SERVICE, IN, OUT, SERVICE_KEY, VALUE
+from .conftest import ADDRESS, AS_SERVICE, IN, OUT, SERVICE_KEY, TOKEN, VALUE
 
 HEADER = {"in": "header", "name": "Authorization", "value": VALUE}
 QUERY = {"in": "query", "name": "api_key", "value": VALUE + "&é"}
@@ -395,11 +395,11 @@ def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatc
         def state(self, row, keys):
             return READY
 
-        def material(self, engine, keys, row):
-            return Material(row.f_generation, {"X-Fixed": "1"})
+        def material(self, call):
+            return Material(call.row.f_generation, {"X-Fixed": call.caller.user})
 
-        def rejected(self, engine, keys, row, generation, status):
-            pass
+        def renewed(self, call, generation, status, challenge):
+            return Material(generation + 1, {"X-Fixed": challenge})
 
         def tested(self, engine, row, generation, error):
             return True
@@ -427,8 +427,12 @@ def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatc
     connection_id = api.post(f"{IN}/connections", json=body, headers={"Idempotency-Key": "t"}).json()["id"]
     call = {"target": "https://t.example.com/orders", "resource": resource}
     path = f"{IN}/connections/{connection_id}"
-    assert api.post(f"{path}/material", json=call).json()["headers"] == {"X-Fixed": "1"}
-    assert api.post(f"{path}/invalidate", json={**call, "generation": 7, "status": 401}).status_code == 200
+    assert api.post(f"{path}/material", json=call).json()["error_code"] == "IDENTITY_MISSING"
+    issued = api.post(f"{path}/material", json=call, headers={"Authorization": f"Bearer {TOKEN}u-7"})
+    assert issued.json()["headers"] == {"X-Fixed": "u-7"}
+    report = {**call, "generation": 7, "status": 401, "challenge": "Fixed"}
+    again = api.post(f"{path}/invalidate", json=report).json()
+    assert (again["generation"], again["headers"]) == (8, {"X-Fixed": "Fixed"})
     assert api.post(f"{path}/test-result", json={"generation": 7, "error": None}).json() == {"recorded": True}
     assert states(api, resource_type="toolbox") == [("t1", "only", "ready", None)]
     platform.granted["u-1", "tool_box", "t1"] = ["read", "write"]

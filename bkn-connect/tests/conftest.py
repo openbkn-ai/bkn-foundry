@@ -16,6 +16,7 @@ import logging
 import os
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 import httpx
@@ -24,8 +25,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, delete, make_url, select, text
 from sqlalchemy.pool import StaticPool
 
-from app import audit, config, crypto, db
-from app.auth_types import Item
+from app import audit, config, crypto, db, material
+from app.auth_types import Call, Item
 from app.connections import NewConnection, Resource
 from app.main import create_app
 from app.outbound import Outbound
@@ -108,6 +109,7 @@ class Platform:
         self.names = {"u-admin": "Li Lei", "u-1": "Han Mei"}
         # What Hydra says of a token, when it is not a user's sign-in.
         self.tokens = {}
+        self.disabled, self.deleted = set(), set()
         self.broken = {}  # path -> answer
         self.requests = []
         self.records = []
@@ -126,6 +128,16 @@ class Platform:
             known = token.startswith(TOKEN)
             return httpx.Response(200, json=self.tokens.get(token, user if known else {"active": False}))
         body = json.loads(request.content)
+        if path in ("/api/safe/v1/api-keys/introspect", "/api/safe/v1/execution-grants/introspect"):
+            prefix = "bak_" if "api-keys" in path else "bex_"
+            user = body["token"].removeprefix(prefix + TOKEN)
+            found = {"active": user != body["token"], "sub": user, "account_type": "other", "kn_id": "kn-1"}
+            return httpx.Response(200, json=self.tokens.get(body["token"], found))
+        if path == "/api/safe/in/v1/users/contacts":
+            assert len(body["ids"]) <= 200
+            known = [i for i in body["ids"] if i not in self.deleted]
+            entries = [{"id": i, "name": i, "enabled": i not in self.disabled} for i in known]
+            return httpx.Response(200, json={"entries": entries})
         if path == "/api/safe/v1/authz/resource-filter":
             user, kind = body["accessor_id"], body["resource_type"]
             entries = [
@@ -239,6 +251,44 @@ def editor(public, signed_in, platform):
     return client
 
 
+@pytest.fixture
+def user(signed_in):
+    """Browsers of users without any permission on the resource."""
+
+    def user(name):
+        client = signed_in(name)
+        client.base_url = PUBLIC
+        return client
+
+    return user
+
+
+@pytest.fixture
+def shared(api, editor):
+    """A connection with one account for all, ready to be signed in to."""
+    from .oauth_steps import create, save  # which imports this file
+
+    connection = create(api)
+    assert save(editor, connection).status_code == 200
+    return connection
+
+
+@pytest.fixture
+def personal(api, editor):
+    """One where everybody signs in for themselves, of a published resource."""
+    from .oauth_steps import create, save
+
+    connection = create(api, "oauth_personal", slot="release")
+    assert save(editor, connection).status_code == 200
+    return connection
+
+
+def grant_of(engine, holder="shared"):
+    table = db.connection_grant
+    with engine.connect() as c:
+        return c.execute(select(table).where(table.c.f_holder == holder)).one_or_none()
+
+
 def audited(client, platform):
     """The records for the audit, when all are sent."""
     client.app.state.audit._worker.submit(lambda: None).result()
@@ -251,6 +301,12 @@ def resource(resource_id="m1", slot="draft", service=SERVICE):
 
 def new_connection(value=VALUE, address=ADDRESS):
     return NewConnection("ticket", address, True, "static", [Item("header", "Authorization", value)])
+
+
+def issue(engine, keys, connection_id):
+    """What the service hands out for a fixed credential, with other keys than the running one has."""
+    row = material.find(engine, connection_id, resource(), ADDRESS)
+    return material.issue(Call(row, None, engine, SimpleNamespace(secret_keys=keys), None))
 
 
 @pytest.fixture

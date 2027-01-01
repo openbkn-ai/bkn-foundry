@@ -11,12 +11,12 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import update
 
 from app import db
 from app.oauth import flow, grants
 
-from .conftest import IN, ISSUER, OUT, PUBLIC, STUDIO, audited
+from .conftest import IN, ISSUER, OUT, PUBLIC, STUDIO, audited, grant_of
 from .mock_provider.provider import MARK
 from .oauth_steps import (
     CALLBACK,
@@ -32,43 +32,9 @@ from .oauth_steps import (
     sign_in,
     state,
 )
-from .test_internal_api import count, material, reference
+from .test_internal_api import count, reference
 
 pytestmark = pytest.mark.usefixtures("public")
-
-
-@pytest.fixture
-def shared(api, editor):
-    """A connection with one account for all, ready to be signed in to."""
-    connection = create(api)
-    assert save(editor, connection).status_code == 200
-    return connection
-
-
-@pytest.fixture
-def personal(api, editor):
-    """One where everybody signs in for themselves, of a published resource."""
-    connection = create(api, "oauth_personal", slot="release")
-    assert save(editor, connection).status_code == 200
-    return connection
-
-
-@pytest.fixture
-def user(signed_in):
-    """Browsers of users without any permission on the resource."""
-
-    def user(name):
-        client = signed_in(name)
-        client.base_url = PUBLIC
-        return client
-
-    return user
-
-
-def grant_of(engine, holder="shared"):
-    table = db.connection_grant
-    with engine.connect() as c:
-        return c.execute(select(table).where(table.c.f_holder == holder)).one_or_none()
 
 
 def tokens(app, engine, holder="shared"):
@@ -461,14 +427,6 @@ def test_before_the_client_is_set_up(api, editor):
     status, code, extra = refusal(leave(editor, connection))
     assert (status, code, extra["reason"]) == (409, "OAUTH_UNAVAILABLE", "client_missing")
     assert leave(editor, "0" * 8 + connection[8:]).status_code == 404
-
-
-def test_tokens_are_not_handed_out_yet(api, editor, provider, shared):
-    authorize(editor, provider, shared)
-    assert refusal(material(api, shared)) == (501, "NOT_IMPLEMENTED", {})
-    assert refusal(material(api, shared, generation=1, status=401))[0] in (409, 501)
-    result = {"generation": 2, "error": None}
-    assert api.post(f"{IN}/connections/{shared}/test-result", json=result).status_code == 501
 
 
 # -- the user's own page ----------------------------------------------------------------------------------

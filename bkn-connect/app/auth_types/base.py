@@ -16,9 +16,16 @@ from typing import Any, Protocol
 
 from sqlalchemy.engine import Engine, Row
 
+from ..caller import Caller
+from ..config import Settings
 from ..crypto import KeyRing
+from ..errors import CREDENTIAL_INVALID, RequestError
+from ..outbound import Outbound
 from ..resource_types import ResourceType
 from ..state import State
+
+# The credential was accepted, but not for what was to be done with it. Not a state of the connection.
+FORBIDDEN = "forbidden"
 
 
 @dataclass(frozen=True)
@@ -38,6 +45,22 @@ class Material:
     headers: dict[str, str] = field(default_factory=dict, repr=False)
     query: dict[str, str] = field(default_factory=dict, repr=False)
     expires_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Call:
+    """A call of the external system that needs a credential, and what it takes to get one."""
+
+    row: Row
+    caller: Caller
+    engine: Engine
+    settings: Settings = field(repr=False)
+    http: Outbound = field(repr=False)
+
+
+def unusable(reason: str) -> RequestError:
+    """An administrator has to act."""
+    return RequestError(409, CREDENTIAL_INVALID, "The credential cannot be used.", reason=reason)
 
 
 class AuthType(Protocol):
@@ -60,10 +83,11 @@ class AuthType(Protocol):
     def shown(self, row: Row) -> dict[str, Any]:
         """What the users of the connection see of it, besides the state. No secret."""
 
-    def material(self, engine: Engine, keys: KeyRing, row: Row) -> Material: ...
+    def material(self, call: Call) -> Material: ...
 
-    def rejected(self, engine: Engine, keys: KeyRing, row: Row, generation: int, status: int) -> None:
-        """The other side answered 401 or 403 to ``generation``. Raises, unless it is an old one."""
+    def renewed(self, call: Call, generation: int, status: int, challenge: str) -> Material:
+        """The external system answered 401 or 403 to ``generation``, with ``challenge`` as its
+        ``WWW-Authenticate``. Returns a newer credential for one more try, or raises."""
 
     def tested(self, engine: Engine, row: Row, generation: int, error: str | None) -> bool:
         """Keep the result of a test. False when it was of an old generation."""

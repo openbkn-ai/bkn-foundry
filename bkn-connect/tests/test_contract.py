@@ -15,7 +15,7 @@ from app.resource_types import RESOURCE_TYPES
 from app.routes import internal, public
 
 from . import oauth_steps
-from .conftest import ADDRESS, IN, ISSUER, OUT, VALUE
+from .conftest import ADDRESS, IN, ISSUER, OUT, TOKEN, VALUE, grant_of
 from .oauth_steps import CLIENT, PAGE
 
 DOCS = Path(__file__).parents[2] / "docs/api/bkn-connect"
@@ -115,7 +115,7 @@ def compare(schema, value, spec):
     parts = list(parts_of(schema, spec))
     properties = {k: v for part in parts for k, v in part.get("properties", {}).items()}
     if properties:
-        required = {k for part in parts for k in part["required"]}
+        required = {k for part in parts for k in part.get("required", ())}
         assert required <= value.keys() <= properties.keys()
         for key in value:
             compare(properties[key], value[key], spec)
@@ -243,10 +243,31 @@ def test_the_oauth_answers_are_as_documented(api, editor, signed_in, internet, p
     assert codes == [400, 502, 502, 404]
     states = api.get(f"{IN}/references/states")
     check(documented("internal"), "/references/states", "get", states)
-    body = {"target": ADDRESS, "resource": RESOURCE}
-    material = api.post(f"{IN}/connections/{shared}/material", json=body)
-    check(documented("internal"), f"{ONE}/material", "post", material)
-    assert material.status_code == 501
+
+
+def test_the_answers_about_tokens_are_as_documented(api, engine, user, internet, platform, personal):
+    spec, me = documented("internal"), {"Authorization": f"Bearer {TOKEN}u-2"}
+
+    def call(action, headers=me, **more):
+        body = {"target": ADDRESS, "resource": {**RESOURCE, "slot": "release"}, **more}
+        answer = api.post(f"{IN}/connections/{personal}/{action}", json=body, headers=headers)
+        check(spec, f"{ONE}/{action}", "post", answer)
+        return answer.status_code, answer.json().get("error_code")
+
+    rejected = {"generation": 1, "status": 401}
+    for action, more in (("material", {}), ("invalidate", rejected)):
+        assert call(action, headers={}, **more) == (409, "IDENTITY_MISSING")
+        assert call(action, **more) == (409, "AUTHORIZATION_REQUIRED")
+    oauth_steps.authorize(user("u-2"), internet.provider, personal)
+    assert call("material") == call("invalidate", **rejected) == (200, None)
+    rejected["generation"] = grant_of(engine, "user:u-2").f_generation
+    forbidden = {**rejected, "status": 403, "challenge": "Bearer"}
+    assert call("invalidate", **forbidden) == (409, "CREDENTIAL_INVALID")
+    internet.provider.options.token_answer = 503, {}
+    assert call("invalidate", **rejected) == (502, "IDP_UNREACHABLE")
+    platform.broken["/admin/oauth2/introspect"] = httpx.Response(500)
+    for action, more in (("material", {}), ("invalidate", rejected)):
+        assert call(action, **more) == (503, "IDENTITY_UNAVAILABLE")
 
 
 def test_the_published_client_is_as_documented(environ, public, start):

@@ -4,10 +4,10 @@
 
 from sqlalchemy import insert, select, update
 
-from app import connections, crypto, db, material
+from app import connections, crypto, db
 from app.rekey import rekey
 
-from .conftest import ADDRESS, VALUE, new_connection, resource
+from .conftest import VALUE, issue, new_connection, resource
 
 
 def ring(*entries):
@@ -41,7 +41,7 @@ def test_every_credential_is_encrypted_with_the_first_key(engine):
 
     assert rekey(engine, ring(new, old)) == (3, {})
     assert rekey(engine, ring(new, old)) == (0, {})
-    issued = material.issue(engine, ring(new), m1, resource("m1"), ADDRESS)
+    issued = issue(engine, ring(new), m1)
     assert (issued.generation, issued.headers) == (1, {"Authorization": VALUE})
     with engine.connect() as c:
         grant = c.execute(select(db.connection_grant)).one()
