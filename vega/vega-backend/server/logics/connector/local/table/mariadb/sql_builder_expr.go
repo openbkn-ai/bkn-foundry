@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 )
 
@@ -249,7 +251,14 @@ func temporalLiteralSQL(literal *sb.TemporalLiteral) (string, []any, error) {
 		return castSql(sb.Cast{Expr: literal.TextNode(), Type: sb.CastTime, Parameters: []uint64{6}})
 	default:
 		var value sb.SqlNode = &sb.Param{Value: literal.Time}
-		if literal.Inline {
+		if literal.OffsetText != "" {
+			// 驱动按 Loc 将绑定的绝对时刻转成会话钟面时间。
+			parsed, recognized, err := common.ParseCalendarValue(literal.OffsetText)
+			if err != nil || !recognized || !parsed.Absolute {
+				return "", nil, interfaces.NewTemporalFormatError(9)
+			}
+			value = &sb.Param{Value: parsed.Time}
+		} else if literal.Inline {
 			value = literal.TextNode()
 		}
 		// DATETIME(6) 使用数据库的最大精度，由数据库转换完整的查询值。

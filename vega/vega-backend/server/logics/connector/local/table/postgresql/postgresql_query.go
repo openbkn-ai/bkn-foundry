@@ -9,8 +9,12 @@ package postgresql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -145,8 +149,20 @@ func (c *PostgresqlConnector) buildSelectBuilder(resource *interfaces.Resource, 
 		return nil, interfaces.NewConditionBuildError("paging offset and limit must not be negative")
 	}
 	fields := make(map[string]*interfaces.Property, len(resource.SchemaDefinition))
+	source := &sb.Table{
+		ResourceID:          resource.ID,
+		SourceIdentifier:    resource.SourceIdentifier,
+		ColumnOriginalTypes: make(map[string]string),
+	}
 	for _, field := range resource.SchemaDefinition {
 		fields[field.Name] = field
+		if isSessionTimestamp(field.OriginalType) {
+			name := field.OriginalName
+			if name == "" {
+				name = field.Name
+			}
+			source.ColumnOriginalTypes[name] = field.OriginalType
+		}
 	}
 	sourceColumn := func(name string) sb.SqlNode {
 		if field := fields[name]; field != nil {
@@ -154,7 +170,7 @@ func (c *PostgresqlConnector) buildSelectBuilder(resource *interfaces.Resource, 
 		}
 		return sqlColumnName(name)
 	}
-	query := sb.Select().From(&sb.Table{ResourceID: resource.ID, SourceIdentifier: resource.SourceIdentifier})
+	query := sb.Select().From(source)
 	groupExpressions := make(map[string]sb.SqlNode, len(params.GroupBy))
 	for _, group := range params.GroupBy {
 		expr := sourceColumn(group.Property)
@@ -399,17 +415,13 @@ func (*PostgresqlConnector) ScanQueryRow(rows *sql.Rows, columns []interfaces.Co
 		}
 		entry[column.Name] = value
 	}
-	if len(options.TemporalColumns) > 0 {
-		// 时区无法解析时，仅在实际需要转换的值上报告错误。
-		location, _ := common.ServerLocation()
-		for _, i := range options.TemporalColumns {
-			column := columns[i]
-			value, err := decodeTemporalValue(values[i], column, location, options.RawSQL)
-			if err != nil {
-				return nil, err
-			}
-			entry[column.Name] = value
+	for _, i := range options.TemporalColumns {
+		column := columns[i]
+		value, err := decodeTemporalValue(values[i], column, time.Local, options.RawSQL)
+		if err != nil {
+			return nil, err
 		}
+		entry[column.Name] = value
 	}
 	return entry, nil
 }
@@ -440,7 +452,7 @@ func (c *PostgresqlConnector) OpenSQLBuilder(ctx context.Context, query *sb.Sele
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	statement, err := readStatement(query)
+	statement, err := readResultStatement(query)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -463,6 +475,258 @@ func (c *PostgresqlConnector) OpenSQLBuilder(ctx context.Context, query *sb.Sele
 	}
 	transferred = true
 	return rows, columns, nil
+}
+
+func projectionExpression(projection sb.SqlNode) (sb.SqlNode, string) {
+	switch expr := projection.(type) {
+	case *sb.Alias:
+		return expr.Expr, expr.Name
+	case *sb.Column:
+		return expr, expr.Name
+	default:
+		return expr, ""
+	}
+}
+
+// projectionSource 在当前 SELECT 中定位列引用的来源。
+func projectionSource(source sb.SqlNode, joins []sb.Join, qualifier string) sb.SqlNode {
+	if qualifier == "" {
+		if len(joins) > 0 {
+			return nil
+		}
+		return source
+	}
+	switch node := source.(type) {
+	case *sb.Table:
+		name := node.Alias
+		if name == "" {
+			name = node.SourceName
+		}
+		if qualifier == name {
+			return node
+		}
+	case *sb.Subquery:
+		if qualifier == node.Alias {
+			return node
+		}
+	case *sb.Union:
+		if qualifier == node.Alias {
+			return node
+		}
+	case *sb.JoinedTable:
+		if match := projectionSource(node.From, node.Joins, qualifier); match != nil {
+			return match
+		}
+	}
+	for _, join := range joins {
+		if match := projectionSource(join.Source, nil, qualifier); match != nil {
+			return match
+		}
+	}
+	return nil
+}
+
+// isSessionTimestampColumn 沿子查询的直接列投影追溯到物理源列。
+func isSessionTimestampColumn(query *sb.SelectBuilder, column *sb.Column) bool {
+	switch source := projectionSource(query.FromPart, query.JoinsPart, column.Qualifier).(type) {
+	case *sb.Table:
+		return isSessionTimestamp(source.ColumnOriginalTypes[column.Name])
+	case *sb.Subquery:
+		inner := passthroughColumn(source.Query, column.Name)
+		return inner != nil && isSessionTimestampColumn(source.Query, inner)
+	case *sb.Union:
+		return isSessionTimestampUnionColumn(source, column.Name)
+	default:
+		return false
+	}
+}
+
+// isSessionTimestampUnionColumn 按集合结果的位置核对各分支的直接源列。
+func isSessionTimestampUnionColumn(union *sb.Union, outputName string) bool {
+	left, right := resultProjections(union.Left), resultProjections(union.Right)
+	if len(left) != len(right) {
+		return false
+	}
+	for i, projection := range left {
+		expr, name := projectionExpression(projection)
+		if name != outputName {
+			continue
+		}
+		leftColumn, leftDirect := expr.(*sb.Column)
+		rightExpr, _ := projectionExpression(right[i])
+		rightColumn, rightDirect := rightExpr.(*sb.Column)
+		return leftDirect && rightDirect &&
+			isSessionTimestampColumn(union.Left, leftColumn) &&
+			isSessionTimestampColumn(union.Right, rightColumn)
+	}
+	return false
+}
+
+// resultProjections 展开子查询或集合包装的星号，集合列名取自左分支。
+func resultProjections(query *sb.SelectBuilder) []sb.SqlNode {
+	if query == nil {
+		return nil
+	}
+	columns := query.ColumnsPart
+	if len(columns) != 1 {
+		return columns
+	}
+	star, ok := columns[0].(*sb.Star)
+	if !ok {
+		return columns
+	}
+	var inner *sb.SelectBuilder
+	var alias string
+	switch source := projectionSource(query.FromPart, query.JoinsPart, star.Qualifier).(type) {
+	case *sb.Subquery:
+		inner, alias = source.Query, source.Alias
+	case *sb.Union:
+		inner, alias = source.Left, source.Alias
+	default:
+		return columns
+	}
+	projections := resultProjections(inner)
+	if len(projections) == 0 {
+		return columns
+	}
+	expanded := make([]sb.SqlNode, 0, len(projections))
+	names := make(map[string]bool, len(projections))
+	for _, projection := range projections {
+		_, name := projectionExpression(projection)
+		if name == "" || names[name] {
+			return columns
+		}
+		names[name] = true
+		expanded = append(expanded, &sb.Column{Qualifier: alias, Name: name})
+	}
+	return expanded
+}
+
+func passthroughColumn(query *sb.SelectBuilder, outputName string) *sb.Column {
+	if query == nil {
+		return nil
+	}
+	var column *sb.Column
+	for _, projection := range resultProjections(query) {
+		if star, ok := projection.(*sb.Star); ok {
+			// 视图内部的整层星号投影沿用来源列名。
+			if len(query.ColumnsPart) == 1 {
+				return &sb.Column{Qualifier: star.Qualifier, Name: outputName}
+			}
+			return nil
+		}
+		expr, name := projectionExpression(projection)
+		if name != outputName {
+			continue
+		}
+		direct, ok := expr.(*sb.Column)
+		if !ok || column != nil {
+			return nil
+		}
+		column = direct
+	}
+	return column
+}
+
+// readResultStatement 让 PostgreSQL 按会话时区解释直接投影的无时区时间戳。
+func readResultStatement(query *sb.SelectBuilder) (table.SQLStatement, error) {
+	if query == nil {
+		return readStatement(query)
+	}
+	columns := resultProjections(query)
+	timestamps := make(map[int]string)
+	for i, projection := range columns {
+		expr, name := projectionExpression(projection)
+		column, ok := expr.(*sb.Column)
+		if !ok || name == "" {
+			continue
+		}
+		if isSessionTimestampColumn(query, column) {
+			timestamps[i] = name
+		}
+	}
+	if len(timestamps) == 0 {
+		return readStatement(query)
+	}
+
+	projected := *query
+	projected.ColumnsPart = columns
+	if canCastProjection(&projected, timestamps) {
+		projected.ColumnsPart = slices.Clone(columns)
+	} else {
+		const alias = "_vega_source"
+		projected = *sb.Select().FromSelect(query, alias)
+		names := make(map[string]bool, len(columns))
+		for _, projection := range columns {
+			_, name := projectionExpression(projection)
+			if name == "" || names[name] {
+				// 保留原投影，由 DescribeSQLRows 提示重复列需要显式别名。
+				return readStatement(query)
+			}
+			names[name] = true
+			projected.Columns(&sb.Column{Qualifier: alias, Name: name})
+		}
+	}
+	for i, name := range timestamps {
+		expr, _ := projectionExpression(projected.ColumnsPart[i])
+		projected.ColumnsPart[i] = &sb.Alias{Expr: &sb.Cast{Expr: expr, Type: sb.CastTimestampTZ}, Name: name}
+	}
+	return readStatement(&projected)
+}
+
+// canCastProjection 判断转换是否会改变原查询的去重、分组或排序。
+func canCastProjection(query *sb.SelectBuilder, timestamps map[int]string) bool {
+	if query.DistinctPart {
+		return false
+	}
+	if len(query.GroupByPart) == 0 && len(query.OrderByPart) == 0 {
+		return true
+	}
+	for _, projection := range query.ColumnsPart {
+		if _, star := projection.(*sb.Star); star {
+			// 未展开的星号无法确定投影序号对应的列。
+			return false
+		}
+	}
+	for i, name := range timestamps {
+		position := i + 1
+		for _, order := range query.OrderByPart {
+			positionMatches := order.Position <= math.MaxInt && int(order.Position) == position
+			if positionMatches || referencesOutputName(order.Expr, name) {
+				return false
+			}
+		}
+		expr, _ := projectionExpression(query.ColumnsPart[i])
+		sourceColumn := expr.(*sb.Column)
+		for _, group := range query.GroupByPart {
+			// GROUP BY 的同名输入列优先于输出别名。
+			if groupPosition(group) == position || sourceColumn.Name != name && referencesOutputName(group, name) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func referencesOutputName(expr sb.SqlNode, name string) bool {
+	column, ok := expr.(*sb.Column)
+	return ok && column.Qualifier == "" && column.Name == name
+}
+
+func groupPosition(expr sb.SqlNode) int {
+	literal, ok := expr.(*sb.Literal)
+	if !ok || literal == nil {
+		return 0
+	}
+	value, ok := literal.Value.(json.Number)
+	if !ok {
+		return 0
+	}
+	position, err := strconv.Atoi(string(value))
+	if err != nil {
+		return 0
+	}
+	return position
 }
 
 // OpenTableRead 以结构化查询的字段转换规则打开流式读取会话。
@@ -488,7 +752,7 @@ func (c *PostgresqlConnector) OpenSQLRead(ctx context.Context, query, count *sb.
 
 func (c *PostgresqlConnector) openReadSession(ctx context.Context, query, count *sb.SelectBuilder,
 	resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams, timeout time.Duration) (interfaces.QueryPageSession, error) {
-	statement, err := readStatement(query)
+	statement, err := readResultStatement(query)
 	if err != nil {
 		return nil, err
 	}

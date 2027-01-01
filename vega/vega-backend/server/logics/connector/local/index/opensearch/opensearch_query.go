@@ -250,7 +250,7 @@ func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName str
 		}, nil
 	}
 
-	dateLocation, _ := common.ServerLocation()
+	dateLocation := time.Local
 	var columns []interfaces.ColumnInfo
 	entries := make([]map[string]any, 0, len(searchResp.Hits.Hits))
 	for i, hit := range searchResp.Hits.Hits {
@@ -704,7 +704,7 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 		}
 	}
 
-	dateLocation, _ := common.ServerLocation()
+	dateLocation := time.Local
 	// Extract documents from hits
 	documents := make([]map[string]any, 0, len(hitsArray))
 	for _, hit := range hitsArray {
@@ -1352,7 +1352,7 @@ func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfac
 	if len(outputs) == 0 {
 		return nil
 	}
-	dateLocation, _ := common.ServerLocation()
+	dateLocation := time.Local
 	for _, row := range rows {
 		for name, output := range outputs {
 			value := row[name]

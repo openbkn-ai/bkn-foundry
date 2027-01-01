@@ -5,37 +5,54 @@
 package common
 
 import (
+	"errors"
 	"os"
 	"strings"
-	"sync"
 	"time"
 )
 
-var loadServerTimeZone = sync.OnceValues(
-	func() (serverTimeZone, error) {
-		name := strings.TrimSpace(os.Getenv("TZ"))
-		if name == "" {
-			name = "UTC"
-		}
-		location, err := time.LoadLocation(name)
-		return serverTimeZone{name: name, location: location}, err
-	},
-)
+var errInvalidTimeZone = errors.New("invalid time zone")
 
-type serverTimeZone struct {
-	name     string
-	location *time.Location
+// ValidateServerTimeZone 校验启动服务所需的部署时区。
+func ValidateServerTimeZone() error {
+	name := os.Getenv("TZ")
+	if name == "" {
+		return errors.New("TZ is required. Set it to a named time zone such as UTC")
+	}
+	if name != strings.TrimSpace(name) {
+		return errors.New("TZ must not contain leading or trailing whitespace")
+	}
+	if name == "Local" || strings.HasPrefix(name, "/") || time.Local.String() != name {
+		return errors.New("TZ must be a loadable named time zone matching Go's local time zone")
+	}
+	return nil
 }
 
-// ServerTimeZone 返回服务日历计算及无时区输入使用的时区；未配置时使用 UTC。
-// 部署时区在首次访问时读取并解析一次。
+// ServerTimeZone 返回部署时区的名称，供数据库会话配置使用。
 func ServerTimeZone() string {
-	zone, _ := loadServerTimeZone()
-	return zone.name
+	return time.Local.String()
 }
 
-// ServerLocation 返回缓存的部署时区；调用方负责处理配置错误。
-func ServerLocation() (*time.Location, error) {
-	zone, err := loadServerTimeZone()
-	return zone.location, err
+// ParseTimeZone 解析明确的命名时区或 ±HH:MM 格式的固定偏移。
+func ParseTimeZone(name string) (*time.Location, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "Local" {
+		return nil, errInvalidTimeZone
+	}
+	if name[0] != '+' && name[0] != '-' {
+		return time.LoadLocation(name)
+	}
+	// Go 的时间解析允许偏移小时为 24 或分钟为 60，固定偏移配置限定在 00:00 到 23:59。
+	if len(name) != 6 || name[1:3] > "23" || name[4:] > "59" {
+		return nil, errInvalidTimeZone
+	}
+	parsed, err := time.ParseInLocation("-07:00", name, time.UTC)
+	if err != nil {
+		return nil, err
+	}
+	_, offset := parsed.Zone()
+	if offset == 0 {
+		return time.UTC, nil
+	}
+	return time.FixedZone(name, offset), nil
 }

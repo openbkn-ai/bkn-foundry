@@ -116,6 +116,15 @@ func (c *PostgresqlConnector) IsWallClockType(nativeType string) bool {
 	}
 }
 
+func isSessionTimestamp(nativeType string) bool {
+	switch normalizedResultTimeType(nativeType) {
+	case "timestamp", "timestamp without time zone":
+		return true
+	default:
+		return false
+	}
+}
+
 // normalizeColumnType normalizes source type syntax before storing column metadata.
 func (c *PostgresqlConnector) normalizeColumnType(nativeType string) string {
 	return strings.ToLower(strings.TrimSpace(nativeType))

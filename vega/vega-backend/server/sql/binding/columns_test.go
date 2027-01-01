@@ -691,25 +691,6 @@ func TestBindColumnsPreservesTemporalLiteralAndParameter(t *testing.T) {
 	}
 }
 
-func TestBindColumnsDateParametersRequireDeploymentTimeZone(t *testing.T) {
-	if !testutil.RunInTimeZone(t, "Invalid/Zone") {
-		return
-	}
-	resources := map[string]*interfaces.Resource{"events": {
-		Category: interfaces.ResourceCategoryTable,
-		SchemaDefinition: []*interfaces.Property{
-			{Name: "created_at", OriginalType: "timestamp(6)", Type: interfaces.DataType_Timestamp},
-		},
-	}}
-	const statement = "SELECT created_at FROM {{events}} WHERE created_at >= '2024-01-01'"
-	var zoneErr *interfaces.ServerTimeZoneError
-	require.ErrorAs(t, BindColumns(mustParse(t, statement), resources), &zoneErr)
-
-	query := mustParse(t, statement)
-	query.WherePart[0].(*sb.GtOrEq).Right = &sb.Param{Value: "2024-01-01"}
-	require.ErrorAs(t, BindColumns(query, resources), &zoneErr)
-}
-
 func temporalTestLiteral(t *testing.T, text, zone string) *sb.TemporalLiteral {
 	t.Helper()
 	location, err := time.LoadLocation(zone)

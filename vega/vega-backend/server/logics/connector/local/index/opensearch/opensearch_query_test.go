@@ -1194,8 +1194,7 @@ func TestFormatIndexCalendarSource(t *testing.T) {
 			"compact": "yyyyMMdd||epoch_millis", "custom": "yyyy/MM/dd HH:mm:ss", "unknown": "ddMMyyyy||epoch_millis",
 			"fractional": "", "too_precise": "",
 		}
-		location, err := common.ServerLocation()
-		require.NoError(t, err)
+		location := time.Local
 		require.NoError(t, index.FormatTemporalResultFields(row, datetimeResultProperties(formats), location))
 		value, ok := row["created"].(time.Time)
 		require.True(t, ok)
@@ -1214,10 +1213,7 @@ func TestFormatIndexCalendarSource(t *testing.T) {
 		assert.Equal(t, 500_000, fractional.Nanosecond())
 	})
 
-	t.Run("invalid deployment time zone retains its error type", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
-			return
-		}
+	t.Run("missing result location retains its error type", func(t *testing.T) {
 		row := map[string]any{"created": "2026-08-13T09:30"}
 		require.ErrorAs(t, index.FormatTemporalResultFields(row, datetimeResultProperties(map[string]string{"created": ""}), nil), new(*interfaces.ServerTimeZoneError))
 	})
@@ -1236,8 +1232,7 @@ func TestFormatIndexCalendarSource(t *testing.T) {
 			"named": "strict_date_time", "negative_zero": "strict_date_time_no_millis",
 			"custom": "yyyy-MM-dd'T'HH:mm:ssXX", "variable_digits": "strict_date_time",
 		}
-		location, err := common.ServerLocation()
-		require.NoError(t, err)
+		location := time.Local
 		require.NoError(t, index.FormatTemporalResultFields(row, datetimeResultProperties(formats), location))
 		raw, err := json.Marshal(row)
 		require.NoError(t, err)
@@ -1432,15 +1427,6 @@ func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
 		got, err := connector.buildHavingBucketSelector(&interfaces.HavingClause{Operation: ">", Value: "2026-02-30"}, "total", field)
 		var conditionErr *interfaces.ConditionBuildError
 		require.ErrorAs(t, err, &conditionErr)
-		assert.Nil(t, got)
-	})
-	t.Run("invalid server timezone retains configuration error type", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "invalid/zone") {
-			return
-		}
-		got, err := connector.buildHavingBucketSelector(&interfaces.HavingClause{Operation: ">", Value: "2026-10-19 00:00:00"}, "total", field)
-		var zoneErr *interfaces.ServerTimeZoneError
-		require.ErrorAs(t, err, &zoneErr)
 		assert.Nil(t, got)
 	})
 }

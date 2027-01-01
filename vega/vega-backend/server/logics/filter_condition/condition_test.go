@@ -584,22 +584,13 @@ func TestNewFilterCondition(t *testing.T) {
 			}
 		}
 	})
-	t.Run("invalid deployment time zone", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "invalid/zone") {
-			return
-		}
-		cond, err := NewFilterCondition(context.Background(), constCfg("created_at", OperationGte, "2026-10-19 00:00:00"), testFieldsMap())
-		var zoneErr *interfaces.ServerTimeZoneError
-		require.ErrorAs(t, err, &zoneErr)
-		assert.Nil(t, cond)
-	})
-	t.Run("default deployment time zone", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "") {
+	t.Run("explicit UTC deployment time zone", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "UTC") {
 			return
 		}
 		cond, err := NewFilterCondition(context.Background(), constCfg("created_at", OperationGte, "2026-10-19 00:00:00"), testFieldsMap())
 		require.NoError(t, err)
-		assert.Equal(t, time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC), cond.(*GteCond).Value)
+		assert.Equal(t, time.Date(2026, 10, 19, 0, 0, 0, 0, time.Local), cond.(*GteCond).Value)
 	})
 	t.Run("datetime literals", func(t *testing.T) {
 		for _, op := range []string{OperationEqual, OperationEqual2, OperationNotEqual, OperationNotEqual2,

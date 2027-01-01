@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,15 +55,6 @@ func TestParseCalendarValue(t *testing.T) {
 		assert.ErrorIs(t, err, errInvalidCalendar)
 	})
 
-	t.Run("无效部署时区", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
-			return
-		}
-		_, recognized, err := ParseCalendarValue("2026-08-13 09:30:00")
-		assert.False(t, recognized)
-		assert.ErrorAs(t, err, new(*interfaces.ServerTimeZoneError))
-	})
-
 	t.Run("DATE retains its calendar day", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Pacific/Apia") {
 			return
@@ -98,15 +88,15 @@ func TestInterpretWallClock(t *testing.T) {
 		want := time.Date(2026, time.March, 8, 2, 30, 0, 123456000, location)
 		got, err := InterpretWallClock(skipped)
 		require.NoError(t, err)
-		assert.Equal(t, want, got)
+		assert.True(t, want.Equal(got))
+		assert.Same(t, time.Local, got.Location())
 	})
 
 	t.Run("a native value already in the deployment zone retains its instant", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "America/New_York") {
 			return
 		}
-		location, err := ServerLocation()
-		require.NoError(t, err)
+		location := time.Local
 		first := time.Date(2026, time.November, 1, 5, 30, 0, 123456789, time.UTC).In(location)
 		second := first.Add(time.Hour)
 		require.Equal(t, first.Format(DatetimeLayout), second.Format(DatetimeLayout))
@@ -117,14 +107,6 @@ func TestInterpretWallClock(t *testing.T) {
 		}
 	})
 
-	t.Run("无效部署时区", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
-			return
-		}
-		got, err := InterpretWallClock(time.Date(2026, time.August, 13, 9, 30, 0, 0, time.UTC))
-		assert.True(t, got.IsZero())
-		assert.ErrorAs(t, err, new(*interfaces.ServerTimeZoneError))
-	})
 }
 
 func TestTimeInServerLocation(t *testing.T) {

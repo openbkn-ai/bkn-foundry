@@ -134,13 +134,6 @@ func TestParseTemporalValue(t *testing.T) {
 		assert.True(t, want.Equal(got.(time.Time)))
 	})
 
-	t.Run("invalid deployment time zone", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "invalid/zone") {
-			return
-		}
-		_, err := ParseTemporalValue(interfaces.DataType_Datetime, "2026-10-19 00:00:00")
-		require.ErrorContains(t, err, "server time zone")
-	})
 }
 
 func TestValidateHavingTemporalValues(t *testing.T) {
@@ -177,18 +170,6 @@ func TestValidateHavingTemporalValues(t *testing.T) {
 		params.Having.Value = "2026-10-19 00:00:00.123456789"
 		require.NoError(t, ValidateHavingTemporalValues(params, fields))
 		assert.Equal(t, "2026-10-19 00:00:00.123456789", params.Having.Value)
-	})
-	t.Run("invalid deployment time zone", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "invalid/zone") {
-			return
-		}
-		fields := map[string]*interfaces.Property{"created": {Name: "created", Type: interfaces.DataType_Datetime}}
-		params := &interfaces.ResourceDataQueryParams{
-			Aggregation: &interfaces.Aggregation{Property: "created", Aggr: "min"},
-			Having:      &interfaces.HavingClause{Field: "__value", Operation: ">", Value: "2026-10-19 00:00:00.123456789"},
-		}
-		var zoneErr *interfaces.ServerTimeZoneError
-		require.ErrorAs(t, ValidateHavingTemporalValues(params, fields), &zoneErr)
 	})
 
 	t.Run("validate fractional precision", func(t *testing.T) {

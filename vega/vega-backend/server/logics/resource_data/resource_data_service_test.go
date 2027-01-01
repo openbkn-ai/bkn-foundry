@@ -4760,40 +4760,6 @@ func TestResourceDataServiceQuerySourcePageLegacyVectorDimensions(t *testing.T) 
 	}
 }
 
-func TestQuerySourcePageTemporalConfigurationErrors(t *testing.T) {
-	if !testutil.RunInTimeZone(t, "invalid/zone") {
-		return
-	}
-	for _, stored := range []bool{false, true} {
-		ctrl := gomock.NewController(t)
-		catalogs := mock_interfaces.NewMockCatalogService(ctrl)
-		catalog := &interfaces.Catalog{Enabled: true}
-		catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
-		svc := &resourceDataService{cs: catalogs}
-		field := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime}
-		source := &interfaces.Resource{CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{field}}
-		cfg := &interfaces.FilterCondCfg{Field: "created", Operation: ">=", Value: "2026-10-19 00:00:00"}
-		params := &interfaces.ResourceDataQueryParams{FilterCondCfg: cfg}
-		if stored {
-			params.FilterCondCfg = nil
-			params.FixedFilterCondCfg = cfg
-		}
-		rowsResult, err := svc.QuerySourcePage(context.Background(), source, params, nil, catalog)
-		var rows []map[string]any
-		var total *int64
-		if rowsResult != nil {
-			rows = rowsResult.Entries
-			total = rowsResult.TotalCount
-		}
-		var httpErr *httperrors.HTTPError
-		require.ErrorAs(t, err, &httpErr)
-		assert.Equal(t, http.StatusInternalServerError, httpErr.HTTPCode)
-		assert.Equal(t, verrors.VegaBackend_Resource_InternalError, httpErr.ErrorCode)
-		assert.Nil(t, rows)
-		assert.Zero(t, total)
-	}
-}
-
 func TestQuerySourcePageRejectsInvalidTemporalValues(t *testing.T) {
 	const value = "2026-10-19T00:00:00.1234567890Z"
 	for _, tc := range []struct {
@@ -4845,7 +4811,6 @@ func TestQuerySourcePageHavingTemporalErrors(t *testing.T) {
 	}{
 		{"invalid calendar date", "UTC", "2026-02-30", http.StatusBadRequest},
 		{"invalid array element", "UTC", []any{"2026-10-19T00:00:00Z", "bad"}, http.StatusBadRequest},
-		{"server timezone", "invalid/zone", "2026-10-19 00:00:00", http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !testutil.RunInTimeZone(t, tc.zone) {

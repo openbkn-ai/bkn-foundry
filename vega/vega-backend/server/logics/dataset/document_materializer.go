@@ -111,9 +111,6 @@ func prepareDocumentTemporalField(ctx context.Context, document map[string]any, 
 		expected = "a valid YYYY-MM-DD date"
 	}
 	if _, _, err := prepareDocumentTemporalPath(document, prop.Name, prop, false); err != nil {
-		if _, ok := errors.AsType[*interfaces.ServerTimeZoneError](err); ok {
-			return err
-		}
 		detail := fmt.Sprintf("field %q must be %s", prop.Name, expected)
 		if errors.Is(err, local_index.ErrDateNanosRange) {
 			detail = fmt.Sprintf("field %q is outside the OpenSearch date_nanos range", prop.Name)

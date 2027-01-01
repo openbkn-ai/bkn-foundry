@@ -54,7 +54,7 @@ func TestPostgresqlConnectorMetadataAndConfig(t *testing.T) {
 			"password": {Name: "Password", Type: "string", Description: "Database password", Required: true, Encrypted: true},
 			"database": {Name: "Database", Type: "string", Description: "Target PostgreSQL database", Required: true, Encrypted: false},
 			"schemas":  {Name: "Schemas", Type: "array", Description: "Optional schema names; leave empty to discover non-system schemas in the current database, or list schemas to restrict discovery", Required: false, Encrypted: false},
-			"options":  {Name: "Connection options", Type: "object", Description: "Optional; only timezone, sslmode, connect_timeout, application_name, fallback_application_name, statement_timeout, lock_timeout and idle_in_transaction_session_timeout are supported. connect_timeout is a non-negative integer in seconds; session timeouts accept milliseconds or strings with PostgreSQL time units, and 0 disables them. sslmode defaults to disable; SSL files are unsupported. Client encoding uses the driver default UTF8 and cannot be configured. timezone: if omitted, use the Vega service TZ (default UTC); an empty or whitespace-only string omits the startup parameter and uses the database session default. Non-empty values are trimmed and validated by PostgreSQL during the connection test, without offset sign conversion.", Required: false, Encrypted: false},
+			"options":  {Name: "Connection options", Type: "object", Description: "Optional; only timezone, sslmode, connect_timeout, application_name, fallback_application_name, statement_timeout, lock_timeout and idle_in_transaction_session_timeout are supported. connect_timeout is a non-negative integer in seconds; session timeouts accept milliseconds or strings with PostgreSQL time units, and 0 disables them. sslmode defaults to disable; SSL files are unsupported. Client encoding uses the driver default UTF8 and cannot be configured. timezone: if omitted, use the Vega service TZ; an empty or whitespace-only string omits the startup parameter and uses the database session default. Non-empty values are trimmed and validated by PostgreSQL during the connection test, without offset sign conversion.", Required: false, Encrypted: false},
 		}, fields)
 		require.Contains(t, fields, "password")
 		assert.True(t, fields["password"].Encrypted)
@@ -271,7 +271,7 @@ func TestPostgresqlConnectorConnectionStringSupportsIPv6(t *testing.T) {
 			present            bool
 		}{
 			{"absent", "Asia/Shanghai", "Asia/Shanghai", nil, true},
-			{"default UTC", "", "UTC", nil, true},
+			{"explicit service UTC", "UTC", "UTC", nil, true},
 			{"empty", "Asia/Shanghai", "", map[string]any{"timezone": ""}, false},
 			{"blank", "Asia/Shanghai", "", map[string]any{"timezone": "  "}, false},
 			{"named", "UTC", "Asia/Shanghai", map[string]any{"timezone": "Asia/Shanghai"}, true},
