@@ -34,6 +34,7 @@ const branchesAlias = "u"
 type branchColumns struct {
 	keys    []branchKey
 	aliases map[branchKey]string
+	names   *sqlProjectionNames
 }
 
 type branchKey struct {
@@ -53,13 +54,21 @@ func (c *branchColumns) column(g *generator, table int, column string) string {
 		c.aliases[key] = alias
 		c.keys = append(c.keys, key)
 	}
-	return branchesAlias + "." + g.identifier(alias)
+	return branchesAlias + "." + g.identifier(c.names.alias(alias))
 }
 
 // generateBranches writes a branched plan. Its own clauses are written first,
 // so that the columns they name are known before the branches are.
 func generateBranches(plan *Plan, dialect Dialect, options GenerateOptions) (string, error) {
-	g := &generator{dialect: dialect, plan: plan, conclusions: options.conclusions, branches: &branchColumns{}}
+	g := &generator{
+		dialect:     dialect,
+		plan:        plan,
+		conclusions: options.conclusions,
+		names:       options.names,
+		branches: &branchColumns{
+			names: options.names.child(),
+		},
+	}
 	g.writeSelect()
 	head := g.out.String()
 	g.out.Reset()
@@ -201,7 +210,7 @@ func generateBranch(plan *Plan, index int, columns *branchColumns, dialect Diale
 		limit := window.limit
 		read.Limit = &limit
 	}
-	statement, err := Generate(&read, GenerateOptions{Dialect: dialect})
+	statement, err := Generate(&read, GenerateOptions{Dialect: dialect, names: columns.names})
 	if err != nil {
 		return "", err
 	}

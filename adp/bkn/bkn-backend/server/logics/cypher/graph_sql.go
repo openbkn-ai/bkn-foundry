@@ -45,8 +45,7 @@ type graphRead struct {
 	// paged is set when a derived table chose and paged the conclusions;
 	// otherwise SKIP and LIMIT apply after grouping.
 	paged bool
-	// flat and chosen are the plans of the statement and of its derived
-	// table, which tests run to stand in for the database.
+	// flat and chosen are the plans of the statement and its derived table.
 	flat, chosen *Plan
 	// keys are the conclusion's columns: each table column, and its alias
 	// in the derived table.
@@ -66,20 +65,43 @@ type graphReadColumn struct {
 type conclusionJoin struct {
 	statement string
 	keys      []graphReadColumn // the outer table column, and its alias in the derived table
+	names     *sqlProjectionNames
 }
 
 // planGraphRead writes the statement for a plan that returns graph values.
 func planGraphRead(plan *Plan, dialect Dialect, defaultLimit int64) (*graphRead, error) {
-	collects := false
+	var read *graphRead
+	var err error
 	for _, column := range plan.Select {
 		if column.Graph != nil && planGraphCollects(column.Graph) {
-			collects = true
+			read, err = planEvidenceRead(plan, defaultLimit)
+			break
 		}
 	}
-	if collects {
-		return planEvidenceRead(plan, dialect, defaultLimit)
+	if err != nil {
+		return nil, err
 	}
-	return planRowRead(plan, dialect, defaultLimit)
+	if read == nil {
+		read, err = planRowRead(plan)
+		if err != nil {
+			return nil, err
+		}
+	}
+	read.statement, err = read.generate(dialect, defaultLimit, nil)
+	return read, err
+}
+
+func (r *graphRead) generate(dialect Dialect, defaultLimit int64, names *sqlProjectionNames) (string, error) {
+	options := GenerateOptions{Dialect: dialect, DefaultLimit: defaultLimit, names: names}
+	if r.chosen != nil {
+		chosenNames := names.child()
+		statement, err := Generate(r.chosen, GenerateOptions{Dialect: dialect, DefaultLimit: defaultLimit, names: chosenNames})
+		if err != nil {
+			return "", err
+		}
+		options.conclusions = &conclusionJoin{statement: statement, keys: r.keys, names: chosenNames}
+	}
+	return Generate(r.flat, options)
 }
 
 // graphColumns lists, once each, the table columns a set of plan columns
@@ -123,7 +145,7 @@ func (c *graphColumns) planColumns() []PlanColumn {
 
 // planRowRead reads a query without collect: the plan's statement with each
 // graph value replaced by the columns it is built from.
-func planRowRead(plan *Plan, dialect Dialect, defaultLimit int64) (*graphRead, error) {
+func planRowRead(plan *Plan) (*graphRead, error) {
 	columns := newGraphColumns("_graph_")
 	flat := *plan
 	flat.Select = nil
@@ -158,16 +180,16 @@ func planRowRead(plan *Plan, dialect Dialect, defaultLimit int64) (*graphRead, e
 		return nil, errReadsNothing
 	}
 
-	statement, err := Generate(&flat, GenerateOptions{Dialect: dialect, DefaultLimit: defaultLimit})
-	if err != nil {
-		return nil, err
-	}
-	return &graphRead{statement: statement, rowLimit: pageSize(plan.Limit), columns: columns.columns, flat: &flat}, nil
+	return &graphRead{
+		rowLimit: pageSize(plan.Limit),
+		columns:  columns.columns,
+		flat:     &flat,
+	}, nil
 }
 
 // planEvidenceRead reads a query with collect: the matched rows of the
 // conclusions LIMIT keeps.
-func planEvidenceRead(plan *Plan, dialect Dialect, defaultLimit int64) (*graphRead, error) {
+func planEvidenceRead(plan *Plan, defaultLimit int64) (*graphRead, error) {
 	if plan.Grouped {
 		return nil, planErrorf(Position{}, "collect after a WITH that aggregates is not supported yet; collect in a query of its own")
 	}
@@ -208,7 +230,6 @@ func planEvidenceRead(plan *Plan, dialect Dialect, defaultLimit int64) (*graphRe
 	if plan.Limit != nil {
 		limit = *plan.Limit
 	}
-	var conclusions *conclusionJoin
 	var chosenPlan *Plan
 	if len(keys.columns) > 0 {
 		chosen := *plan
@@ -217,11 +238,6 @@ func planEvidenceRead(plan *Plan, dialect Dialect, defaultLimit int64) (*graphRe
 		chosen.Distinct = true
 		chosen.GroupBy = nil
 		chosen.OrderBy = withoutGraphSorts(plan)
-		statement, err := Generate(&chosen, GenerateOptions{Dialect: dialect, DefaultLimit: defaultLimit})
-		if err != nil {
-			return nil, err
-		}
-		conclusions = &conclusionJoin{statement: statement, keys: keys.columns}
 	}
 
 	// The outer statement returns every column the result is built from,
@@ -241,14 +257,15 @@ func planEvidenceRead(plan *Plan, dialect Dialect, defaultLimit int64) (*graphRe
 	flat.Skip = nil
 	rowCap := int64(graphRowCap)
 	flat.Limit = &rowCap
-	statement, err := Generate(&flat, GenerateOptions{Dialect: dialect, conclusions: conclusions})
-	if err != nil {
-		return nil, err
-	}
 	return &graphRead{
-		statement: statement, rowLimit: graphRowCap, columns: columns.columns,
-		evidence: true, conclusionLimit: limit, paged: conclusions != nil,
-		flat: &flat, chosen: chosenPlan, keys: keys.columns,
+		rowLimit:        graphRowCap,
+		columns:         columns.columns,
+		evidence:        true,
+		conclusionLimit: limit,
+		paged:           chosenPlan != nil,
+		flat:            &flat,
+		chosen:          chosenPlan,
+		keys:            keys.columns,
 	}, nil
 }
 
@@ -304,8 +321,16 @@ func (g *generator) writeConclusions() {
 			g.out.WriteString(" AND ")
 		}
 		outer := g.column(key.table, key.column)
-		inner := "c0." + g.identifier(key.alias)
-		g.out.WriteString("(" + outer + " = " + inner + " OR (" + outer + " IS NULL AND " + inner + " IS NULL))")
+		inner := "c0." + g.identifier(g.conclusions.names.alias(key.alias))
+		g.out.WriteString("(")
+		g.out.WriteString(outer)
+		g.out.WriteString(" = ")
+		g.out.WriteString(inner)
+		g.out.WriteString(" OR (")
+		g.out.WriteString(outer)
+		g.out.WriteString(" IS NULL AND ")
+		g.out.WriteString(inner)
+		g.out.WriteString(" IS NULL))")
 	}
 }
 

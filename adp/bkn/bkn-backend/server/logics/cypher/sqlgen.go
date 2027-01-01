@@ -7,6 +7,7 @@
 package cypher
 
 import (
+	"crypto/rand"
 	"fmt"
 	"math"
 	"strconv"
@@ -51,6 +52,46 @@ type GenerateOptions struct {
 	// conclusions, when set, keeps only the rows of the conclusions a
 	// derived table chose; see planGraphRead.
 	conclusions *conclusionJoin
+	names       *sqlProjectionNames
+}
+
+// Each SELECT has its own names. Subqueries share the sequence so a projection
+// at one level cannot shadow the columns of another level.
+type sqlProjectionNames struct {
+	sequence *sqlNameSequence
+	aliases  map[string]string
+}
+
+type sqlNameSequence struct {
+	prefix string
+	next   int
+}
+
+func newSQLProjectionNames() *sqlProjectionNames {
+	return &sqlProjectionNames{
+		sequence: &sqlNameSequence{prefix: "_bkn_" + strings.ToLower(rand.Text()[:20]) + "_"},
+		aliases:  map[string]string{},
+	}
+}
+
+func (n *sqlProjectionNames) child() *sqlProjectionNames {
+	if n == nil {
+		return nil
+	}
+	return &sqlProjectionNames{sequence: n.sequence, aliases: map[string]string{}}
+}
+
+func (n *sqlProjectionNames) alias(name string) string {
+	if n == nil {
+		return name
+	}
+	if alias, exists := n.aliases[name]; exists {
+		return alias
+	}
+	alias := n.sequence.prefix + strconv.FormatInt(int64(n.sequence.next), 36)
+	n.sequence.next++
+	n.aliases[name] = alias
+	return alias
 }
 
 // Generate writes the plan as one SQL statement. Resources appear as
@@ -65,7 +106,7 @@ func Generate(plan *Plan, options GenerateOptions) (string, error) {
 		return "", fmt.Errorf("unsupported SQL dialect %q", dialect)
 	}
 	if plan.Intersection != nil {
-		return generateIntersection(plan.Intersection, dialect)
+		return generateIntersection(plan.Intersection, dialect, options.names)
 	}
 	if plan.Union != nil {
 		return "", fmt.Errorf("a UNION runs part by part, each as its own statement")
@@ -77,7 +118,10 @@ func Generate(plan *Plan, options GenerateOptions) (string, error) {
 		return generateBranches(plan, dialect, options)
 	}
 
-	g := &generator{dialect: dialect, plan: plan, conclusions: options.conclusions}
+	g := &generator{dialect: dialect, plan: plan, conclusions: options.conclusions, names: options.names}
+	if plan.Carried != nil {
+		g.carriedNames = g.names.child()
+	}
 	g.where, g.semiJoins = splitSemiJoins(plan.Where)
 	g.writeSelect()
 	g.writeFrom()
@@ -114,7 +158,9 @@ type generator struct {
 	conclusions *conclusionJoin
 	// branches, when set, is the derived table a branched plan's rows are
 	// read from: every column the statement names is one of its columns.
-	branches *branchColumns
+	branches     *branchColumns
+	names        *sqlProjectionNames
+	carriedNames *sqlProjectionNames
 }
 
 // splitSemiJoins takes the semi-joins out of a condition. The analyzer only
@@ -160,7 +206,7 @@ func (g *generator) writeSelect() {
 		}
 		g.out.WriteString(g.selectExpression(column))
 		g.out.WriteString(" AS ")
-		g.out.WriteString(g.identifier(column.Alias))
+		g.out.WriteString(g.identifier(g.names.alias(column.Alias)))
 	}
 }
 
@@ -215,10 +261,14 @@ func (g *generator) expression(value PlanExpression) string {
 		var out strings.Builder
 		out.WriteString("CASE")
 		for _, when := range node.Whens {
-			out.WriteString(" WHEN " + g.condition(when.Condition) + " THEN " + g.expression(when.Result))
+			out.WriteString(" WHEN ")
+			out.WriteString(g.condition(when.Condition))
+			out.WriteString(" THEN ")
+			out.WriteString(g.expression(when.Result))
 		}
 		if node.Else != nil {
-			out.WriteString(" ELSE " + g.expression(node.Else))
+			out.WriteString(" ELSE ")
+			out.WriteString(g.expression(node.Else))
 		}
 		out.WriteString(" END")
 		return out.String()
@@ -270,7 +320,13 @@ func (g *generator) expression(value PlanExpression) string {
 // condition writes a condition where a value is being written, as CASE needs
 // one, with the same code that writes WHERE so it reads the same in both.
 func (g *generator) condition(predicate PlanPredicate) string {
-	condition := &generator{dialect: g.dialect, plan: g.plan, branches: g.branches}
+	condition := &generator{
+		dialect:      g.dialect,
+		plan:         g.plan,
+		branches:     g.branches,
+		names:        g.names,
+		carriedNames: g.carriedNames,
+	}
 	if err := condition.writePredicate(predicate, true); err != nil {
 		g.fail(err)
 		return ""
@@ -470,7 +526,8 @@ func (g *generator) writeClosingBackings(joined, used []bool) {
 // compiles to accepts. The stage is unlimited, since a LIMIT would cut the set.
 func (g *generator) writeSemiJoins() {
 	for i, semiJoin := range g.semiJoins {
-		sub, err := Generate(semiJoin.Sub, GenerateOptions{Dialect: g.dialect})
+		names := g.names.child()
+		sub, err := Generate(semiJoin.Sub, GenerateOptions{Dialect: g.dialect, names: names})
 		if err != nil {
 			g.fail(err)
 			return
@@ -483,7 +540,9 @@ func (g *generator) writeSemiJoins() {
 		g.out.WriteString(" ON ")
 		g.out.WriteString(g.column(semiJoin.Table, semiJoin.Column))
 		g.out.WriteString(" = ")
-		g.out.WriteString(alias + "." + g.identifier(semiJoin.Sub.Select[0].Alias))
+		g.out.WriteString(alias)
+		g.out.WriteString(".")
+		g.out.WriteString(g.identifier(names.alias(semiJoin.Sub.Select[0].Alias)))
 	}
 }
 
@@ -497,15 +556,20 @@ func (g *generator) writeCarried() {
 	}
 	if len(carried.Keys) == 0 {
 		// Only values were passed on: what ties them to a row is in WHERE.
-		g.out.WriteString(" CROSS JOIN " + g.stage())
+		g.out.WriteString(" CROSS JOIN ")
+		g.out.WriteString(g.stage())
 		return
 	}
-	g.out.WriteString(" JOIN " + g.stage() + " ON ")
+	g.out.WriteString(" JOIN ")
+	g.out.WriteString(g.stage())
+	g.out.WriteString(" ON ")
 	for i, key := range carried.Keys {
 		if i > 0 {
 			g.out.WriteString(" AND ")
 		}
-		g.out.WriteString(g.column(key.Table, key.Column) + " = " + g.column(carriedTable, key.Alias))
+		g.out.WriteString(g.column(key.Table, key.Column))
+		g.out.WriteString(" = ")
+		g.out.WriteString(g.column(carriedTable, key.Alias))
 	}
 }
 
@@ -514,7 +578,7 @@ func (g *generator) writeCarried() {
 // another. It takes no limit but the one its WITH wrote, since any other would
 // drop rows the query has to read.
 func (g *generator) stage() string {
-	sub, err := Generate(g.plan.Carried.Stage, GenerateOptions{Dialect: g.dialect})
+	sub, err := Generate(g.plan.Carried.Stage, GenerateOptions{Dialect: g.dialect, names: g.carriedNames})
 	if err != nil {
 		g.fail(err)
 	}
@@ -961,7 +1025,7 @@ func (g *generator) writeOrderBy() {
 			// Sorting by the output name rather than by the expression: both
 			// dialects accept it, and it keeps a grouped result from
 			// computing the same aggregate twice.
-			g.out.WriteString(g.identifier(order.Alias))
+			g.out.WriteString(g.identifier(g.names.alias(order.Alias)))
 		default:
 			g.out.WriteString(g.column(order.Table, order.Column))
 		}
@@ -1006,7 +1070,7 @@ func (g *generator) column(table int, column string) string {
 		return g.branches.column(g, table, column)
 	}
 	if table == carriedTable {
-		return carriedAlias + "." + g.identifier(column)
+		return carriedAlias + "." + g.identifier(g.carriedNames.alias(column))
 	}
 	return g.plan.Tables[table].Alias + "." + g.identifier(column)
 }
