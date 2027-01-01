@@ -217,6 +217,10 @@ type RelationType struct {
 	MappingRules       any    `json:"mapping_rules,omitempty"`      // Mapping rules based on type, direct corresponds to []Mapping structure
 	Type               string `json:"type"`                         // Relation type
 
+	// Status is "no_mapping" on a relation type that is not mapped to data yet, and empty on
+	// the others. This service sets it (see MarkUnmapped).
+	Status string `json:"status,omitempty"`
+
 	// BKN spec 3.0 relation declarations (SPECIFICATION.md §7.6), as bkn-backend returns them.
 	// Relation properties ride in mapping_rules.properties of an indirect relation.
 	ReverseName  string               `json:"reverse_name,omitempty"`
@@ -227,6 +231,42 @@ type RelationType struct {
 	FallbackFor  string               `json:"fallback_for,omitempty"`
 	Verification string               `json:"verification,omitempty"`
 	Lifecycle    *Lifecycle           `json:"lifecycle,omitempty"`
+}
+
+// RelationTypeStatusNoMapping is the Status of a relation type that is not mapped to data yet: it
+// says how two concepts relate, and no query can follow it from instance to instance.
+const RelationTypeStatusNoMapping = "no_mapping"
+
+// MarkUnmapped sets the Status of the relation types that are not mapped to data yet. It reads the
+// mapping rules, so it runs on what bkn-backend returned, before an answer drops them.
+func MarkUnmapped(relationTypes []*RelationType) {
+	for _, r := range relationTypes {
+		if r != nil && r.unmapped() {
+			r.Status = RelationTypeStatusNoMapping
+		}
+	}
+}
+
+// unmapped reports a direct relation without mapping rules, and an indirect one that lacks its
+// resource or the rules to either end. bkn-backend leaves mapping_rules out when there are none.
+func (r *RelationType) unmapped() bool {
+	none := func(rules any) bool {
+		list, ok := rules.([]any)
+		return rules == nil || (ok && len(list) == 0)
+	}
+	switch r.Type {
+	case "direct":
+		return none(r.MappingRules)
+	case "indirect":
+		rules, ok := r.MappingRules.(map[string]any)
+		if !ok {
+			return r.MappingRules == nil
+		}
+		backing, _ := rules["backing_data_source"].(map[string]any)
+		id, _ := backing["id"].(string)
+		return id == "" || none(rules["source_mapping_rules"]) || none(rules["target_mapping_rules"])
+	}
+	return false
 }
 
 // RelationConstraints is a relation type's ### Relation Constraints (SPECIFICATION.md §7.6).

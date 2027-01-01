@@ -154,6 +154,9 @@ func (l *conceptLabels) relation(r *RelationType) string {
 			notes = append(notes, "replaced by "+labelOf(l.relationTypes, lifecycle.ReplacedBy))
 		}
 	}
+	if r.Status != "" {
+		notes = append(notes, "status: "+r.Status)
+	}
 	if r.FallbackFor != "" {
 		notes = append(notes, "fallback for "+labelOf(l.relationTypes, r.FallbackFor))
 	}

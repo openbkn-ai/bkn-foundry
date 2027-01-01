@@ -650,7 +650,8 @@ components:
           description: |
             `detail_level=compact` 下每条关系是一个字符串「起点对象类-[关系类]->终点对象类」，
             名称按 Cypher 写法给出（不是标识符的带反引号）；名称分不清是哪一个时改写 ID；
-            弃用的关系、替代路径在末尾用括号注明，如 `(deprecated, replaced by 供应)`。
+            弃用的关系、替代路径、还没有映射到数据的关系在末尾用括号注明，如
+            `(deprecated, replaced by 供应)`、`(status: no_mapping)`。
         object_type_count:
           type: integer
           description: |
@@ -1071,6 +1072,12 @@ components:
           description: |
             关系映射规则。`type: direct` 时是一组起点属性到终点属性的映射。
             summary 级别不返回，用 `get_relation_types` 取。
+        status:
+          type: string
+          enum: [no_mapping]
+          description: |
+            仅在关系还没有映射到数据时出现（没有映射规则，或间接关系缺少关联资源、缺少任一端的
+            映射）。可以据此说明两个对象类有什么关系，不能沿它查询实例。各返回级别都带。
         importance:
           type: string
           enum: [primary, secondary]

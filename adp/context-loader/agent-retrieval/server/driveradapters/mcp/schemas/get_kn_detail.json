@@ -251,11 +251,18 @@
             "target_object_type_id": {
               "type": "string",
               "description": "终点对象类 ID"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "no_mapping"
+              ],
+              "description": "仅在关系还没有映射到数据时出现，值为 no_mapping：可以据此说明两个对象类有什么关系，但不能沿它查询实例；不要在 Cypher 或子图查询里走这条关系。其余关系不带这个键。"
             }
           },
           "additionalProperties": true
         },
-        "description": "关系类型 知识网络超过 200 个对象类或 600 个关系类时，该字段回 null（notice 会说明），请用 concept_groups 或 object_types 选取需要的部分。 compact 下每条关系是一个字符串「起点对象类-[关系类]->终点对象类」，名称按 Cypher 写法给出；名称分不清是哪一个时改写 id；弃用或替代路径在末尾用括号注明。"
+        "description": "关系类型 知识网络超过 200 个对象类或 600 个关系类时，该字段回 null（notice 会说明），请用 concept_groups 或 object_types 选取需要的部分。 compact 下每条关系是一个字符串「起点对象类-[关系类]->终点对象类」，名称按 Cypher 写法给出；名称分不清是哪一个时改写 id；弃用、替代路径或还没有映射到数据（status: no_mapping）在末尾用括号注明。"
       },
       "object_type_count": {
         "type": "integer",

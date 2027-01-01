@@ -205,6 +205,7 @@ func (b *bknBackendAccess) GetKnowledgeNetworkDetailBranch(ctx context.Context, 
 		}
 	}
 
+	interfaces.MarkUnmapped(relationTypes.Entries)
 	return &interfaces.KnowledgeNetworkDetail{
 		ID:            knID,
 		Name:          network.Name,
@@ -595,6 +596,7 @@ func (b *bknBackendAccess) SearchRelationTypes(ctx context.Context, query *inter
 		return nil, err
 	}
 
+	interfaces.MarkUnmapped(releationTypes.Entries)
 	return releationTypes, nil
 }
 
@@ -627,6 +629,7 @@ func (b *bknBackendAccess) ListRelationTypesBranch(ctx context.Context, knID, br
 	if err := b.getKnowledgeNetworkJSON(ctx, src, "bkn.relation_type.list", query, page); err != nil {
 		return nil, err
 	}
+	interfaces.MarkUnmapped(page.Entries)
 	return &interfaces.RelationTypePage{
 		Entries: page.Entries, TotalCount: page.TotalCount, Scanned: len(page.Entries),
 	}, nil
@@ -682,6 +685,7 @@ func (b *bknBackendAccess) GetRelationTypeDetailBranch(ctx context.Context, knID
 		return emptyRelationTypes, err
 	}
 
+	interfaces.MarkUnmapped(response.Entries)
 	return response.Entries, nil
 }
 
