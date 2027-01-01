@@ -27,6 +27,8 @@ func TestCypherSQLAllowsReturnAliasMatchingSourceColumn(t *testing.T) {
 		{"source column", "MATCH (o:Order) RETURN count(*) AS f_id", "f_id"},
 		{"unmapped other column and sort", "MATCH (o:Order) RETURN o.id AS id, count(*) AS embedding ORDER BY embedding DESC", "embedding"},
 		{"carried stage", "MATCH (o:Order) WITH o.id AS id, count(*) AS f_id RETURN max(f_id) AS largest", "largest"},
+		{"carried stage in CASE condition", "MATCH (o:Order) WITH o.id AS id, count(*) AS f_id " +
+			"RETURN sum(CASE WHEN f_id > 1 THEN 1 ELSE 0 END) AS matches", "matches"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			source := &sqlBindingVega{t: t, resources: map[string]*vega.Resource{

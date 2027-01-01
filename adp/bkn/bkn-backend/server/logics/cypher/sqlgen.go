@@ -320,7 +320,13 @@ func (g *generator) expression(value PlanExpression) string {
 // condition writes a condition where a value is being written, as CASE needs
 // one, with the same code that writes WHERE so it reads the same in both.
 func (g *generator) condition(predicate PlanPredicate) string {
-	condition := &generator{dialect: g.dialect, plan: g.plan, branches: g.branches}
+	condition := &generator{
+		dialect:      g.dialect,
+		plan:         g.plan,
+		branches:     g.branches,
+		names:        g.names,
+		carriedNames: g.carriedNames,
+	}
 	if err := condition.writePredicate(predicate, true); err != nil {
 		g.fail(err)
 		return ""
