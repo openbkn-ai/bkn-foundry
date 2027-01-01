@@ -21,7 +21,13 @@ from sqlalchemy.engine import Engine, Row
 from .. import connections, db
 from ..config import Settings
 from ..crypto import KeyRing, env_aad
-from ..errors import CONFIRMATION_REQUIRED, SETTINGS_CHANGED, RequestError, invalid_parameter
+from ..errors import (
+    CONFIRMATION_REQUIRED,
+    SETTINGS_CHANGED,
+    RequestError,
+    invalid_parameter,
+    reference_not_found,
+)
 from ..outbound import Outbound
 from ..resource_types import RESOURCE_TYPES
 from . import client, discovery, grants, registration
@@ -167,7 +173,7 @@ def _stored(
         # Held until the end of the transaction, so that no grant of the old client is stored after
         # those there are were ended. ``grants.store`` takes the same lock, as its first one, too.
         if not connections.lock(c, connection_id):
-            raise connections.not_found()
+            raise reference_not_found()
         if connections.find(c, connection_id, service).f_generation != row.f_generation:
             raise RequestError(409, SETTINGS_CHANGED, "The settings were changed in the meantime.")
         changed = {"f_updated_by": account, "f_updated_at": db.utcnow()}

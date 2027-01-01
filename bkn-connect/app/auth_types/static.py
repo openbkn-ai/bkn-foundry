@@ -20,7 +20,7 @@ from sqlalchemy.engine import Engine, Row
 
 from .. import db, state
 from ..crypto import KeyMissing, KeyRing, env_aad
-from ..errors import KEY_MISSING, RequestError, invalid_parameter
+from ..errors import KEY_MISSING, RequestError, invalid_parameter, reference_not_found
 from ..resource_types import ResourceType
 from ..state import State
 from .base import FORBIDDEN, Call, Item, Material, unusable
@@ -100,11 +100,13 @@ class Static:
                 raise unusable(FORBIDDEN)
             if _update(call.engine, row, generation, f_rejected_at=db.utcnow()):
                 raise unusable(state.CREDENTIAL_REJECTED)
-            # It was replaced in the meantime.
+            # It was replaced in the meantime, or deleted.
             env = db.connection_env
             this = (env.c.f_connection_id == row.f_connection_id, env.c.f_env == row.f_env)
             with call.engine.connect() as c:
-                row = c.execute(select(env).where(*this)).one()
+                row = c.execute(select(env).where(*this)).one_or_none()
+            if row is None:
+                raise reference_not_found()
         return self._material(row, call.settings.secret_keys)
 
     def tested(self, engine: Engine, row: Row, generation: int, error: str | None) -> bool:

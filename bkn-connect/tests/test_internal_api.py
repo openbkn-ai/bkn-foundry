@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import func, select, update
 
 from app import crypto, db
-from app.auth_types import AUTH_TYPES, Item, Material
+from app.auth_types import AUTH_TYPES, Item, Material, static
 from app.resource_types import RESOURCE_TYPES, ResourceType
 from app.routes.shared import ItemBody
 from app.state import READY
@@ -289,6 +289,28 @@ def test_a_rejected_credential(api):
     late = material(api, connection_id, generation=1, status=401)
     assert (late.json()["generation"], late.json()["headers"]) == (2, {"Authorization": "new"})
     assert states(api) == [("m1", "draft", "ready", None)]
+
+
+def test_changes_while_a_rejection_is_reported(api, monkeypatch):
+    connection_id = create(api).json()["id"]
+    path, update_row = f"{IN}/connections/{connection_id}", static._update
+
+    def report_while(change):
+        def meanwhile(*args, **columns):
+            monkeypatch.setattr(static, "_update", update_row)
+            change()
+            return update_row(*args, **columns)
+
+        monkeypatch.setattr(static, "_update", meanwhile)
+        generation = material(api, connection_id).json()["generation"]
+        return material(api, connection_id, generation=generation, status=401)
+
+    new = {"static_items": [{**HEADER, "value": "new"}]}
+    replaced = report_while(lambda: api.patch(path, json=new))
+    assert (replaced.json()["generation"], replaced.json()["headers"]) == (2, {"Authorization": "new"})
+    last = {"resource_type": "mcp", "resource_id": "m1"}
+    gone = report_while(lambda: api.delete(f"{IN}/references", params=last))
+    assert problem(gone)[:2] == (404, "REFERENCE_NOT_FOUND")
 
 
 def test_results_of_tests(api, engine):

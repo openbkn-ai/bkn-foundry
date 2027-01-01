@@ -57,6 +57,11 @@ def invalid_parameter(field: str, reason: str) -> RequestError:
     return RequestError(400, INVALID_PARAMETER, f"Invalid parameter: {field}", details=details)
 
 
+def reference_not_found() -> RequestError:
+    # The same for a connection of another service: that it exists is not the caller's business.
+    return RequestError(404, REFERENCE_NOT_FOUND, "This service has no such reference to the connection.")
+
+
 def _response(request: Request, status: int, code: str, message: str, **extra: Any) -> JSONResponse:
     request.state.error_code = code  # for the request log
     body = {"error_code": code, "message": message, "trace_id": request.state.trace_id, **extra}
