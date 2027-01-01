@@ -41,10 +41,12 @@ type LogicalViewService interface {
 	ValidateIndexSource(ctx context.Context, view *Resource) error
 
 	// QueryWithPaging queries logic-view data and returns cursor paging state when supported.
+	// session is the structured continuation looked up by the caller before authorization.
+	// Page reads still validate the token in params. Other queries pass nil for session.
 	// For SQL results, the implementation must normalize top-level JSON null literals
 	// in JSON columns to nil on every page, including cursor continuations. Other JSON
 	// text is preserved.
-	QueryWithPaging(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
+	QueryWithPaging(ctx context.Context, resource *Resource, params *ResourceDataQueryParams, session *CursorSession) (*ResourceDataQueryResult, error)
 
 	// PrepareSQLQuery expands views using authorized resources. The caller takes ownership of the prepared connector.
 	PrepareSQLQuery(ctx context.Context, query *sb.SelectBuilder, resources []*Resource) (*PreparedSQLQuery, error)

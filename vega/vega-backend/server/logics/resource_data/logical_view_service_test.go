@@ -35,7 +35,7 @@ func (*queryViewService) Prepare(context.Context, *interfaces.CreateResourceRequ
 	return nil, errors.New("preparation is not expected")
 }
 
-func (viewService *queryViewService) QueryWithPaging(_ context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+func (viewService *queryViewService) QueryWithPaging(_ context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 	viewService.resource = resource
 	viewService.params = params
 	return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": "row-1"}}, Paging: &interfaces.PagingResponse{}}, nil

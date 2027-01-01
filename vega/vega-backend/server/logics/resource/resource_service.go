@@ -1879,7 +1879,11 @@ func (rs *resourceService) InternalUpdateDiscoveryMetadata(ctx context.Context,
 				property.Features = preserveIndexFeatureOrder(stored.Features, property.Features)
 			}
 		}
-		property.SetDefaultFilterable()
+		if property.Type == interfaces.DataType_Other {
+			property.Filterable = new(false)
+		} else {
+			property.SetDefaultFilterable()
+		}
 	}
 	// 扫描结果必须可形成有效契约；旧契约无法读取时允许修复，但不能继续信任已有索引。
 	previousFingerprint, previousFingerprintErr := ResourceIndexConfigFingerprint(current)

@@ -91,7 +91,7 @@ func decodeViewDefinitionFixture(raw any) (map[string]any, error) {
 	return definition, err
 }
 
-func (*prepareViewService) QueryWithPaging(context.Context, *interfaces.Resource, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+func (*prepareViewService) QueryWithPaging(context.Context, *interfaces.Resource, *interfaces.ResourceDataQueryParams, *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 	return nil, errors.New("query is not expected")
 }
 
@@ -153,7 +153,7 @@ func TestLogicalViewServiceEntryPoints(t *testing.T) {
 		ValidateLogicalViewRequest(ctx, req),
 		func() error { _, err := PrepareLogicalView(ctx, req, catalog); return err }(),
 		func() error {
-			result, err := QueryLogicalViewWithPaging(ctx, view, params)
+			result, err := QueryLogicalViewWithPaging(ctx, view, params, nil)
 			assert.Nil(t, result)
 			return err
 		}(),
@@ -173,7 +173,7 @@ func TestLogicalViewServiceEntryPoints(t *testing.T) {
 	assert.Equal(t, req, service.request)
 	assert.Equal(t, "derived", prepared.LogicalType)
 	assert.Equal(t, []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}}, prepared.SchemaDefinition)
-	result, err := QueryLogicalViewWithPaging(ctx, view, params)
+	result, err := QueryLogicalViewWithPaging(ctx, view, params, nil)
 	assert.Nil(t, result)
 	assert.EqualError(t, err, "query is not expected")
 }

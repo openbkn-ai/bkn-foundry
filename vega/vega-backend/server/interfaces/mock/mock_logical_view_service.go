@@ -189,18 +189,18 @@ func (mr *MockLogicalViewServiceMockRecorder) ProjectRawDSLResult(ctx, binding, 
 }
 
 // QueryWithPaging mocks base method.
-func (m *MockLogicalViewService) QueryWithPaging(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+func (m *MockLogicalViewService) QueryWithPaging(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "QueryWithPaging", ctx, resource, params)
+	ret := m.ctrl.Call(m, "QueryWithPaging", ctx, resource, params, session)
 	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // QueryWithPaging indicates an expected call of QueryWithPaging.
-func (mr *MockLogicalViewServiceMockRecorder) QueryWithPaging(ctx, resource, params any) *gomock.Call {
+func (mr *MockLogicalViewServiceMockRecorder) QueryWithPaging(ctx, resource, params, session any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryWithPaging", reflect.TypeOf((*MockLogicalViewService)(nil).QueryWithPaging), ctx, resource, params)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryWithPaging", reflect.TypeOf((*MockLogicalViewService)(nil).QueryWithPaging), ctx, resource, params, session)
 }
 
 // ValidateIndexSource mocks base method.

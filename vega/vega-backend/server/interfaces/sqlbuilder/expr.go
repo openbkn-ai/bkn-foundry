@@ -138,8 +138,8 @@ type Star struct {
 }
 
 type Alias struct {
-	// Implicit distinguishes a compiler-generated label from an authored output name.
-	Implicit bool
+	// Explicit marks an alias supplied in the SQL text.
+	Explicit bool
 	Expr     SqlNode
 	Name     string
 }

@@ -92,11 +92,11 @@ type ResourceDataQueryParams struct {
 	QueryType string `json:"-"`
 
 	FilterCondCfg *FilterCondCfg `json:"-"`
-	// FixedFilterCondCfg identifies the stored view condition within FilterCondCfg.
-	// It is internal query provenance and must never be accepted from the API.
+	// FixedFilterCondCfg carries the stored view condition separately from the request's FilterCondCfg.
+	// It is internal query state and must never be accepted from the API.
 	FixedFilterCondCfg    *FilterCondCfg  `json:"-"`
 	FixedActualFilterCond FilterCondition `json:"-"`
-	// ActualFilterCond 为包含固定条件的完整执行树；复用时仍校验原始条件和当前资源能力。
+	// ActualFilterCond 接收已构造的请求条件。准备执行时与已校验的固定条件合并。
 	ActualFilterCond FilterCondition `json:"-"`
 
 	// CursorEncoded keyset cursor values are injected by the query session; When not empty, use WHERE (sort_cols) > cursor instead of OFFSET

@@ -350,7 +350,7 @@ func TestNewFilterCondition(t *testing.T) {
 					if operation == OperationMultiMatch {
 						cfg.RemainCfg = map[string]any{"fields": []any{name}}
 					}
-					err := ValidateFilterable(cfg, fields)
+					err := ValidateFilterFields(cfg, fields)
 					if targetEnabled {
 						require.NoError(t, err)
 					} else {
@@ -360,6 +360,16 @@ func TestNewFilterCondition(t *testing.T) {
 				}
 			})
 		}
+	})
+	t.Run("other 字段使用 Schema 的过滤开关", func(t *testing.T) {
+		cfg := &interfaces.FilterCondCfg{
+			Operation: OperationAnd,
+			SubConds:  []*interfaces.FilterCondCfg{constCfg("title", OperationMatch, "hello")},
+		}
+		fields := map[string]*interfaces.Property{
+			"title": {Name: "title", Type: interfaces.DataType_Other, Filterable: new(false)},
+		}
+		require.ErrorContains(t, ValidateFilterFields(cfg, fields), `field "title" is not filterable`)
 	})
 	t.Run("物理子字段不扩大全文通配的逻辑字段范围", func(t *testing.T) {
 		fields := map[string]*interfaces.Property{
@@ -429,7 +439,7 @@ func TestNewFilterCondition(t *testing.T) {
 				cfg := constCfg("", operation, "hello")
 				cfg.RemainCfg = map[string]any{"fields": []any{"*"}}
 				nested := &interfaces.FilterCondCfg{Operation: OperationAnd, SubConds: []*interfaces.FilterCondCfg{cfg}}
-				require.NoError(t, ValidateFilterable(nested, fields))
+				require.NoError(t, ValidateFilterFields(nested, fields))
 				condition, err := NewFilterCondition(context.Background(), cfg, fields)
 				require.NoError(t, err)
 				var resolved []*interfaces.Property
@@ -457,7 +467,7 @@ func TestNewFilterCondition(t *testing.T) {
 					require.ErrorContains(t, err, "not filterable")
 				}
 				cfg.RemainCfg["fields"] = []any{"allowed", "blocked"}
-				require.ErrorContains(t, ValidateFilterable(nested, fields), "not filterable")
+				require.ErrorContains(t, ValidateFilterFields(nested, fields), "not filterable")
 				_, err = NewFilterCondition(context.Background(), cfg, fields)
 				require.ErrorContains(t, err, "not filterable")
 			})

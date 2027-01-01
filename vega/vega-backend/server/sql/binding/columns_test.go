@@ -102,7 +102,7 @@ func TestBindColumnsTemporalExpressionsWithoutTimestampNS(t *testing.T) {
 	} {
 		t.Run(tc.expression, func(t *testing.T) {
 			query := mustParse(t, "SELECT "+tc.expression+" AS at FROM {{events}} WHERE "+tc.expression+" = '2026-08-13'")
-			require.NoError(t, BindColumnsWithConnector(query, resources, functionTypeTestConnector{}))
+			require.NoError(t, BindColumnsWithConnector(query, resources, functionTypeTestConnector{}, false))
 			literal, ok := query.WherePart[0].(*sb.Eq).Right.(*sb.TemporalLiteral)
 			require.True(t, ok, "comparison should be bound as a temporal literal")
 			assert.True(t, literal.DateOnly)
@@ -276,7 +276,7 @@ func TestBindColumnsOutputNativeTypes(t *testing.T) {
 	} {
 		t.Run("dialect return type for "+tc.name, func(t *testing.T) {
 			query := mustParse(t, "SELECT u.at FROM ("+tc.sql+") u WHERE u.at = '2026-08-13 09:30:00.123456789'")
-			require.NoError(t, BindColumnsWithConnector(query, resources, functionTypeTestConnector{}))
+			require.NoError(t, BindColumnsWithConnector(query, resources, functionTypeTestConnector{}, false))
 			assert.Empty(t, query.OutputNativeTypes)
 			if tc.textResult {
 				assert.Empty(t, query.OutputNativeTypeCandidates)
@@ -477,7 +477,7 @@ func TestBindColumnsTemporalStrings(t *testing.T) {
 		assert.Empty(t, args)
 	})
 	t.Run("MySQL casts retain each original fraction and its binding form", func(t *testing.T) {
-		query := mustParse(t, "SELECT CAST('09:30:00.999999999' AS TIME) AS clock, "+
+		query := mustParse(t, "SELECT CAST('09:30:00.999999999' AS TIME) AS cast_clock, "+
 			"CAST(CAST('2026-08-13T23:59:59.999999999' AS DATETIME) AS DATE) AS day, "+
 			"DATE('2026-08-13T15:59:59.999999999Z') AS bound_day, "+
 			"CAST('9999-12-31T23:59:59.999999999' AS DATE) AS last_day FROM {{events}}")
@@ -510,7 +510,7 @@ func TestBindColumnsTemporalStrings(t *testing.T) {
 	t.Run("explicit date conversion drops the clock and datetime uses the cast precision", func(t *testing.T) {
 		query := mustParse(t, "SELECT CAST('2026-08-13 23:59:59.999999' AS DATE) AS day, "+
 			"CAST('2026-08-13 23:59:59.999999' AS DATETIME) AS stamp, "+
-			"CAST('09:30:00.500000' AS TIME) AS clock FROM {{events}}")
+			"CAST('09:30:00.500000' AS TIME) AS cast_clock FROM {{events}}")
 		require.NoError(t, BindColumns(query, resources))
 		day := query.ColumnsPart[0].(*sb.Alias).Expr.(*sb.Cast).Expr.(*sb.TemporalLiteral)
 		stamp := query.ColumnsPart[1].(*sb.Alias).Expr.(*sb.Cast).Expr.(*sb.TemporalLiteral)
@@ -523,7 +523,7 @@ func TestBindColumnsTemporalStrings(t *testing.T) {
 		query := mustParse(t, "SELECT CAST('2026-08-13 23:59:59.999999999' AS DATE) AS day, "+
 			"CAST('2026-08-13 09:30:00.499999999' AS DATETIME) AS stamp, "+
 			"CAST('2026-08-13 09:30:00.123499999' AS DATETIME(3)) AS scaled, "+
-			"CAST('09:30:00.499999999' AS TIME) AS clock, "+
+			"CAST('09:30:00.499999999' AS TIME) AS cast_clock, "+
 			"CAST('23:59:59.499999999' AS TIME) AS last_clock FROM {{events}}")
 		require.NoError(t, BindColumns(query, resources))
 		for i, want := range []string{"2026-08-14", "2026-08-13T09:30:01", "2026-08-13T09:30:00.124", "09:30:01", "23:59:59.500000"} {
@@ -1049,6 +1049,129 @@ func TestBindColumnsTemporalPredicates(t *testing.T) {
 }
 
 func TestBindColumns(t *testing.T) {
+	t.Run("projection aliases cannot take a source column name", func(t *testing.T) {
+		resources := columnTestResources()
+		resources["a"].SchemaDefinition = append(resources["a"].SchemaDefinition,
+			&interfaces.Property{Name: "embedding", Type: interfaces.DataType_Other})
+		for _, tc := range []struct{ sql, alias string }{
+			{"SELECT id AS label FROM {{a}}", "label"},
+			{"SELECT id embedding FROM {{a}}", "embedding"},
+			{"SELECT SUM(id) AS id FROM {{a}}", "id"},
+			{"SELECT 0 AS id FROM {{a}}", "id"},
+			{"SELECT b.id AS label FROM {{a}} a JOIN {{b}} b ON a.id=b.id", "label"},
+			{"SELECT id FROM {{a}} UNION ALL SELECT id AS label FROM {{a}}", "label"},
+			{"SELECT q.id AS label FROM (SELECT id, label FROM {{a}}) q", "label"},
+		} {
+			t.Run(tc.sql, func(t *testing.T) {
+				query := mustParse(t, tc.sql)
+				var failure *interfaces.OutputFieldError
+				require.ErrorAs(t, BindColumns(query, resources), &failure)
+				assert.Equal(t, interfaces.OutputFieldAliasConflict, failure.Reason)
+				assert.Equal(t, `output alias "`+tc.alias+`" conflicts with a source column`, failure.Error())
+			})
+		}
+	})
+	t.Run("projection aliases use the public columns of the current scope", func(t *testing.T) {
+		for _, sql := range []string{
+			"SELECT id AS id FROM {{a}}",
+			"SELECT a.id AS id FROM {{a}} a",
+			"SELECT a.id AS id FROM {{a}} a JOIN {{b}} b ON a.id=b.id",
+			"SELECT id AS LABEL FROM {{a}}",
+			"SELECT q.id AS label FROM (SELECT id FROM {{a}}) q",
+		} {
+			t.Run(sql, func(t *testing.T) {
+				require.NoError(t, BindColumns(mustParse(t, sql), columnTestResources()))
+			})
+		}
+	})
+	t.Run("saved definitions keep aliases and validate their source references", func(t *testing.T) {
+		resources := columnTestResources()
+		resources["a"].SchemaDefinition = append(resources["a"].SchemaDefinition,
+			&interfaces.Property{Name: "embedding", Type: interfaces.DataType_Other})
+		const sql = "SELECT id AS embedding FROM {{a}}"
+		require.ErrorContains(t, BindColumns(mustParse(t, sql), resources), "conflicts with a source column")
+
+		stored := mustParse(t, sql)
+		bindTestTableNames(stored)
+		require.NoError(t, BindColumnsWithConnector(stored, resources, nil, true))
+		statement, _, err := mariadb.ToSql(stored)
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT `order.id` AS `embedding` FROM `a`", statement)
+
+		referencesOther := mustParse(t, sql+" WHERE embedding IS NOT NULL")
+		var failure *interfaces.OutputFieldError
+		require.ErrorAs(t, BindColumnsWithConnector(referencesOther, resources, nil, true), &failure)
+		assert.Equal(t, interfaces.OutputFieldUnsupported, failure.Reason)
+		assert.Equal(t, "embedding", failure.Field)
+	})
+	t.Run("Other columns are omitted from wildcard projections", func(t *testing.T) {
+		resources := columnTestResources()
+		resources["a"].SchemaDefinition = slices.Insert(resources["a"].SchemaDefinition, 1, &interfaces.Property{
+			Name: "embedding", OriginalName: "native_vector", Type: interfaces.DataType_Other,
+		})
+		resources["empty"].SchemaDefinition = []*interfaces.Property{{Name: "opaque", Type: interfaces.DataType_Other}}
+		for _, tc := range []struct{ sql, want string }{
+			{"SELECT * FROM {{a}}", "SELECT `order.id` AS `id`, `native_label` AS `label` FROM `a`"},
+			{"SELECT a.*, COUNT(*) AS n FROM {{a}} a", "SELECT `a`.`order.id` AS `id`, `a`.`native_label` AS `label`, COUNT(*) AS `n` FROM `a` AS `a`"},
+			{"SELECT q.* FROM (SELECT * FROM {{a}}) q", "SELECT `q`.`id`, `q`.`label` FROM (SELECT `order.id` AS `id`, `native_label` AS `label` FROM `a`) AS `q`"},
+			{"SELECT COUNT(*) AS n FROM {{empty}}", "SELECT COUNT(*) AS `n` FROM `empty`"},
+			{"SELECT *, 1 AS one FROM {{empty}}", "SELECT 1 AS `one` FROM `empty`"},
+		} {
+			t.Run(tc.sql, func(t *testing.T) {
+				query := mustParse(t, tc.sql)
+				bindTestTableNames(query)
+				require.NoError(t, BindColumns(query, resources))
+				sql, _, err := mariadb.ToSql(query)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, sql)
+			})
+		}
+		query := mustParse(t, "SELECT e.* FROM {{empty}} e")
+		var failure *interfaces.OutputFieldError
+		require.ErrorAs(t, BindColumns(query, resources), &failure)
+		assert.Equal(t, interfaces.OutputFieldNoneQueryable, failure.Reason)
+		ordinal := mustParse(t, "SELECT * FROM {{a}} ORDER BY 3")
+		require.ErrorContains(t, BindColumns(ordinal, resources), "ORDER BY position is outside the query output")
+	})
+	t.Run("explicit Other references are rejected after name resolution", func(t *testing.T) {
+		resources := columnTestResources()
+		resources["a"].SchemaDefinition = append(resources["a"].SchemaDefinition, &interfaces.Property{
+			Name: "embedding", OriginalName: "native_vector", Type: interfaces.DataType_Other,
+		})
+		resources["b"].SchemaDefinition = append(resources["b"].SchemaDefinition, &interfaces.Property{
+			Name: "embedding", Type: interfaces.DataType_String,
+		})
+		for _, sql := range []string{
+			"SELECT embedding FROM {{a}}",
+			"SELECT a.embedding AS public_alias FROM {{a}} a",
+			"SELECT CAST(embedding AS CHAR) AS txt FROM {{a}}",
+			"SELECT COUNT(embedding) FROM {{a}}",
+			"SELECT q.id FROM (SELECT id FROM {{a}} WHERE embedding IS NULL) q",
+			"SELECT id FROM {{a}} WHERE embedding IS NOT NULL",
+			"SELECT id FROM {{a}} GROUP BY embedding",
+			"SELECT id FROM {{a}} GROUP BY id HAVING embedding IS NULL",
+			"SELECT id FROM {{a}} ORDER BY embedding",
+			"SELECT a.id FROM {{a}} a JOIN {{b}} b ON a.embedding=b.embedding",
+		} {
+			t.Run(sql, func(t *testing.T) {
+				query := mustParse(t, sql)
+				var failure *interfaces.OutputFieldError
+				require.ErrorAs(t, BindColumns(query, resources), &failure)
+				assert.Equal(t, interfaces.OutputFieldUnsupported, failure.Reason)
+				assert.Equal(t, "embedding", failure.Field)
+				assert.NotContains(t, failure.Error(), "native_vector")
+			})
+		}
+		ambiguous := mustParse(t, "SELECT embedding FROM {{a}} a JOIN {{b}} b ON a.id=b.id")
+		require.ErrorContains(t, BindColumns(ambiguous, resources), "ambiguous column")
+		readable := mustParse(t, "SELECT b.embedding FROM {{a}} a JOIN {{b}} b ON a.id=b.id")
+		require.NoError(t, BindColumns(readable, resources))
+		omitted := mustParse(t, "SELECT q.embedding FROM (SELECT * FROM {{a}}) q")
+		var unknown *interfaces.SourceQueryInvalidParameterError
+		require.ErrorAs(t, BindColumns(omitted, resources), &unknown)
+		assert.Equal(t, interfaces.SourceQueryInvalidParameterUnknownColumn, unknown.Reason)
+	})
+
 	for _, test := range []struct {
 		name, sql, want string
 	}{
@@ -1059,8 +1182,8 @@ func TestBindColumns(t *testing.T) {
 		{"subquery exposes public default outputs", "SELECT q.id FROM (SELECT id FROM {{a}}) q", "SELECT `q`.`id` FROM (SELECT `order.id` AS `id` FROM `a`) AS `q`"},
 		{"subquery exposes star outputs", "SELECT q.id FROM (SELECT * FROM {{a}}) q", "SELECT `q`.`id` FROM (SELECT `order.id` AS `id`, `native_label` AS `label` FROM `a`) AS `q`"},
 		{"self join retains each source instance", "SELECT x.id, y.id AS other FROM {{a}} x JOIN {{a}} y ON x.id=y.id", "SELECT `x`.`order.id` AS `id`, `y`.`order.id` AS `other` FROM `a` AS `x` INNER JOIN `a` AS `y` ON (`x`.`order.id` = `y`.`order.id`)"},
-		{"group source wins and having output wins", "SELECT id AS label FROM {{a}} GROUP BY label HAVING label>0 ORDER BY label", "SELECT `_source_1`.`order.id` AS `label` FROM `a` AS `_source_1` GROUP BY `native_label` HAVING (`_source_1`.`order.id` > 0) ORDER BY `_source_1`.`order.id` ASC"},
-		{"aggregate arguments use sources instead of output aliases", "SELECT SUM(id) AS id FROM {{a}} HAVING SUM(id)>1 AND id>0 ORDER BY SUM(id)", "SELECT SUM(`_source_1`.`order.id`) AS `id` FROM `a` AS `_source_1` HAVING ((SUM(`order.id`) > 1) AND (SUM(`_source_1`.`order.id`) > 0)) ORDER BY SUM(`order.id`) ASC"},
+		{"group binds the source and having binds the output alias", "SELECT id AS public_id FROM {{a}} GROUP BY label HAVING public_id>0 ORDER BY public_id", "SELECT `_source_1`.`order.id` AS `public_id` FROM `a` AS `_source_1` GROUP BY `native_label` HAVING (`_source_1`.`order.id` > 0) ORDER BY `_source_1`.`order.id` ASC"},
+		{"aggregate arguments and output aliases retain their bindings", "SELECT SUM(id) AS total FROM {{a}} HAVING SUM(id)>1 AND total>0 ORDER BY SUM(id)", "SELECT SUM(`_source_1`.`order.id`) AS `total` FROM `a` AS `_source_1` HAVING ((SUM(`order.id`) > 1) AND (SUM(`_source_1`.`order.id`) > 0)) ORDER BY SUM(`order.id`) ASC"},
 		{"group falls back to exact output alias", "SELECT id AS Mixed FROM {{a}} GROUP BY Mixed ORDER BY Mixed", "SELECT `_source_1`.`order.id` AS `Mixed` FROM `a` AS `_source_1` GROUP BY `_source_1`.`order.id` ORDER BY `_source_1`.`order.id` ASC"},
 		{"group and order positions use expanded star width", "SELECT * FROM {{a}} GROUP BY 2 ORDER BY 2", "SELECT `order.id` AS `id`, `native_label` AS `label` FROM `a` GROUP BY 2 ORDER BY 2 ASC"},
 		{"bound expression defaults remain parser names", "SELECT q.`id+1` FROM (SELECT id+1 FROM {{a}}) q", "SELECT `q`.`id+1` FROM (SELECT (`order.id` + 1) AS `id+1` FROM `a`) AS `q`"},
@@ -1093,7 +1216,6 @@ func TestBindColumns(t *testing.T) {
 			{"SELECT DISTINCT 0 AS zero FROM {{a}} ORDER BY zero", `SELECT DISTINCT CAST(0 AS BIGINT) AS "zero" FROM a ORDER BY 1 ASC NULLS FIRST`},
 			{"SELECT DISTINCT 1 AS one FROM {{a}} ORDER BY one", `SELECT DISTINCT CAST(1 AS BIGINT) AS "one" FROM a ORDER BY 1 ASC NULLS FIRST`},
 			{"SELECT DISTINCT id,1 AS one FROM {{a}} ORDER BY one DESC", `SELECT DISTINCT "order.id" AS "id", CAST(1 AS BIGINT) AS "one" FROM a ORDER BY 2 DESC NULLS LAST`},
-			{"SELECT DISTINCT 0 AS id FROM {{a}} ORDER BY id", `SELECT DISTINCT CAST(0 AS BIGINT) AS "id" FROM a ORDER BY 1 ASC NULLS FIRST`},
 			{"SELECT DISTINCT 0 AS n,1 AS N FROM {{a}} ORDER BY N,n", `SELECT DISTINCT CAST(0 AS BIGINT) AS "n", CAST(1 AS BIGINT) AS "N" FROM a ORDER BY 2 ASC NULLS FIRST, 1 ASC NULLS FIRST`},
 			{"SELECT DISTINCT id,'x' AS k FROM {{a}} ORDER BY k", `SELECT DISTINCT "order.id" AS "id", 'x' AS "k" FROM a ORDER BY 2 ASC NULLS FIRST`},
 			{"SELECT DISTINCT NULL AS k FROM {{a}} ORDER BY k", `SELECT DISTINCT NULL AS "k" FROM a ORDER BY 1 ASC NULLS FIRST`},
@@ -1236,15 +1358,17 @@ func TestBindColumns(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "SELECT `a`.`id` AS `first`, `b`.`id` AS `second` FROM `a` AS `a` CROSS JOIN `b` AS `b` WHERE (`a`.`id` = `b`.`id`)", text)
 	})
-	t.Run("swapped output aliases keep source meaning with or without metadata names", func(t *testing.T) {
+	t.Run("swapped generated output aliases keep source meaning with or without metadata names", func(t *testing.T) {
 		for _, sourceName := range []string{"", "a"} {
 			t.Run(sourceName, func(t *testing.T) {
 				resources := columnTestResources()
 				resources["a"].SchemaDefinition = []*interfaces.Property{{Name: "id"}, {Name: "label"}}
-				query, err := compiler.ParseSQL("SELECT id AS label,label AS id FROM {{a}} ORDER BY label")
-				require.NoError(t, err)
+				query := sb.Select(
+					&sb.Alias{Expr: &sb.Column{Name: "id"}, Name: "label"},
+					&sb.Alias{Expr: &sb.Column{Name: "label"}, Name: "id"},
+				).From(&sb.Table{ResourceID: "a", SourceName: sourceName}).
+					OrderBy(sb.Order{Expr: &sb.Column{Name: "label"}})
 				bindTestTableNames(query)
-				query.FromPart.(*sb.Table).SourceName = sourceName
 				require.NoError(t, BindColumns(query, resources))
 				text, _, err := mariadb.ToSql(query)
 				require.NoError(t, err)

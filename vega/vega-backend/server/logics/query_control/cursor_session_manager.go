@@ -325,7 +325,7 @@ func (m *CursorSessionManager) lockActiveSession(session *interfaces.CursorSessi
 
 // Release unlocks a cursor after the current request finishes.
 func (m *CursorSessionManager) Release(session *interfaces.CursorSession) {
-	if !hasBoundResourceDataSource(session) {
+	if !canInvalidateResourceDataSnapshot(session) {
 		session.Unlock()
 		return
 	}
@@ -339,14 +339,22 @@ func (m *CursorSessionManager) Release(session *interfaces.CursorSession) {
 	}
 }
 
-func (m *CursorSessionManager) invalidateBoundResourceDataCursor(owner interfaces.AccountInfo, resourceID, cursor string) {
+func (m *CursorSessionManager) invalidateBoundResourceDataCursor(owner interfaces.AccountInfo, resourceID, cursor string,
+	captured *interfaces.CursorSession) {
 	if owner.ID == "" {
 		return
 	}
 	m.mu.Lock()
+	if captured != nil {
+		cursor = captured.ID
+	}
 	session := m.sessions[cursor]
 	if session == nil || session.Owner != owner ||
-		!matchesResourceDataResource(session, resourceID) || !hasBoundResourceDataSource(session) {
+		!matchesResourceDataResource(session, resourceID) || !canInvalidateResourceDataSnapshot(session) {
+		m.mu.Unlock()
+		return
+	}
+	if captured != nil && session != captured {
 		m.mu.Unlock()
 		return
 	}

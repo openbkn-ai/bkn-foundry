@@ -963,7 +963,7 @@ func TestDiscoverTaskWorkerCountLogicalView(t *testing.T) {
 			if scenario == "exact zero" {
 				count = 0
 			}
-			lvs.EXPECT().QueryWithPaging(gomock.Any(), view, gomock.Any()).DoAndReturn(func(queryCtx context.Context, got *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+			lvs.EXPECT().QueryWithPaging(gomock.Any(), view, gomock.Any(), nil).DoAndReturn(func(queryCtx context.Context, got *interfaces.Resource, params *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				require.Same(t, view, got)
 				require.Equal(t, view.LogicalViewDefinition, got.LogicalViewDefinition, "the view service must receive the complete fixed filter")
 				require.True(t, params.NeedTotal)

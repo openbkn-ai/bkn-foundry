@@ -31,7 +31,92 @@ func ValidateResourceDataRequest(ctx context.Context,
 	if err := validateResourceDataQueryGroupByFields(ctx, params, res.SchemaDefinition); err != nil {
 		return err
 	}
-	return validateCalendarGroupByFields(ctx, params.GroupBy, res.SchemaDefinition)
+	if err := validateCalendarGroupByFields(ctx, params.GroupBy, res.SchemaDefinition); err != nil {
+		return err
+	}
+	prepared, err := prepareResourceDataFields(res, params)
+	if err != nil {
+		return mapResourceDataQueryError(ctx, err)
+	}
+	params.OutputFields = prepared.OutputFields
+	return nil
+}
+
+// prepareResourceDataFields applies the Other-column policy to new table and logical-view queries.
+// Cursor continuations use the projection already selected for the first page.
+func prepareResourceDataFields(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryParams, error) {
+	if params.Paging.Cursor != "" {
+		return params, nil
+	}
+	otherFields := resourceOtherFields(res)
+	if len(otherFields) == 0 {
+		return params, nil
+	}
+
+	if !isAggregateQuery(params) {
+		for _, name := range params.OutputFields {
+			if otherFields[name] != nil {
+				return nil, interfaces.NewOutputFieldError(interfaces.OutputFieldUnsupported, name)
+			}
+		}
+	}
+	if params.Aggregation != nil && otherFields[params.Aggregation.Property] != nil {
+		return nil, interfaces.NewConditionBuildError("field %q cannot be used in aggregation because its type is other", params.Aggregation.Property)
+	}
+	for _, group := range params.GroupBy {
+		if group != nil && otherFields[group.Property] != nil {
+			return nil, interfaces.NewConditionBuildError("field %q cannot be grouped because its type is other", group.Property)
+		}
+	}
+	aggregateOutput := params.AggregateOutputAlias()
+	for _, sort := range params.Sort {
+		if sort == nil || (aggregateOutput != "" && (sort.Field == aggregateOutput || sort.Field == "__value")) {
+			continue
+		}
+		if otherFields[sort.Field] != nil {
+			return nil, interfaces.NewConditionBuildError("field %q cannot be sorted because its type is other", sort.Field)
+		}
+	}
+	if err := validateResourceFilterFields(params, otherFields); err != nil {
+		return nil, err
+	}
+
+	if isAggregateQuery(params) || len(params.OutputFields) > 0 {
+		return params, nil
+	}
+	// An explicit column list prevents connectors and index readers from selecting all columns.
+	outputFields := make([]string, 0, len(res.SchemaDefinition)-len(otherFields))
+	for _, field := range res.SchemaDefinition {
+		if field.Name != "" && field.Type != interfaces.DataType_Other {
+			outputFields = append(outputFields, field.Name)
+		}
+	}
+	if len(outputFields) == 0 {
+		return nil, interfaces.NewOutputFieldError(interfaces.OutputFieldNoneQueryable, "")
+	}
+	prepared := *params
+	prepared.OutputFields = outputFields
+	return &prepared, nil
+}
+
+func validateResourceFilterFields(params *interfaces.ResourceDataQueryParams, fields map[string]*interfaces.Property) error {
+	if err := filter_condition.ValidateFilterFields(params.FixedFilterCondCfg, fields); err != nil {
+		return interfaces.NewStoredConditionBuildError(err)
+	}
+	return filter_condition.ValidateFilterFields(params.FilterCondCfg, fields)
+}
+
+func resourceOtherFields(res *interfaces.Resource) map[string]*interfaces.Property {
+	if res.Category != interfaces.ResourceCategoryTable && res.Category != interfaces.ResourceCategoryLogicalView {
+		return nil
+	}
+	otherFields := make(map[string]*interfaces.Property)
+	for _, field := range res.SchemaDefinition {
+		if field.Name != "" && field.Type == interfaces.DataType_Other {
+			otherFields[field.Name] = field
+		}
+	}
+	return otherFields
 }
 
 // Parameter verification for resource data query

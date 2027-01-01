@@ -65,14 +65,17 @@ func TestWithUnqueryableSourceFieldsLeavesTheQuerySchemaAlone(t *testing.T) {
 	source := []*interfaces.Property{
 		{Name: "title", Type: interfaces.DataType_String},
 		{Name: "claim_value", Type: interfaces.DataType_Json},
+		{Name: "embedding", Type: interfaces.DataType_Other, Filterable: new(false)},
 	}
 
-	checked := withUnqueryableSourceFields(fields, source)
+	checked := WithUnqueryableSourceFields(fields, source)
 
 	assert.Len(t, fields, 1)
 	assert.Same(t, title, checked["title"])
 	require.NotNil(t, checked["claim_value"])
 	assert.False(t, checked["claim_value"].EffectiveFilterable())
-	same := withUnqueryableSourceFields(fields, source[:1])
+	require.NotNil(t, checked["embedding"])
+	assert.False(t, checked["embedding"].EffectiveFilterable())
+	same := WithUnqueryableSourceFields(fields, source[:1])
 	assert.Len(t, same, 1)
 }

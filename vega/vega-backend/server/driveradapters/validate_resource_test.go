@@ -33,7 +33,7 @@ func (*validatingViewService) Prepare(context.Context, *interfaces.CreateResourc
 	return nil, errors.New("preparation is not expected")
 }
 
-func (*validatingViewService) QueryWithPaging(context.Context, *interfaces.Resource, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+func (*validatingViewService) QueryWithPaging(context.Context, *interfaces.Resource, *interfaces.ResourceDataQueryParams, *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 	return nil, errors.New("query is not expected")
 }
 

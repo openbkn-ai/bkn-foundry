@@ -48,11 +48,23 @@ func ExecuteInitialResourceDataCursor(ctx context.Context, resource *interfaces.
 // IsStructuredResourceCursor 只检查注册时已固定的游标类型。视图 SQL 和索引
 // 使用不同的执行器，具体续页仍由对应执行器检查归属、租期和资源版本。
 func IsStructuredResourceCursor(ctx context.Context, resourceID, cursor string) bool {
+	return LookupStructuredResourceCursor(ctx, resourceID, cursor) != nil
+}
+
+// LookupStructuredResourceCursor 查找用于选择续页通道和撤销的会话。
+// 调用方不持有读页锁，不应访问可变状态。
+func LookupStructuredResourceCursor(ctx context.Context, resourceID, cursor string) *interfaces.CursorSession {
+	if cursor == "" {
+		return nil
+	}
 	m := sharedCursorSessions
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	session := m.sessions[cursor]
-	return session != nil && session.Owner == cursorOwner(ctx) && session.QueryParams != nil && matchesResourceDataResource(session, resourceID)
+	if session == nil || session.Owner != cursorOwner(ctx) || session.QueryParams == nil || !matchesResourceDataResource(session, resourceID) {
+		return nil
+	}
+	return session
 }
 
 // InvalidateBoundResourceDataCursor 在续页执行前发生不可恢复的依赖错误时释放已绑定的来源快照。
@@ -61,7 +73,16 @@ func InvalidateBoundResourceDataCursor(ctx context.Context, resourceID, cursor s
 	if cursor == "" || !sourceCursorInvalidationError(cause) {
 		return
 	}
-	sharedCursorSessions.invalidateBoundResourceDataCursor(cursorOwner(ctx), resourceID, cursor)
+	sharedCursorSessions.invalidateBoundResourceDataCursor(cursorOwner(ctx), resourceID, cursor, nil)
+}
+
+// InvalidateBoundResourceDataSession 在依赖复核失败时撤销已捕获的会话，
+// 即使复核期间并发续页已经换发了游标。
+func InvalidateBoundResourceDataSession(ctx context.Context, resourceID string, session *interfaces.CursorSession, cause error) {
+	if session == nil || !sourceCursorInvalidationError(cause) {
+		return
+	}
+	sharedCursorSessions.invalidateBoundResourceDataCursor(cursorOwner(ctx), resourceID, "", session)
 }
 
 // ExecuteResourceDataCursorContinuation 校验资源和来源绑定后读取下一页。
@@ -131,6 +152,18 @@ func matchesResourceDataResource(session *interfaces.CursorSession, resourceID s
 func hasBoundResourceDataSource(session *interfaces.CursorSession) bool {
 	return session.EntryPoint == interfaces.CursorEntryPointResourceData && session.QueryParams != nil &&
 		len(session.RequestedResourceIDs) == 1 && len(session.ResourceStates) > 1
+}
+
+// 自有索引的逻辑视图不单独记录物理来源，但定义失效时仍需关闭已绑定的索引快照。
+func canInvalidateResourceDataSnapshot(session *interfaces.CursorSession) bool {
+	if hasBoundResourceDataSource(session) {
+		return true
+	}
+	if session.EntryPoint != interfaces.CursorEntryPointResourceData || session.QueryParams == nil ||
+		len(session.RequestedResourceIDs) != 1 || session.ReadIndexName == "" {
+		return false
+	}
+	return session.ResourceStates[session.RequestedResourceIDs[0]].Category == interfaces.ResourceCategoryLogicalView
 }
 
 // InvalidateSourceCursor 权限或来源变化终止结果集，读取前的临时服务错误允许重试。

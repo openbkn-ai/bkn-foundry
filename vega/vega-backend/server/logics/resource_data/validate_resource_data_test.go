@@ -21,6 +21,76 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
 
+func TestValidateResourceFilterFields(t *testing.T) {
+	fields := map[string]*interfaces.Property{
+		"tenant": {Name: "tenant", Type: interfaces.DataType_String, Filterable: new(false)},
+		"title":  {Name: "title", Type: interfaces.DataType_String, Filterable: new(false)},
+	}
+	params := &interfaces.ResourceDataQueryParams{
+		FixedFilterCondCfg: &interfaces.FilterCondCfg{
+			Operation: filter_condition.OperationOr,
+			SubConds: []*interfaces.FilterCondCfg{
+				{Field: "tenant", Operation: filter_condition.OperationEqual, Value: "team"},
+			},
+		},
+		FilterCondCfg: &interfaces.FilterCondCfg{Field: "title", Operation: filter_condition.OperationMatch, Value: "hello"},
+	}
+
+	var stored *interfaces.StoredConditionBuildError
+	require.ErrorAs(t, validateResourceFilterFields(params, fields), &stored)
+	require.ErrorContains(t, stored.Cause, `field "tenant" is not filterable`)
+
+	fields["tenant"].Filterable = new(true)
+	err := validateResourceFilterFields(params, fields)
+	require.ErrorContains(t, err, `field "title" is not filterable`)
+	require.NotErrorAs(t, err, &stored)
+}
+
+func TestValidateResourceDataRequestWithOnlyOtherFields(t *testing.T) {
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryTable,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "__value", Type: interfaces.DataType_Other},
+		},
+	}
+
+	t.Run("default projection has no queryable fields", func(t *testing.T) {
+		params := &interfaces.ResourceDataQueryParams{}
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, ValidateResourceDataRequest(t.Context(), params, resource), &failure)
+		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
+		assert.Equal(t, verrors.VegaBackend_Query_NoQueryableFields, failure.ErrorCode)
+	})
+
+	t.Run("count rows does not need a queryable field", func(t *testing.T) {
+		params := &interfaces.ResourceDataQueryParams{
+			Aggregation: &interfaces.Aggregation{Property: "*", Aggr: "count"},
+		}
+		require.NoError(t, ValidateResourceDataRequest(t.Context(), params, resource))
+		assert.Empty(t, params.OutputFields)
+	})
+
+	t.Run("aggregate sort resolves __value to the custom result alias", func(t *testing.T) {
+		params := &interfaces.ResourceDataQueryParams{
+			Aggregation: &interfaces.Aggregation{Property: "*", Aggr: "count", Alias: "row_count"},
+			Sort:        []*interfaces.SortField{{Field: "__value", Direction: interfaces.ASC_DIRECTION}},
+		}
+		require.NoError(t, ValidateResourceDataRequest(t.Context(), params, resource))
+		assert.Equal(t, "__value", params.Sort[0].Field)
+	})
+
+	t.Run("detail sort rejects the other field named __value", func(t *testing.T) {
+		params := &interfaces.ResourceDataQueryParams{
+			Sort: []*interfaces.SortField{{Field: "__value", Direction: interfaces.ASC_DIRECTION}},
+		}
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, ValidateResourceDataRequest(t.Context(), params, resource), &failure)
+		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
+		assert.Equal(t, verrors.VegaBackend_Query_InvalidParameter, failure.ErrorCode)
+		assert.Contains(t, failure.ErrorDetails, `field "__value" cannot be sorted`)
+	})
+}
+
 func TestValidateResourceDataRequestCalendarGroupFields(t *testing.T) {
 	for _, category := range []string{interfaces.ResourceCategoryDataset, interfaces.ResourceCategoryIndex, interfaces.ResourceCategoryTable} {
 		for _, tc := range []struct {

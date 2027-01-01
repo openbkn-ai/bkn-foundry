@@ -291,6 +291,7 @@ const (
 	OutputFieldUnknown       OutputFieldErrorReason = "unknown_output_field"
 	OutputFieldUnsupported   OutputFieldErrorReason = "unsupported_output_field"
 	OutputFieldNoneQueryable OutputFieldErrorReason = "no_queryable_fields"
+	OutputFieldAliasConflict OutputFieldErrorReason = "source_alias_conflict"
 )
 
 // OutputFieldError contains only public field names, never source SQL or driver errors.
@@ -310,6 +311,8 @@ func (e *OutputFieldError) Error() string {
 		return fmt.Sprintf("unknown output field %q", e.Field)
 	case OutputFieldUnsupported:
 		return fmt.Sprintf("output field %q is not supported by this query channel", e.Field)
+	case OutputFieldAliasConflict:
+		return fmt.Sprintf("output alias %q conflicts with a source column", e.Field)
 	default:
 		return "resource schema has no queryable fields"
 	}

@@ -1008,19 +1008,19 @@ func TestLocalIndexManagerSchemaForQuery(t *testing.T) {
 			cfg := &interfaces.FilterCondCfg{Operation: operation, Value: "hello", RemainCfg: map[string]any{"fields": []any{"body"}}}
 			_, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 			require.NoError(t, err)
-			require.Error(t, filter_condition.ValidateFilterable(cfg, map[string]*interfaces.Property{"body": source}))
+			require.Error(t, filter_condition.ValidateFilterFields(cfg, map[string]*interfaces.Property{"body": source}))
 		}
 		vector := &interfaces.FilterCondCfg{Field: "body", Operation: "knn_vector", Value: "hello",
 			SubConds: []*interfaces.FilterCondCfg{{Field: "body", Operation: "eq", Value: "secret"}}}
-		require.NoError(t, filter_condition.ValidateFilterable(vector, fields))
+		require.NoError(t, filter_condition.ValidateFilterFields(vector, fields))
 		_, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{Field: "body", Operation: "eq", Value: "x"}, fields)
 		require.NoError(t, err)
 		rangeCondition := &interfaces.FilterCondCfg{Field: "amount", Operation: "range", Value: []any{1, 10}}
 		_, err = filter_condition.NewFilterCondition(t.Context(), rangeCondition, fields)
 		require.NoError(t, err)
-		require.ErrorContains(t, filter_condition.ValidateFilterable(rangeCondition, map[string]*interfaces.Property{"amount": amount}), "not filterable")
+		require.ErrorContains(t, filter_condition.ValidateFilterFields(rangeCondition, map[string]*interfaces.Property{"amount": amount}), "not filterable")
 		assert.False(t, *amount.Filterable)
-		require.ErrorContains(t, filter_condition.ValidateFilterable(vector, map[string]*interfaces.Property{"body": source}), "not filterable")
+		require.ErrorContains(t, filter_condition.ValidateFilterFields(vector, map[string]*interfaces.Property{"body": source}), "not filterable")
 	})
 	t.Run("LIM 不因源字段显式开启而开放不支持的本地类型", func(t *testing.T) {
 		for _, kind := range []string{interfaces.DataType_Point, interfaces.DataType_Shape, interfaces.DataType_Ip, "future"} {
@@ -1030,7 +1030,7 @@ func TestLocalIndexManagerSchemaForQuery(t *testing.T) {
 			require.Len(t, projected, 1)
 			assert.False(t, *projected[0].Filterable)
 			assert.True(t, *source.Filterable)
-			err := filter_condition.ValidateFilterable(&interfaces.FilterCondCfg{Field: source.Name, Operation: "eq", Value: "x"}, map[string]*interfaces.Property{source.Name: projected[0]})
+			err := filter_condition.ValidateFilterFields(&interfaces.FilterCondCfg{Field: source.Name, Operation: "eq", Value: "x"}, map[string]*interfaces.Property{source.Name: projected[0]})
 			require.ErrorContains(t, err, "not filterable")
 		}
 	})

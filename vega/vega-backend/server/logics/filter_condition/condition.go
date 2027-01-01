@@ -26,25 +26,25 @@ var (
 	ErrUnsupportedOperation = errors.New("unsupported operation")
 )
 
-// ValidateFilterable 在转换或模型调用前检查显式引用字段的过滤开关。
-// 全文通配字段不展开校验，字段缺失和条件格式仍由已有构造器处理。
-func ValidateFilterable(cfg *interfaces.FilterCondCfg, fields map[string]*interfaces.Property) error {
+// ValidateFilterFields 检查显式引用的字段能否用于当前过滤算子。
+// 全文通配、缺失字段和条件格式沿用构造器的处理。
+func ValidateFilterFields(cfg *interfaces.FilterCondCfg, fields map[string]*interfaces.Property) error {
 	if cfg == nil {
 		return nil
 	}
-	if err := validateFilterableFields(cfg, fields); err != nil {
+	if err := validateFilterNodeFields(cfg, fields); err != nil {
 		return err
 	}
 	for _, child := range cfg.SubConds {
-		if err := ValidateFilterable(child, fields); err != nil {
+		if err := ValidateFilterFields(child, fields); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateFilterableFields(cfg *interfaces.FilterCondCfg, fields map[string]*interfaces.Property) error {
-	// 全文通配字段沿用 OpenSearch 的字段解析，显式字段仍检查过滤开关。
+func validateFilterNodeFields(cfg *interfaces.FilterCondCfg, fields map[string]*interfaces.Property) error {
+	// 全文通配字段沿用查询引擎的字段展开规则。
 	switch cfg.Operation {
 	case OperationMatch, OperationMatchPhrase, OperationMultiMatch:
 		if names, ok := cfg.RemainCfg["fields"].([]any); ok {
@@ -53,29 +53,29 @@ func validateFilterableFields(cfg *interfaces.FilterCondCfg, fields map[string]*
 			}
 			for _, item := range names {
 				name, _ := item.(string)
-				if err := checkFilterableField(name, cfg.Operation, fields); err != nil {
+				if err := checkFilterField(name, cfg.Operation, fields); err != nil {
 					return err
 				}
 			}
 		} else if cfg.Field != interfaces.AllField {
-			if err := checkFilterableField(cfg.Field, cfg.Operation, fields); err != nil {
+			if err := checkFilterField(cfg.Field, cfg.Operation, fields); err != nil {
 				return err
 			}
 		}
 	default:
-		if err := checkFilterableField(cfg.Field, cfg.Operation, fields); err != nil {
+		if err := checkFilterField(cfg.Field, cfg.Operation, fields); err != nil {
 			return err
 		}
 	}
 	if cfg.ValueFrom == interfaces.ValueFrom_Field {
 		if name, ok := cfg.Value.(string); ok {
-			return checkFilterableField(name, cfg.Operation, fields)
+			return checkFilterField(name, cfg.Operation, fields)
 		}
 	}
 	return nil
 }
 
-func checkFilterableField(name, operation string, fields map[string]*interfaces.Property) error {
+func checkFilterField(name, operation string, fields map[string]*interfaces.Property) error {
 	field := FilterFieldForOperation(name, operation, fields)
 	if field == nil {
 		return nil
@@ -235,7 +235,7 @@ func NewFilterCondition(ctx context.Context, cfg *interfaces.FilterCondCfg,
 		return nil, nil //nolint:nilnil // Nil result represents an expected absence condition.
 	}
 
-	if err := validateFilterableFields(cfg, fieldsMap); err != nil {
+	if err := validateFilterNodeFields(cfg, fieldsMap); err != nil {
 		return nil, err
 	}
 

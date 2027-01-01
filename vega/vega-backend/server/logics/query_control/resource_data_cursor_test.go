@@ -142,6 +142,7 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 	ctx := cursorTestContext(t.Context(), owner.ID)
 	view := &interfaces.Resource{
 		EntityMetadata: interfaces.EntityMetadata{ID: "view"}, Category: interfaces.ResourceCategoryLogicalView,
+		LocalIndexName: "view-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 	}
 	for _, tc := range []struct {
 		name       string
@@ -149,6 +150,7 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 		resourceID string
 		status     int
 		unbound    bool
+		ownIndex   bool
 		noReader   bool
 		wantClosed bool
 	}{
@@ -159,6 +161,7 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 		{name: "wrong resource", ctx: ctx, resourceID: "other-view", status: http.StatusNotFound},
 		{name: "transient failure", ctx: ctx, resourceID: view.ID, status: http.StatusServiceUnavailable},
 		{name: "direct cursor", ctx: ctx, resourceID: view.ID, status: http.StatusConflict, unbound: true},
+		{name: "view's own index", ctx: ctx, resourceID: view.ID, status: http.StatusConflict, unbound: true, ownIndex: true, wantClosed: true},
 		{name: "without retained session", ctx: ctx, resourceID: view.ID, status: http.StatusConflict, noReader: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,7 +180,11 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 					closed = true
 					return nil
 				})
-				session.ReadSession = stream
+				if tc.ownIndex {
+					BindResourceDataIndexRead(session, stream, nil, &interfaces.Catalog{}, view.LocalIndexName, view.LocalIndexStatus)
+				} else {
+					session.ReadSession = stream
+				}
 			}
 			session.Unlock()
 			t.Cleanup(func() { manager.Remove(session.ID) })
@@ -194,17 +201,24 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 		permissionDenied bool
 		indexReplaced    bool
 		hasMore          bool
+		ownIndex         bool
 	}{
 		{name: "permission denied on intermediate page", permissionDenied: true, hasMore: true},
 		{name: "permission denied on final page", permissionDenied: true},
 		{name: "source revision changed on intermediate page", hasMore: true},
 		{name: "source revision changed on final page"},
 		{name: "opened dataset index replaced during a read", indexReplaced: true, hasMore: true},
+		{name: "view's own index invalidated during a read", permissionDenied: true, hasMore: true, ownIndex: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := &interfaces.Resource{
 				EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, Category: interfaces.ResourceCategoryDataset,
 				LocalIndexName: "dataset-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
+			}
+			indexedResource := source
+			if tc.ownIndex {
+				indexedResource = view
+				source = nil
 			}
 			ctrl := gomock.NewController(t)
 			stream := vmock.NewMockQueryPageSession(ctrl)
@@ -238,7 +252,7 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 			)
 			execute := testutil.ResourceDataPageRunnerFunc(func(ctx context.Context, _ *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				if session.ReadSession == nil {
-					BindResourceDataIndexRead(session, stream, nil, &interfaces.Catalog{}, source.LocalIndexName, source.LocalIndexStatus)
+					BindResourceDataIndexRead(session, stream, nil, &interfaces.Catalog{}, indexedResource.LocalIndexName, indexedResource.LocalIndexStatus)
 				}
 				return ReadResourceCursorPage(ctx, session)
 			})
@@ -258,22 +272,82 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 		})
 	}
 
-	t.Run("releasing a cursor without reading still closes its invalidated snapshot", func(t *testing.T) {
-		source := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}}
-		session, err := manager.createResourceData(owner, view, source,
-			&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}})
-		require.NoError(t, err)
-		cursor := session.ID
-		acquired, err := sharedCursorSessions.Acquire(ctx, cursor)
-		require.NoError(t, err)
-		stream := vmock.NewMockQueryPageSession(gomock.NewController(t))
-		stream.EXPECT().Close().Return(nil)
-		acquired.ReadSession = stream
-		InvalidateBoundResourceDataCursor(ctx, view.ID, cursor, &httperrors.HTTPError{HTTPCode: http.StatusConflict})
-		manager.Release(acquired)
-		assert.False(t, IsStructuredResourceCursor(ctx, view.ID, cursor))
-		assert.Zero(t, manager.accountSessionCounts[owner])
+	for _, tc := range []struct {
+		name   string
+		source *interfaces.Resource
+	}{
+		{name: "separate data source", source: &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}}},
+		{name: "view's own index"},
+	} {
+		t.Run("releasing an invalidated snapshot without reading: "+tc.name, func(t *testing.T) {
+			session, err := manager.createResourceData(owner, view, tc.source,
+				&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}})
+			require.NoError(t, err)
+			cursor := session.ID
+			t.Cleanup(func() { manager.Remove(cursor) })
+			acquired, err := sharedCursorSessions.Acquire(ctx, cursor)
+			require.NoError(t, err)
+			stream := vmock.NewMockQueryPageSession(gomock.NewController(t))
+			stream.EXPECT().Close().Return(nil)
+			if tc.source == nil {
+				BindResourceDataIndexRead(acquired, stream, nil, &interfaces.Catalog{}, view.LocalIndexName, view.LocalIndexStatus)
+			} else {
+				acquired.ReadSession = stream
+			}
+			InvalidateBoundResourceDataCursor(ctx, view.ID, cursor, &httperrors.HTTPError{HTTPCode: http.StatusConflict})
+			manager.Release(acquired)
+			assert.False(t, IsStructuredResourceCursor(ctx, view.ID, cursor))
+			assert.Zero(t, manager.accountSessionCounts[owner])
+		})
+	}
+}
+
+func TestInvalidateBoundResourceDataSessionAfterRotation(t *testing.T) {
+	previousManager := sharedCursorSessions
+	sharedCursorSessions = NewCursorSessionManager(10, 9)
+	t.Cleanup(func() { sharedCursorSessions = previousManager })
+
+	ctx := cursorTestContext(t.Context(), "owner")
+	view := &interfaces.Resource{
+		EntityMetadata: interfaces.EntityMetadata{ID: "view"}, Category: interfaces.ResourceCategoryLogicalView,
+		LocalIndexName: "view-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
+	}
+	stream := vmock.NewMockQueryPageSession(gomock.NewController(t))
+	stream.EXPECT().ReadPage(ctx, 1).Return(&interfaces.QueryPage{
+		Entries: []map[string]any{{"id": 1}}, HasMore: true,
+	}, nil).Times(2)
+	stream.EXPECT().Close().Return(nil)
+	runner := testutil.ResourceDataPageRunnerFunc(func(ctx context.Context, _ *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+		if session.ReadSession == nil {
+			BindResourceDataIndexRead(session, stream, nil, &interfaces.Catalog{}, view.LocalIndexName, view.LocalIndexStatus)
+		}
+		return ReadResourceCursorPage(ctx, session)
 	})
+	params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}}
+	first, err := ExecuteInitialResourceDataCursor(ctx, view, nil, interfaces.ResourceCategoryIndex, params, runner)
+	require.NoError(t, err)
+	require.NotNil(t, first.Paging.NextCursor)
+	firstToken := *first.Paging.NextCursor
+	captured := LookupStructuredResourceCursor(ctx, view.ID, firstToken)
+	require.NotNil(t, captured)
+
+	second, err := ExecuteResourceDataCursorContinuation(ctx, view, nil, firstToken, runner)
+	require.NoError(t, err)
+	require.NotNil(t, second.Paging.NextCursor)
+	secondToken := *second.Paging.NextCursor
+	t.Cleanup(func() { sharedCursorSessions.Remove(secondToken) })
+	assert.Nil(t, LookupStructuredResourceCursor(ctx, view.ID, firstToken))
+	require.Same(t, captured, LookupStructuredResourceCursor(ctx, view.ID, secondToken))
+
+	cause := &httperrors.HTTPError{HTTPCode: http.StatusConflict}
+	InvalidateBoundResourceDataSession(cursorTestContext(t.Context(), "other"), view.ID, captured, cause)
+	InvalidateBoundResourceDataSession(ctx, "other-view", captured, cause)
+	InvalidateBoundResourceDataSession(ctx, view.ID, captured, &httperrors.HTTPError{HTTPCode: http.StatusServiceUnavailable})
+	require.True(t, IsStructuredResourceCursor(ctx, view.ID, secondToken))
+
+	InvalidateBoundResourceDataSession(ctx, view.ID, captured, cause)
+	assert.False(t, IsStructuredResourceCursor(ctx, view.ID, secondToken))
+	assert.Zero(t, sharedCursorSessions.ActiveCount())
 }
 
 func TestExecuteResourceDataCursorContinuation(t *testing.T) {
