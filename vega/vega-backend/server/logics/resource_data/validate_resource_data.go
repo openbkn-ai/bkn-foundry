@@ -113,7 +113,11 @@ func resourceOtherFields(res *interfaces.Resource) map[string]*interfaces.Proper
 	otherFields := make(map[string]*interfaces.Property)
 	for _, field := range res.SchemaDefinition {
 		if field.Name != "" && field.Type == interfaces.DataType_Other {
-			otherFields[field.Name] = field
+			otherFields[field.Name] = &interfaces.Property{
+				Name:       field.Name,
+				Type:       field.Type,
+				Filterable: new(false),
+			}
 		}
 	}
 	return otherFields

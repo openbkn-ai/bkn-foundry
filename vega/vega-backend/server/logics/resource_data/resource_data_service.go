@@ -149,11 +149,7 @@ func (rds *resourceDataService) QuerySourcePage(ctx context.Context, res *interf
 	}
 	params, err := prepareResourceDataFields(res, params)
 	if err != nil {
-		var stored *interfaces.StoredConditionBuildError
-		if errors.As(err, &stored) {
-			return nil, err
-		}
-		return nil, mapResourceDataQueryError(ctx, err)
+		return nil, mapResourceDataFieldPreparationError(ctx, err)
 	}
 	readsFromSource := resourceQuerySource(res, params) == interfaces.ResourceQueryFromSource
 	if readsFromSource {
@@ -686,7 +682,7 @@ func (rds *resourceDataService) QueryWithPaging(ctx context.Context, res *interf
 	}
 	params, err := prepareResourceDataFields(res, params)
 	if err != nil {
-		return nil, mapResourceDataQueryError(ctx, err)
+		return nil, mapResourceDataFieldPreparationError(ctx, err)
 	}
 	return rds.executeQueryWithPaging(ctx, res, params, session)
 }
@@ -721,6 +717,14 @@ func mapResourceDataQueryError(ctx context.Context, err error) error {
 	}
 	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
 		WithErrorDetails("query execution failed")
+}
+
+func mapResourceDataFieldPreparationError(ctx context.Context, err error) error {
+	var stored *interfaces.StoredConditionBuildError
+	if errors.As(err, &stored) {
+		return err
+	}
+	return mapResourceDataQueryError(ctx, err)
 }
 
 // NormalizeSQLJSONValues 原地归一化 SQL 结果中 JSON 列的顶层 null，保留其他 JSON 文本。
@@ -848,7 +852,7 @@ func (rds *resourceDataService) QueryLocalIndexWithPaging(ctx context.Context, r
 	}
 	params, err := prepareResourceDataFields(res, params)
 	if err != nil {
-		return nil, mapResourceDataQueryError(ctx, err)
+		return nil, mapResourceDataFieldPreparationError(ctx, err)
 	}
 	return rds.queryResourcePages(ctx, res, params, interfaces.ResourceCategoryIndex)
 }

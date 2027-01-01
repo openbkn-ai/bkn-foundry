@@ -91,6 +91,30 @@ func TestValidateResourceDataRequestWithOnlyOtherFields(t *testing.T) {
 	})
 }
 
+func TestValidateResourceDataRequestRejectsExplicitlyFilterableOtherField(t *testing.T) {
+	for _, category := range []string{interfaces.ResourceCategoryTable, interfaces.ResourceCategoryLogicalView} {
+		t.Run(category, func(t *testing.T) {
+			other := &interfaces.Property{Name: "opaque", Type: interfaces.DataType_Other, Filterable: new(true)}
+			resource := &interfaces.Resource{
+				Category: category,
+				SchemaDefinition: []*interfaces.Property{
+					{Name: "id", Type: interfaces.DataType_Integer},
+					other,
+				},
+			}
+			params := &interfaces.ResourceDataQueryParams{
+				FilterCondition: map[string]any{"field": "opaque", "operation": filter_condition.OperationEqual, "value": "x"},
+			}
+			var failure *httperrors.HTTPError
+			require.ErrorAs(t, ValidateResourceDataRequest(t.Context(), params, resource), &failure)
+			assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
+			assert.Equal(t, verrors.VegaBackend_Query_InvalidParameter, failure.ErrorCode)
+			assert.Contains(t, failure.ErrorDetails, `field "opaque" is not filterable`)
+			assert.True(t, other.EffectiveFilterable())
+		})
+	}
+}
+
 func TestValidateResourceDataRequestCalendarGroupFields(t *testing.T) {
 	for _, category := range []string{interfaces.ResourceCategoryDataset, interfaces.ResourceCategoryIndex, interfaces.ResourceCategoryTable} {
 		for _, tc := range []struct {

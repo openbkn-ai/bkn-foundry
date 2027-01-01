@@ -590,6 +590,47 @@ func TestQueryLocalIndexWithPagingRejectsOtherFields(t *testing.T) {
 	assert.Nil(t, result)
 }
 
+func TestResourceDataPagingPreservesStoredOtherFilterError(t *testing.T) {
+	view := &interfaces.Resource{
+		EntityMetadata:   interfaces.EntityMetadata{ID: "view"},
+		Category:         interfaces.ResourceCategoryLogicalView,
+		LogicalType:      "query",
+		LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
+		LocalIndexName:   "view-index",
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "id", Type: interfaces.DataType_Integer},
+			{Name: "opaque", Type: interfaces.DataType_Other, Filterable: new(false)},
+		},
+	}
+	params := &interfaces.ResourceDataQueryParams{
+		FixedFilterCondCfg: &interfaces.FilterCondCfg{Field: "opaque", Operation: filter_condition.OperationEqual, Value: "x"},
+	}
+	for _, tc := range []struct {
+		name       string
+		localIndex bool
+	}{
+		{name: "resource paging"},
+		{name: "local index paging", localIndex: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resources := mock_interfaces.NewMockResourceService(gomock.NewController(t))
+			service := &resourceDataService{rs: resources}
+			var result *interfaces.ResourceDataQueryResult
+			var err error
+			if tc.localIndex {
+				result, err = service.QueryLocalIndexWithPaging(t.Context(), view, params)
+			} else {
+				resources.EXPECT().CheckResourcePermission(t.Context(), view.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
+				result, err = service.QueryWithPaging(t.Context(), view, params)
+			}
+			assert.Nil(t, result)
+			var stored *interfaces.StoredConditionBuildError
+			require.ErrorAs(t, err, &stored)
+			assert.ErrorContains(t, stored.Cause, `field "opaque" is not filterable`)
+		})
+	}
+}
+
 func TestQuerySourcePageRejectsNonCalendarGroupFields(t *testing.T) {
 	for _, approximate := range []*bool{nil, new(false)} {
 		name := "grouping"
