@@ -524,6 +524,16 @@ func (s *queryAuthorizationService) AuthorizeSubgraphBySource(ctx context.Contex
 				}
 				objectTypes[pathObjectType.OTID] = objectType
 			}
+			// The exploration finds this object type, the caller does not name it. One that no data
+			// is bound to yet has no objects to read, so only the permission on it counts.
+			if !logics.HasDataSource(objectType.DataSource) {
+				resource, err := objectTypeResource(ctx, query.KNID, objectType)
+				if err != nil {
+					return err
+				}
+				pathResources[i] = append(pathResources[i], resource)
+				continue
+			}
 			dependencies, err := objectTypeResources(ctx, query.KNID, objectType)
 			if err != nil {
 				return err
@@ -805,13 +815,19 @@ func relationTypeResources(ctx context.Context, knID, relationTypeID string,
 	}
 
 	backing, exists, err := indirectBackingResource(relationType)
+	// A relation that no resource is bound to yet is the published model's state, not an
+	// authorization outage. There is nothing to read through it, and a read that names it
+	// says what is missing.
+	if errors.Is(err, errNoBackingResource) {
+		return resources, nil
+	}
 	if err != nil {
 		return nil, dependencyResolutionFailed(ctx, err)
 	}
 	if !exists {
 		return resources, nil
 	}
-	if backing.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE || strings.TrimSpace(backing.ID) == "" {
+	if backing.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE {
 		return nil, dependencyResolutionFailed(ctx,
 			fmt.Errorf("relation type %s has an incomplete backing data source", relationTypeID))
 	}
@@ -824,18 +840,20 @@ func relationTypeResources(ctx context.Context, knID, relationTypeID string,
 	return resources, nil
 }
 
+// errNoBackingResource reports an indirect relation that no resource is bound to yet.
+var errNoBackingResource = errors.New("indirect relation has no backing data source")
+
+// indirectBackingResource returns the resource an indirect relation goes through, and whether
+// the relation is an indirect one.
 func indirectBackingResource(relationType interfaces.RelationType) (interfaces.ResourceInfo, bool, error) {
+	var backing *interfaces.ResourceInfo
 	switch rules := relationType.MappingRules.(type) {
 	case *interfaces.InDirectMapping:
-		if rules == nil || rules.BackingDataSource == nil {
-			return interfaces.ResourceInfo{}, true, fmt.Errorf("indirect relation has no backing data source")
+		if rules != nil {
+			backing = rules.BackingDataSource
 		}
-		return *rules.BackingDataSource, true, nil
 	case interfaces.InDirectMapping:
-		if rules.BackingDataSource == nil {
-			return interfaces.ResourceInfo{}, true, fmt.Errorf("indirect relation has no backing data source")
-		}
-		return *rules.BackingDataSource, true, nil
+		backing = rules.BackingDataSource
 	case map[string]any:
 		if _, exists := rules["backing_data_source"]; !exists {
 			return interfaces.ResourceInfo{}, false, nil
@@ -848,13 +866,14 @@ func indirectBackingResource(relationType interfaces.RelationType) (interfaces.R
 		if err := jsoncodec.Unmarshal(data, &decoded); err != nil {
 			return interfaces.ResourceInfo{}, true, err
 		}
-		if decoded.BackingDataSource == nil {
-			return interfaces.ResourceInfo{}, true, fmt.Errorf("indirect relation has no backing data source")
-		}
-		return *decoded.BackingDataSource, true, nil
+		backing = decoded.BackingDataSource
 	default:
 		return interfaces.ResourceInfo{}, false, nil
 	}
+	if backing == nil || strings.TrimSpace(backing.ID) == "" {
+		return interfaces.ResourceInfo{}, true, errNoBackingResource
+	}
+	return *backing, true, nil
 }
 
 func allResourcesAllowed(allowed map[string]struct{}, resources []interfaces.PermissionResource) bool {

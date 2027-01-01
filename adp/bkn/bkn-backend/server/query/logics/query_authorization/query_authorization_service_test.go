@@ -1130,3 +1130,150 @@ func TestMetricFingerprintRejectsLiveProxyRevocation(t *testing.T) {
 		t.Fatal("revoked proxy received an authorization fingerprint")
 	}
 }
+
+// A relation through a resource may be saved before a resource is bound to it. That is the
+// model's state, not an authorization outage: the queries that find the relations themselves
+// keep the other relations instead of answering 503.
+func TestAuthorizeSubgraphKeepsGoingPastARelationWithoutABackingResource(t *testing.T) {
+	relation := func(id string, rules any) interfaces.RelationType {
+		return interfaces.RelationType{RTID: id, Type: interfaces.RELATION_TYPE_INDIRECT,
+			SourceObjectTypeID: "customer", TargetObjectTypeID: "order", MappingRules: rules}
+	}
+	for name, unbound := range map[string]any{
+		"no resource":       &interfaces.InDirectMapping{},
+		"empty resource id": &interfaces.InDirectMapping{BackingDataSource: resourceInfo("")},
+		"decoded as a map":  map[string]any{"backing_data_source": nil},
+	} {
+		newService := func(t *testing.T) (*queryAuthorizationService, *omock.MockOntologyManagerAccess) {
+			ctrl := gomock.NewController(t)
+			models := omock.NewMockOntologyManagerAccess(ctrl)
+			for _, id := range []string{"customer", "order"} {
+				models.EXPECT().GetObjectType(gomock.Any(), "kn-a", "main", id).Return(
+					publishedObjectType("kn-a", id, id+"-resource"), true, nil).AnyTimes()
+			}
+			permissions := omock.NewMockPermissionService(ctrl)
+			permissions.EXPECT().FilterQueryData(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, requested []interfaces.PermissionResource) ([]interfaces.PermissionResource, error) {
+					return requested, nil
+				})
+			return &queryAuthorizationService{models: models, permissions: permissions}, models
+		}
+		places := relation("places", &interfaces.InDirectMapping{BackingDataSource: resourceInfo("places-resource")})
+
+		t.Run("objects/"+name, func(t *testing.T) {
+			service, models := newService(t)
+			models.EXPECT().ListRelationTypes(gomock.Any(), "kn-a", "main", gomock.Any()).Return(
+				[]interfaces.RelationType{places, relation("planned", unbound)}, nil)
+			query := &interfaces.SubGraphQueryBaseOnObjects{KNID: "kn-a", Branch: "main",
+				Entries: []interfaces.InputObjectInstance{{ObjectTypeID: "customer"}, {ObjectTypeID: "order"}}}
+			if err := service.AuthorizeSubgraphByObjects(context.Background(), query); err != nil {
+				t.Fatalf("AuthorizeSubgraphByObjects() error = %v", err)
+			}
+			if _, ok := query.AuthorizedRelationTypeIDs["places"]; !ok {
+				t.Fatalf("AuthorizedRelationTypeIDs = %v, want places", query.AuthorizedRelationTypeIDs)
+			}
+		})
+		t.Run("source/"+name, func(t *testing.T) {
+			service, models := newService(t)
+			models.EXPECT().GetRelationTypePathsBaseOnSource(gomock.Any(), "kn-a", "main", gomock.Any()).Return(
+				[]interfaces.RelationTypePath{
+					publishedPath("customer", "customer-resource", "order", "order-resource", "places"),
+					publishedPath("customer", "customer-resource", "order", "order-resource", "planned"),
+				}, nil)
+			models.EXPECT().GetRelationType(gomock.Any(), "kn-a", "main", "places").Return(places, true, nil)
+			models.EXPECT().GetRelationType(gomock.Any(), "kn-a", "main", "planned").Return(
+				relation("planned", unbound), true, nil)
+			query := &interfaces.SubGraphQueryBaseOnSource{
+				KNID: "kn-a", Branch: "main", SourceObjecTypeId: "customer", Direction: "forward", PathLength: 1,
+			}
+			if err := service.AuthorizeSubgraphBySource(context.Background(), query); err != nil {
+				t.Fatalf("AuthorizeSubgraphBySource() error = %v", err)
+			}
+			if len(query.AuthorizedTypePaths) != 2 {
+				t.Fatalf("AuthorizedTypePaths = %d, want 2", len(query.AuthorizedTypePaths))
+			}
+		})
+	}
+}
+
+// A backing that is not a resource is a broken model, and still fails closed.
+func TestRelationTypeResourcesRefusesANonResourceBacking(t *testing.T) {
+	_, err := relationTypeResources(context.Background(), "kn-a", "places", interfaces.RelationType{
+		RTID: "places", Type: interfaces.RELATION_TYPE_INDIRECT,
+		MappingRules: &interfaces.InDirectMapping{BackingDataSource: &interfaces.ResourceInfo{Type: "tool", ID: "some-tool"}},
+	})
+	assertQueryAuthHTTPStatus(t, err, http.StatusServiceUnavailable)
+}
+
+// An object type may be saved before data is bound to it. An exploration that finds one on its way
+// keeps its paths, still asks for the permission on it, and leaves the source object type and the
+// object types a caller names to the 400 that says what is missing.
+func TestAuthorizeSubgraphBySourceKeepsPathsToAnObjectTypeWithoutData(t *testing.T) {
+	for name, denied := range map[string]string{"granted": "", "denied": "kn-a/idea"} {
+		t.Run(name, func(t *testing.T) {
+			service, query := explorationPastUnbound(t, denied)
+			if err := service.AuthorizeSubgraphBySource(context.Background(), query); err != nil {
+				t.Fatalf("AuthorizeSubgraphBySource() error = %v", err)
+			}
+			want := 2
+			if denied != "" {
+				want = 1
+			}
+			if len(query.AuthorizedTypePaths) != want || query.AuthorizedTypePaths[0].TypeEdges[0].RelationTypeId != "places" {
+				t.Fatalf("AuthorizedTypePaths = %+v, want %d starting with places", query.AuthorizedTypePaths, want)
+			}
+		})
+	}
+	t.Run("the source itself", func(t *testing.T) {
+		service, query := explorationPastUnbound(t, "")
+		query.SourceObjecTypeId = "idea"
+		assertQueryAuthHTTPStatus(t, service.AuthorizeSubgraphBySource(context.Background(), query), http.StatusBadRequest)
+	})
+	t.Run("named in a path", func(t *testing.T) {
+		service, _ := explorationPastUnbound(t, "")
+		err := service.AuthorizeSubgraphByTypePath(context.Background(), &interfaces.SubGraphQueryBaseOnTypePath{
+			KNID: "kn-a", Branch: "main",
+			Paths: interfaces.QueryRelationTypePaths{TypePaths: []interfaces.QueryRelationTypePath{{
+				ObjectTypes: []interfaces.ObjectTypeWithKeyField{{OTID: "customer"}, {OTID: "idea"}},
+			}}},
+		})
+		assertQueryAuthHTTPStatus(t, err, http.StatusBadRequest)
+	})
+}
+
+// explorationPastUnbound explores customer -> order and customer -> idea, where no data is bound to
+// idea. The caller holds every permission but the one on denied.
+func explorationPastUnbound(t *testing.T, denied string) (*queryAuthorizationService, *interfaces.SubGraphQueryBaseOnSource) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	models := omock.NewMockOntologyManagerAccess(ctrl)
+	idea := publishedObjectType("kn-a", "idea", "")
+	idea.DataSource = nil
+	for _, objectType := range []interfaces.ObjectType{idea, publishedObjectType("kn-a", "customer", "customer-resource"),
+		publishedObjectType("kn-a", "order", "order-resource")} {
+		models.EXPECT().GetObjectType(gomock.Any(), "kn-a", "main", objectType.OTID).Return(objectType, true, nil).AnyTimes()
+	}
+	for _, id := range []string{"places", "has"} {
+		models.EXPECT().GetRelationType(gomock.Any(), "kn-a", "main", id).Return(
+			interfaces.RelationType{RTID: id, Type: interfaces.RELATION_TYPE_DIRECT}, true, nil).AnyTimes()
+	}
+	toIdea := publishedPath("customer", "customer-resource", "idea", "", "has")
+	toIdea.ObjectTypes[1].DataSource = nil
+	models.EXPECT().GetRelationTypePathsBaseOnSource(gomock.Any(), "kn-a", "main", gomock.Any()).Return(
+		[]interfaces.RelationTypePath{publishedPath("customer", "customer-resource", "order", "order-resource", "places"),
+			toIdea}, nil).AnyTimes()
+	permissions := omock.NewMockPermissionService(ctrl)
+	permissions.EXPECT().FilterQueryData(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, requested []interfaces.PermissionResource) ([]interfaces.PermissionResource, error) {
+			allowed := make([]interfaces.PermissionResource, 0, len(requested))
+			for _, resource := range requested {
+				if resource.ID != denied {
+					allowed = append(allowed, resource)
+				}
+			}
+			return allowed, nil
+		}).AnyTimes()
+	return &queryAuthorizationService{models: models, permissions: permissions}, &interfaces.SubGraphQueryBaseOnSource{
+		KNID: "kn-a", Branch: "main", SourceObjecTypeId: "customer", Direction: "forward", PathLength: 1,
+	}
+}

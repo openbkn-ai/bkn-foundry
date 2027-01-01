@@ -322,7 +322,8 @@ func pathQuery() *interfaces.SubGraphQueryBaseOnSource {
 }
 
 func exactCustomer(id int) interfaces.ObjectTypeWithKeyField {
-	return interfaces.ObjectTypeWithKeyField{OTID: "customer", PageQuery: interfaces.PageQuery{Limit: 2},
+	return interfaces.ObjectTypeWithKeyField{OTID: "customer", DataSource: resourceBacking("customers"),
+		PageQuery:       interfaces.PageQuery{Limit: 2},
 		ActualCondition: &cond.CondCfg{Name: "customer_id", Operation: "==", Value: id}}
 }
 

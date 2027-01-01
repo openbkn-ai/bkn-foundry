@@ -540,36 +540,29 @@ func (rts *relationTypeService) GetRelationTypesByIDs(ctx context.Context, knID 
 		sourceObj := objectTypeMap[relationType.SourceObjectTypeID]
 		targetObj := objectTypeMap[relationType.TargetObjectTypeID]
 
+		// The ends are named whether or not a mapping is configured.
+		if sourceObj != nil {
+			relationType.SourceObjectType = interfaces.SimpleObjectType{
+				OTID: relationType.SourceObjectTypeID, OTName: sourceObj.OTName, Icon: sourceObj.Icon, Color: sourceObj.Color,
+			}
+		}
+		if targetObj != nil {
+			relationType.TargetObjectType = interfaces.SimpleObjectType{
+				OTID: relationType.TargetObjectTypeID, OTName: targetObj.OTName, Icon: targetObj.Icon, Color: targetObj.Color,
+			}
+		}
+
 		// Resolve mapped field display names.
 		switch relationType.Type {
 		case interfaces.RELATION_TYPE_DIRECT:
-			// Continue when neither is present.
-			if sourceObj == nil && targetObj == nil {
-				continue
-			}
-
 			// Source properties come from the source object type. Only data properties are bound, so build a data property map.
-			// Add display names to source fields in mappings.
-			for k, m := range relationType.MappingRules.([]interfaces.Mapping) {
+			mappings, _ := relationType.MappingRules.([]interfaces.Mapping)
+			for k, m := range mappings {
 				if sourceObj != nil {
-					relationType.SourceObjectType = interfaces.SimpleObjectType{
-						OTID:   relationType.SourceObjectTypeID,
-						OTName: sourceObj.OTName,
-						Icon:   sourceObj.Icon,
-						Color:  sourceObj.Color,
-					}
-					// Add display names to source fields in mappings.
-					relationType.MappingRules.([]interfaces.Mapping)[k].SourceProp.DisplayName = sourceObj.PropertyMap[m.SourceProp.Name]
+					mappings[k].SourceProp.DisplayName = sourceObj.PropertyMap[m.SourceProp.Name]
 				}
 				if targetObj != nil {
-					relationType.TargetObjectType = interfaces.SimpleObjectType{
-						OTID:   relationType.TargetObjectTypeID,
-						OTName: targetObj.OTName,
-						Icon:   targetObj.Icon,
-						Color:  targetObj.Color,
-					}
-					// Add display names to target fields in mappings.
-					relationType.MappingRules.([]interfaces.Mapping)[k].TargetProp.DisplayName = targetObj.PropertyMap[m.TargetProp.Name]
+					mappings[k].TargetProp.DisplayName = targetObj.PropertyMap[m.TargetProp.Name]
 				}
 			}
 
@@ -594,7 +587,6 @@ func (rts *relationTypeService) GetRelationTypesByIDs(ctx context.Context, knID 
 
 			for k, m := range mappingRules.SourceMappingRules {
 				if sourceObj != nil {
-					relationType.SourceObjectType = interfaces.SimpleObjectType{OTID: relationType.SourceObjectTypeID, OTName: sourceObj.OTName, Icon: sourceObj.Icon, Color: sourceObj.Color}
 					mappingRules.SourceMappingRules[k].SourceProp.DisplayName = sourceObj.PropertyMap[m.SourceProp.Name]
 				}
 				if propertiesMap != nil {
@@ -610,26 +602,7 @@ func (rts *relationTypeService) GetRelationTypesByIDs(ctx context.Context, knID 
 					}
 				}
 				if targetObj != nil {
-					relationType.TargetObjectType = interfaces.SimpleObjectType{OTID: relationType.TargetObjectTypeID, OTName: targetObj.OTName, Icon: targetObj.Icon, Color: targetObj.Color}
 					mappingRules.TargetMappingRules[k].TargetProp.DisplayName = targetObj.PropertyMap[m.TargetProp.Name]
-				}
-			}
-
-		case interfaces.RELATION_TYPE_FILTERED_CROSS_JOIN:
-			if sourceObj != nil {
-				relationType.SourceObjectType = interfaces.SimpleObjectType{
-					OTID:   relationType.SourceObjectTypeID,
-					OTName: sourceObj.OTName,
-					Icon:   sourceObj.Icon,
-					Color:  sourceObj.Color,
-				}
-			}
-			if targetObj != nil {
-				relationType.TargetObjectType = interfaces.SimpleObjectType{
-					OTID:   relationType.TargetObjectTypeID,
-					OTName: targetObj.OTName,
-					Icon:   targetObj.Icon,
-					Color:  targetObj.Color,
 				}
 			}
 		}

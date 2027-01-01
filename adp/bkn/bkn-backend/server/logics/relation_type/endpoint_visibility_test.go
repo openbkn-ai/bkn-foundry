@@ -188,6 +188,48 @@ func TestGetRelationTypesByIDs_RefusesARelationTypeWithAHiddenEndpoint(t *testin
 	}
 }
 
+// TestGetRelationTypesByIDs_NamesTheEndsWithoutAMapping reads relation types saved before their
+// mapping is configured: both ends still carry their names.
+func TestGetRelationTypesByIDs_NamesTheEndsWithoutAMapping(t *testing.T) {
+	for _, tc := range []struct {
+		relationType string
+		mappingRules any
+	}{
+		{interfaces.RELATION_TYPE_DIRECT, []interfaces.Mapping(nil)},
+		{interfaces.RELATION_TYPE_INDIRECT, &interfaces.InDirectMapping{}},
+	} {
+		t.Run(tc.relationType, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			rta := bmock.NewMockRelationTypeAccess(ctrl)
+			ps := bmock.NewMockPermissionService(ctrl)
+			ots := bmock.NewMockObjectTypeService(ctrl)
+			ums := bmock.NewMockUserMgmtService(ctrl)
+			ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(endpointPermissions(nil)).AnyTimes()
+			ots.EXPECT().GetObjectTypesMapByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(map[string]*interfaces.ObjectType{
+					"ot-a": {ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "ot-a", OTName: "Order"}},
+					"ot-b": {ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "ot-b", OTName: "Customer"}},
+				}, nil)
+			ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
+			stored := endpointFixture()[0]
+			stored.Type, stored.MappingRules = tc.relationType, tc.mappingRules
+			rta.EXPECT().GetRelationTypesByIDs(gomock.Any(), "kn-1", interfaces.MAIN_BRANCH, []string{"rt-in"}).
+				Return([]*interfaces.RelationType{stored}, nil)
+			service := &relationTypeService{rta: rta, ps: ps, ots: ots, ums: ums}
+
+			got, err := service.GetRelationTypesByIDs(context.Background(), "kn-1", interfaces.MAIN_BRANCH, []string{"rt-in"})
+
+			if err != nil {
+				t.Fatalf("GetRelationTypesByIDs() error = %v", err)
+			}
+			if source, target := got[0].SourceObjectType.OTName, got[0].TargetObjectType.OTName; source != "Order" || target != "Customer" {
+				t.Fatalf("ends = %q, %q, want Order, Customer", source, target)
+			}
+		})
+	}
+}
+
 // TestReadableRelationTypes_AppliesTheReadRule pins the rule relation type paths reuse (#1553):
 // view_detail on the relation type itself, and at least one operation on both of its endpoints.
 func TestReadableRelationTypes_AppliesTheReadRule(t *testing.T) {

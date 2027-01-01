@@ -39,9 +39,10 @@ func danglingFixture(status int) *indirectFixture {
 
 func danglingTypePath(fixture *indirectFixture) interfaces.RelationTypePath {
 	return interfaces.RelationTypePath{
-		ID:          1,
-		ObjectTypes: []interfaces.ObjectTypeWithKeyField{{OTID: "campaign"}, {OTID: "customer", PageQuery: interfaces.PageQuery{Limit: 10}}},
-		TypeEdges:   []interfaces.TypeEdge{*fixture.edge},
+		ID: 1,
+		ObjectTypes: []interfaces.ObjectTypeWithKeyField{{OTID: "campaign", DataSource: resourceBacking("campaigns")},
+			{OTID: "customer", DataSource: resourceBacking("customers"), PageQuery: interfaces.PageQuery{Limit: 10}}},
+		TypeEdges: []interfaces.TypeEdge{*fixture.edge},
 	}
 }
 
@@ -122,6 +123,91 @@ func TestExpandSkipsAMissingBackingResourceOnlyWhenExploring(t *testing.T) {
 	if httpErr := asHTTPError(t, err); httpErr.ErrorCode != oerrors.OntologyQuery_KnowledgeNetwork_RelationDataSourceNotFound ||
 		httpErr.Metadata["relation_type_id"] != "campaign_reaches_customer" {
 		t.Fatalf("named relation type error = %v", err)
+	}
+}
+
+// A relation that no resource is bound to yet relates no objects, as a direct one without a
+// mapping does: an exploration finds nothing behind it, keeps what it found before it and reads
+// nothing. The caller who names the relation is told what is missing.
+func TestExpandFindsNothingBehindARelationWithoutABackingResource(t *testing.T) {
+	for name, backing := range map[string]*interfaces.ResourceInfo{"no resource": nil, "empty resource id": resourceBacking("")} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newIndirectFixture(campaignCustomerPairs())
+			fixture.edge.Direction = interfaces.DIRECTION_FORWARD
+			typePath := danglingTypePath(fixture)
+			typePath.ObjectTypes[1] = exactCustomer(10001)
+			unbound := *fixture.edge
+			unbound.RelationTypeId, unbound.RelationType.RTID = "planned", "planned"
+			unbound.Direction = interfaces.DIRECTION_BACKWARD
+			unbound.RelationType.MappingRules = &interfaces.InDirectMapping{BackingDataSource: backing}
+			typePath.ObjectTypes = append(typePath.ObjectTypes, typePath.ObjectTypes[0])
+			typePath.TypeEdges = append(typePath.TypeEdges, unbound)
+
+			exploring := pathQuery()
+			exploring.Visited = map[string]bool{}
+			exploring.IncludeIncompletePath = true
+			exploring.SkippedRelations = &interfaces.SkippedRelations{}
+			paths, err := fixture.service.expandObjectPathsBatch(context.Background(), exploring, typePath,
+				danglingStartObjects(), map[string]interfaces.ObjectInfoInSubgraph{})
+			if err != nil || len(paths) != 1 || len(paths[0].Relations) != 1 {
+				t.Fatalf("paths = %v, err = %v; want the one campaign 104 -> customer 10001 path", paths, err)
+			}
+			if skipped := exploring.SkippedRelations.List(); skipped != nil {
+				t.Fatalf("skipped = %+v, want none: no resource is missing", skipped)
+			}
+
+			named := pathQuery()
+			named.Visited = map[string]bool{}
+			_, err = fixture.service.expandObjectPathsBatch(context.Background(), named, typePath,
+				danglingStartObjects(), map[string]interfaces.ObjectInfoInSubgraph{})
+			if httpErr := asHTTPError(t, err); httpErr.HTTPCode != http.StatusBadRequest {
+				t.Fatalf("named relation type error = %v", err)
+			}
+		})
+	}
+}
+
+// ideaWithoutData reports a read of the object type idea, which no data is bound to.
+type ideaWithoutData struct {
+	interfaces.ObjectTypeService
+	t *testing.T
+}
+
+func (o ideaWithoutData) GetObjectsByObjectTypeID(ctx context.Context,
+	query *interfaces.ObjectQueryBaseOnObjectType) (interfaces.Objects, error) {
+	if query.ObjectTypeID == "idea" {
+		o.t.Error("idea was read, which has no data")
+		return interfaces.Objects{}, nil
+	}
+	return o.ObjectTypeService.GetObjectsByObjectTypeID(ctx, query)
+}
+
+// An object type that no data is bound to yet has no objects: an exploration finds nothing there
+// without reading it, and keeps what it found on the way.
+func TestExpandFindsNothingInAnObjectTypeWithoutData(t *testing.T) {
+	fixture := newIndirectFixture(campaignCustomerPairs())
+	fixture.service.ots = ideaWithoutData{fixture.service.ots, t}
+	fixture.edge.Direction = interfaces.DIRECTION_FORWARD
+	typePath := danglingTypePath(fixture)
+	typePath.ObjectTypes[1] = exactCustomer(10001)
+	key := interfaces.SimpleProperty{Name: "customer_id"}
+	typePath.ObjectTypes = append(typePath.ObjectTypes, interfaces.ObjectTypeWithKeyField{OTID: "idea"})
+	typePath.TypeEdges = append(typePath.TypeEdges, interfaces.TypeEdge{RelationTypeId: "has", Direction: interfaces.DIRECTION_FORWARD,
+		RelationType: interfaces.RelationType{RTID: "has", Type: interfaces.RELATION_TYPE_DIRECT,
+			SourceObjectTypeID: "customer", TargetObjectTypeID: "idea",
+			MappingRules: []interfaces.Mapping{{SourceProp: key, TargetProp: key}}}})
+
+	exploring := pathQuery()
+	exploring.Visited = map[string]bool{}
+	exploring.IncludeIncompletePath = true
+	exploring.SkippedRelations = &interfaces.SkippedRelations{}
+	paths, err := fixture.service.expandObjectPathsBatch(context.Background(), exploring, typePath,
+		danglingStartObjects(), map[string]interfaces.ObjectInfoInSubgraph{})
+	if err != nil || len(paths) != 1 || len(paths[0].Relations) != 1 {
+		t.Fatalf("paths = %v, err = %v; want the one campaign 104 -> customer 10001 path", paths, err)
+	}
+	if skipped := exploring.SkippedRelations.List(); skipped != nil {
+		t.Fatalf("skipped = %+v, want none: no resource is missing", skipped)
 	}
 }
 
