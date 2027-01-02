@@ -40,7 +40,9 @@ logger = logging.getLogger("bkn-agent.assistant.run")
 PROTOCOL = "assistant-run"
 
 _ENDING = (
-    "\n\nNobody is watching this run and nobody can answer a question: decide, and say what you assumed. "
+    "\n\nYou cannot ask questions in this run: where the goal leaves something open, decide, and say what you "
+    "assumed. The platform puts a step that changes something before the user, unless they allowed it "
+    "beforehand, and runs it only with their consent: what ran, the user agreed to. "
     "The platform brings your conclusion to the user, by email too when they asked for it: do not send it "
     "yourself, and say nothing of sending. "
     "End your answer with this block and nothing after it:\n"
