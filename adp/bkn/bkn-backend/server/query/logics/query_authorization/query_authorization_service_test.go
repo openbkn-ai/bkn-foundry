@@ -1196,6 +1196,32 @@ func TestAuthorizeSubgraphKeepsGoingPastARelationWithoutABackingResource(t *test
 	}
 }
 
+// A metric names the relations it follows. One without a resource is refused as a bad definition,
+// not as an outage a client would retry.
+func TestMetricFingerprintRefusesARelationWithoutABackingResource(t *testing.T) {
+	models := omock.NewMockOntologyManagerAccess(gomock.NewController(t))
+	for _, id := range []string{"customer", "order"} {
+		models.EXPECT().GetObjectType(gomock.Any(), "kn-a", "main", id).Return(
+			publishedObjectType("kn-a", id, id+"-resource"), true, nil).AnyTimes()
+	}
+	models.EXPECT().GetRelationType(gomock.Any(), "kn-a", "main", "planned").Return(
+		interfaces.RelationType{RTID: "planned", Type: interfaces.RELATION_TYPE_INDIRECT,
+			SourceObjectTypeID: "customer", TargetObjectTypeID: "order", MappingRules: &interfaces.InDirectMapping{}}, true, nil)
+	definition := &interfaces.ObjectMetricDefinitionV1{OwnerObjectTypeID: "customer"}
+	definition.Specification.BusinessQualifiers = &interfaces.ObjectMetricBusinessQualifiersV1{
+		RelationPath: &interfaces.ObjectMetricRelationPathV1{Steps: []interfaces.ObjectMetricRelationStepV1{
+			{RelationTypeID: "planned", TargetObjectTypeID: "order", Direction: "forward"}}}}
+	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "user-1", Type: "user"})
+	service := &queryAuthorizationService{models: models, snapshotProxies: allowMetricSnapshotProxies{},
+		proxy: fixedMetricProxy{version: 1}, rowFilters: fixedMetricRowFilters{digest: "rows"}}
+	fingerprint, err := service.objectMetricAuthorizationFingerprint(ctx, "kn-a",
+		[]objectMetricAuthorizationInput{{definition: definition}})
+	assertQueryAuthHTTPStatus(t, err, http.StatusBadRequest)
+	if fingerprint.Digest != "" {
+		t.Fatal("a metric that cannot run received a fingerprint")
+	}
+}
+
 // A backing that is not a resource is a broken model, and still fails closed.
 func TestRelationTypeResourcesRefusesANonResourceBacking(t *testing.T) {
 	_, err := relationTypeResources(context.Background(), "kn-a", "places", interfaces.RelationType{

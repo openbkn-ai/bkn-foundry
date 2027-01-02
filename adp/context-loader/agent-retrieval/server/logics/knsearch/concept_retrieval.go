@@ -1031,7 +1031,10 @@ func (s *localSearchImpl) convertRelationTypesToLocal(ctx context.Context, relat
 				RelationName: fb.Name,
 				Comment:      fb.Comment,
 				Verification: fb.Verification,
-				Rule:         fallbackRule(ctx, fb.ID),
+				Status:       fb.Status,
+			}
+			if fb.Status != interfaces.RelationTypeStatusNoMapping {
+				local.Fallback.Rule = fallbackRule(ctx, fb.ID)
 			}
 		}
 		result[i] = local

@@ -278,7 +278,7 @@
             "fallback": {
               "type": "object",
               "additionalProperties": true,
-              "description": "替代路径 {relation_id, relation_name, comment, verification, rule}：本关系对某个 Source 实例没有对端时，按 rule 改用 relation_id 这条关系。平台不自动执行替代，由你按 rule 分步查询。替代路径不会单独出现在 relation_types 里。"
+              "description": "替代路径 {relation_id, relation_name, comment, verification, status, rule}：本关系对某个 Source 实例没有对端时，按 rule 改用 relation_id 这条关系。平台不自动执行替代，由你按 rule 分步查询。替代路径还没有映射到数据时带 status: no_mapping、不带 rule，此时不要沿它查询。替代路径不会单独出现在 relation_types 里。"
             }
           },
           "additionalProperties": true
