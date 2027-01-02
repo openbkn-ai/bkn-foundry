@@ -96,7 +96,7 @@ var parameterTableRule = tableRule{
 	legacyLayout: true,
 }
 
-// actionParameterTableRule adds Required, which a property assignment uses (§8.7).
+// actionParameterTableRule adds Required, which an action the platform writes by itself uses (§8.7).
 var actionParameterTableRule = tableRule{
 	columns:      append(slices.Clone(parameterTableRule.columns), "Required"),
 	renamed:      parameterTableRule.renamed,

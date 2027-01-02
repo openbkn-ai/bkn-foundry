@@ -120,7 +120,7 @@ var validActionKinds = map[string]bool{
 }
 
 var validActionSourceTypes = map[string]bool{
-	"tool": true, "mcp": true, actionSourceAssignment: true,
+	"tool": true, ActionSourceToolEdits: true, "mcp": true, actionSourceAssignment: true, actionSourceCypher: true,
 }
 
 // actionCondOps — adp ActionCondOperationMap keys + common aliases (==, !=)
@@ -521,15 +521,15 @@ func validateEventHandlingActions(result *ValidationResult, doc *BknNetwork) {
 	}
 }
 
-// askedInputs names the parameters of an action type that its caller gives. An optional input of a
-// property assignment (§8.7) counts only when the use gives it a value.
+// askedInputs names the parameters of an action type that its caller gives. An optional input of
+// an action the platform writes by itself (§8.7) counts only when the use gives it a value.
 func askedInputs(at *BknActionType, use EventActionUse) []string {
 	var names []string
 	for _, parameter := range at.Parameters {
 		if !strings.EqualFold(strings.TrimSpace(parameter.ValueFrom), "input") {
 			continue
 		}
-		if _, given := use.Parameters[parameter.Name]; at.IsAssignment() && !parameter.Required && !given {
+		if _, given := use.Parameters[parameter.Name]; at.IsPlatformWrite() && !parameter.Required && !given {
 			continue
 		}
 		names = append(names, parameter.Name)
@@ -846,12 +846,12 @@ func validateActionTypeDeep(result *ValidationResult, table string, at *BknActio
 		t := strings.TrimSpace(at.ActionSource.Type)
 		if !validActionSourceTypes[strings.ToLower(t)] {
 			appendError(result, table, "action_source", "invalid_action_type",
-				fmt.Sprintf("action_source.type must be tool, mcp or assignment, got %q", at.ActionSource.Type))
+				fmt.Sprintf("action_source.type must be tool, tool_edits, mcp, assignment or cypher, got %q", at.ActionSource.Type))
 		} else {
 			switch strings.ToLower(t) {
-			case "tool":
+			case "tool", ActionSourceToolEdits:
 				if strings.TrimSpace(at.ActionSource.McpID) != "" || strings.TrimSpace(at.ActionSource.ToolName) != "" {
-					appendError(result, table, "action_source", "invalid_action_type", "tool type must not set mcp_id or tool_name")
+					appendError(result, table, "action_source", "invalid_action_type", t+" type must not set mcp_id or tool_name")
 				}
 			case "mcp":
 				if strings.TrimSpace(at.ActionSource.BoxID) != "" || strings.TrimSpace(at.ActionSource.ToolID) != "" {
@@ -865,9 +865,9 @@ func validateActionTypeDeep(result *ValidationResult, table string, at *BknActio
 		if strings.TrimSpace(p.Name) == "" {
 			appendError(result, table, "parameters", "invalid_action_type", "parameter name must not be empty")
 		}
-		if isAssignmentValueSource(p.ValueFrom) && !at.IsAssignment() {
+		if isPlatformWriteValueSource(p.ValueFrom) && !at.IsPlatformWrite() {
 			appendError(result, table, "parameters", "invalid_action_type",
-				fmt.Sprintf("parameter %q: value_from %s belongs to a property assignment (Action Source type assignment)", p.Name, p.ValueFrom))
+				fmt.Sprintf("parameter %q: value_from %s belongs to an action the platform writes by itself (Action Source type assignment or cypher)", p.Name, p.ValueFrom))
 		}
 	}
 	if at.IsAssignment() {
@@ -877,6 +877,21 @@ func validateActionTypeDeep(result *ValidationResult, table string, at *BknActio
 		if at.OperationConfig != nil && at.OperationConfig.Type != "object" {
 			appendError(result, table, "operation_config", "invalid_action_type",
 				fmt.Sprintf("a property assignment writes one object: operation_config.type must be object, got %q", at.OperationConfig.Type))
+		}
+	}
+
+	if at.hasSource(ActionSourceToolEdits) && len(at.ImpactContracts) == 0 && at.AffectObject == nil {
+		appendError(result, table, "impact_contracts", "invalid_action_type",
+			"a tool_edits action source needs Impact Contracts: the object types whose changes the tool returns")
+	}
+	if at.IsCypher() {
+		if strings.TrimSpace(at.ActionSource.Statement) == "" {
+			appendError(result, table, "action_source", "invalid_action_type",
+				"a cypher action source needs its statement: a ```cypher block under the Action Source table")
+		}
+		if bound == "" || at.OperationConfig != nil && at.OperationConfig.Type != "object" && at.OperationConfig.Type != "relation" {
+			appendError(result, table, "operation_config", "invalid_action_type",
+				"a Cypher statement writes objects: name a bound object, and give operation_config.type object or relation")
 		}
 	}
 

@@ -676,14 +676,17 @@ func TestDetachBKNExternalBindingsPreservesTopology(t *testing.T) {
 			ActionSource: interfaces.ActionSource{Type: interfaces.ACTION_SOURCE_TYPE_MCP, McpID: "mcp-1", ToolName: "run"}, OperationConfig: &interfaces.ActionOperationConfig{Type: "object"},
 		}}, {ActionTypeWithKeyField: interfaces.ActionTypeWithKeyField{
 			ATID: "at-2", ObjectTypeID: "ot-1", ActionSource: interfaces.ActionSource{Type: interfaces.ACTION_SOURCE_TYPE_ASSIGNMENT},
+		}}, {ActionTypeWithKeyField: interfaces.ActionTypeWithKeyField{
+			ATID: "at-3", ObjectTypeID: "ot-1", ActionSource: interfaces.ActionSource{Type: interfaces.ACTION_SOURCE_TYPE_CYPHER, Statement: "..."},
 		}}},
 	}
 
 	detachBKNExternalBindings(kn)
 
-	// A property assignment refers to nothing outside the network, so it arrives ready to run.
-	if !kn.ActionTypes[1].IsAssignment() {
-		t.Fatalf("property assignment was detached: %#v", kn.ActionTypes[1].ActionSource)
+	// What the platform writes by itself refers to nothing outside the network, so it arrives ready
+	// to run.
+	if !kn.ActionTypes[1].IsAssignment() || kn.ActionTypes[2].ActionSource.Statement != "..." {
+		t.Fatalf("detached: %#v, %#v", kn.ActionTypes[1].ActionSource, kn.ActionTypes[2].ActionSource)
 	}
 
 	if kn.ObjectTypes[0].DataSource != nil || kn.ObjectTypes[0].LogicProperties[0].DataSource != nil {

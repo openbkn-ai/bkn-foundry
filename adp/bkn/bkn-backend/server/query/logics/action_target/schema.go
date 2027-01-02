@@ -34,6 +34,9 @@ func (s *Resolver) ExecutionSchema(ctx context.Context, action *interfaces.Actio
 			}
 		}
 	}
+	if action.IsPlatformWrite() {
+		describeInputs(inputs, action.Parameters)
+	}
 	if len(inputs) > 0 {
 		properties["dynamic_params"] = map[string]any{"type": "object", "properties": inputs, "required": inputNames, "additionalProperties": false}
 		if len(inputNames) > 0 {
@@ -74,7 +77,7 @@ func (s *Resolver) ExecutionSchema(ctx context.Context, action *interfaces.Actio
 			return nil, err
 		}
 		if action.ActionSource.Type == interfaces.ActionSourceTypeAssignment {
-			describeAssignedInputs(inputs, action.Parameters, &object)
+			titleAssignedInputs(inputs, &object)
 		}
 		if action.ActionType == "add" {
 			fields := make(map[string]any)
@@ -135,11 +138,11 @@ func (s *Resolver) ExecutionSchema(ctx context.Context, action *interfaces.Actio
 	return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}, nil
 }
 
-// inputSchema is the schema of an input parameter. An assignment writes the value to the property,
-// so it asks for an integer or an instant by the property's own type name too. A tool is still
-// given text for these two.
+// inputSchema is the schema of an input parameter. The platform writes the value to a property, so
+// it asks for an integer or an instant by the property's own type name too. A tool is still given
+// text for these two.
 func inputSchema(action *interfaces.ActionType, param interfaces.Parameter) map[string]any {
-	if action.ActionSource.Type == interfaces.ActionSourceTypeAssignment {
+	if action.IsPlatformWrite() {
 		switch strings.ToLower(param.Type) {
 		case "unsigned integer":
 			return schemaForType("integer")
@@ -150,21 +153,21 @@ func inputSchema(action *interfaces.ActionType, param interfaces.Parameter) map[
 	return schemaForType(param.Type)
 }
 
-// describeAssignedInputs titles each input of a property assignment with the property it writes and
-// describes it by the parameter's comment. No tool describes these inputs.
-func describeAssignedInputs(inputs map[string]any, parameters []interfaces.Parameter, object *interfaces.ObjectType) {
+// describeInputs describes each input by the comment of its parameter: no tool describes what the
+// platform writes by itself.
+func describeInputs(inputs map[string]any, parameters []interfaces.Parameter) {
 	for _, parameter := range parameters {
-		input, ok := inputs[parameter.Name].(map[string]any)
-		if !ok {
-			continue
-		}
-		for _, property := range object.DataProperties {
-			if property.Name == parameter.Name && property.DisplayName != "" {
-				input["title"] = property.DisplayName
-			}
-		}
-		if parameter.Comment != nil && *parameter.Comment != "" {
+		if input, ok := inputs[parameter.Name].(map[string]any); ok && parameter.Comment != nil && *parameter.Comment != "" {
 			input["description"] = *parameter.Comment
+		}
+	}
+}
+
+// titleAssignedInputs titles each input of a property assignment with the property it writes.
+func titleAssignedInputs(inputs map[string]any, object *interfaces.ObjectType) {
+	for _, property := range object.DataProperties {
+		if input, ok := inputs[property.Name].(map[string]any); ok && property.DisplayName != "" {
+			input["title"] = property.DisplayName
 		}
 	}
 }

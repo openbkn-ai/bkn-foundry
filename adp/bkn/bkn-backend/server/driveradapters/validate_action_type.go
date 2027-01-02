@@ -193,14 +193,16 @@ func ValidateActionType(ctx context.Context, actionType *interfaces.ActionType, 
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ActionType_InvalidParameter).WithErrorDetails(err.Error())
 	}
 
-	if actionType.IsAssignment() {
-		// The definition says what is written, so whatever the caller declared is replaced.
-		actionType.Affect = nil
-		actionType.ImpactContracts = interfaces.AssignmentImpacts(actionType)
+	if err := declareWrites(actionType); err != nil {
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ActionType_InvalidParameter).WithErrorDetails(err.Error())
 	}
 	err = syncImpactAffect(ctx, actionType)
 	if err != nil {
 		return err
+	}
+	if actionType.AppliesEdits() && len(actionType.ImpactContracts) == 0 {
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ActionType_InvalidParameter).
+			WithErrorDetails("action_source.apply_edits requires impact_contracts: the object types the function may change")
 	}
 
 	if err = validateAffectExpectedOperation(ctx, actionType.Affect); err != nil {

@@ -67,6 +67,14 @@ func TestOptionalInputsOfAnAssignmentMayBeLeftOut(t *testing.T) {
 		t.Fatalf("missing=%v", got)
 	}
 
+	// The parameters of a statement are named by whoever wrote it, not after properties.
+	action.ActionSource = interfaces.ActionSource{Type: interfaces.ActionSourceTypeCypher, Statement: "..."}
+	dynamic, _ = inputs()
+	if want := map[string]any{"type": "integer", "description": comment}; !reflect.DeepEqual(dynamic["properties"].(map[string]any)["quantity"], want) ||
+		!reflect.DeepEqual(dynamic["required"], []string{"quantity", "due_at"}) {
+		t.Fatalf("dynamic_params of a statement=%#v", dynamic)
+	}
+
 	action.Parameters[0].Required, action.Parameters[1].Required = false, false
 	if _, required = inputs(); !reflect.DeepEqual(required, []string{"_instance_identities"}) {
 		t.Fatalf("nothing has to be given, required=%v", required)

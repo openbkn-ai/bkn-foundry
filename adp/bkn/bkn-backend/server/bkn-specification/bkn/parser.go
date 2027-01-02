@@ -927,7 +927,7 @@ func parseActionTypeFile(text string, sourcePath string, opts parseOptions) (*Bk
 		act.ActionSource = parseActionSource(s)
 	}
 	if s, ok := sections["Parameter Binding"]; ok {
-		act.Parameters, err = parseParameterBinding(s, act.IsAssignment(), opts)
+		act.Parameters, err = parseParameterBinding(s, act.IsPlatformWrite(), opts)
 		if err != nil {
 			return nil, err
 		}
@@ -1098,13 +1098,13 @@ func parseActionCondition(sectionText string) *ActionCondCfg {
 
 // parseParameterBinding parses the parameter binding table.
 // Current column headers: Name | Type | Source | Operation | ValueFrom | Value | Description, and
-// Required for a property assignment.
+// Required for an action the platform writes by itself.
 // Legacy aliases "Parameter" (for Name) and "Binding"/"Value From" (for ValueFrom) are
 // also accepted for backwards compatibility with older BKN files.
 //
 // Under 3.0 the table has a single layout (the legacy one is refused before parsing, see strict.go)
 // and a row whose value source would make execution drop the parameter is refused.
-func parseParameterBinding(sectionText string, assignment bool, opts parseOptions) ([]Parameter, error) {
+func parseParameterBinding(sectionText string, platformWrite bool, opts parseOptions) ([]Parameter, error) {
 	rows := parseTable(strings.Split(sectionText, "\n"))
 	var params []Parameter
 	for _, row := range rows {
@@ -1122,8 +1122,9 @@ func parseParameterBinding(sectionText string, assignment bool, opts parseOption
 		if isActionOnlyValueSource(param.ValueFrom) && param.Value == "" {
 			param.Value = nil
 		}
-		// Only a property assignment uses Required. Elsewhere 2.x ignores the column, as it always did.
-		if assignment || opts.v3() {
+		// Only what the platform writes by itself uses Required. Elsewhere 2.x ignores the column, as
+		// it always did.
+		if platformWrite || opts.v3() {
 			required, _, err := parseRequired(fmt.Sprintf("action parameter %q", name), row["Required"])
 			if err != nil {
 				return nil, err
@@ -1140,10 +1141,11 @@ func parseParameterBinding(sectionText string, assignment bool, opts parseOption
 	return params, nil
 }
 
-// parseActionSource parses the action source table.
+// parseActionSource parses the action source table, and the statement under it when it is Cypher.
 // Handles multiple column naming conventions found in BKN files.
 func parseActionSource(sectionText string) *ActionSource {
-	rows := parseTable(strings.Split(sectionText, "\n"))
+	lines := strings.Split(sectionText, "\n")
+	rows := parseTable(lines)
 	if len(rows) == 0 {
 		return nil
 	}
@@ -1153,12 +1155,14 @@ func parseActionSource(sectionText string) *ActionSource {
 		Type: r["Type"],
 	}
 	switch strings.ToLower(strings.TrimSpace(actSrc.Type)) {
-	case "tool":
+	case "tool", ActionSourceToolEdits:
 		actSrc.BoxID = firstNonEmpty(r, "BoxID", "Box ID", "Toolbox ID")
 		actSrc.ToolID = firstNonEmpty(r, "ToolID", "Tool ID")
 	case "mcp":
 		actSrc.McpID = firstNonEmpty(r, "McpID", "MCP ID", "Mcp ID")
 		actSrc.ToolName = firstNonEmpty(r, "ToolName", "Tool Name")
+	case actionSourceCypher:
+		actSrc.Statement, _ = fencedCypherBody(lines)
 	}
 
 	return actSrc

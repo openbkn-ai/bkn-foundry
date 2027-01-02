@@ -148,12 +148,15 @@ type ActionType struct {
 type ActionSource struct {
 	Type string `json:"type" mapstructure:"type"`
 	// Mutually exclusive fields selected by Type; assignment takes none of them.
-	// Type is tool.
-	BoxID  string `json:"box_id,omitempty" mapstructure:"box_id"`
-	ToolID string `json:"tool_id,omitempty" mapstructure:"tool_id"`
+	// Type is tool. ApplyEdits: the function returns the changes and the platform writes them.
+	BoxID      string `json:"box_id,omitempty" mapstructure:"box_id"`
+	ToolID     string `json:"tool_id,omitempty" mapstructure:"tool_id"`
+	ApplyEdits bool   `json:"apply_edits,omitempty" mapstructure:"apply_edits"`
 	// Type is mcp.
 	McpID    string `json:"mcp_id,omitempty" mapstructure:"mcp_id"`
 	ToolName string `json:"tool_name,omitempty" mapstructure:"tool_name"`
+	// Type is cypher.
+	Statement string `json:"statement,omitempty" mapstructure:"statement"`
 }
 
 type ActionCondCfg struct {
@@ -224,7 +227,8 @@ type ActionTypes struct {
 }
 
 func IsValidActionSourceType(m string) bool {
-	return m == ACTION_SOURCE_TYPE_TOOL || m == ACTION_SOURCE_TYPE_MCP || m == ACTION_SOURCE_TYPE_ASSIGNMENT
+	return m == ACTION_SOURCE_TYPE_TOOL || m == ACTION_SOURCE_TYPE_MCP ||
+		m == ACTION_SOURCE_TYPE_ASSIGNMENT || m == ACTION_SOURCE_TYPE_CYPHER
 }
 
 // IsValidActionTypeIntentValue reports whether s is a valid action_intent aligned with action_type.

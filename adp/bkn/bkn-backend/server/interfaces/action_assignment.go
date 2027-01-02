@@ -11,8 +11,8 @@ const (
 	// itself. Each parameter names a property and says where its value comes from.
 	ACTION_SOURCE_TYPE_ASSIGNMENT = "assignment"
 
-	// Value sources of a property assignment only: the time of the execution, and the ID of the
-	// person who runs it. Neither takes a value.
+	// Value sources only the platform's own writing fills in: the time of the execution, and the
+	// ID of the person who runs it. Neither takes a value.
 	ActionValueCurrentTime = "current_time"
 	ActionValueCurrentUser = "current_user"
 )
@@ -20,15 +20,6 @@ const (
 // IsAssignment reports whether the platform writes the object by property assignment.
 func (at *ActionType) IsAssignment() bool {
 	return at.ActionSource.Type == ACTION_SOURCE_TYPE_ASSIGNMENT
-}
-
-// WrittenObjectTypes are the object types the platform itself writes when the action runs. An
-// action that calls a tool writes none: the tool uses its own access.
-func (at *ActionType) WrittenObjectTypes() []string {
-	if !at.IsAssignment() || at.ObjectTypeID == "" {
-		return nil
-	}
-	return []string{at.ObjectTypeID}
 }
 
 // AssignmentImpacts is what a property assignment changes. It follows from the definition, so
@@ -59,17 +50,5 @@ func validateAssignment(at *ActionType) error {
 	if len(at.Parameters) == 0 {
 		return fmt.Errorf("a property assignment requires at least one parameter: each names a property to write")
 	}
-	for _, parameter := range at.Parameters {
-		switch parameter.ValueFrom {
-		case VALUE_FROM_PROPERTY:
-			if at.ActionType == ACTION_TYPE_ADD {
-				return fmt.Errorf("parameter %q cannot take a property: a new object has none yet; use input", parameter.Name)
-			}
-		case VALUE_FROM_CONST:
-			if parameter.Value == nil {
-				return fmt.Errorf("parameter %q requires a constant value", parameter.Name)
-			}
-		}
-	}
-	return nil
+	return validateWrittenParameters(at)
 }

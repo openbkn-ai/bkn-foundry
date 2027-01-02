@@ -201,16 +201,17 @@ func (o parseOptions) knownObjectSections() map[string]bool {
 
 var parameterValueSources = map[string]bool{"property": true, "input": true, "const": true}
 
-// isAssignmentValueSource tells the value sources only a property assignment has (§8.7): the time
-// of the execution and the person who runs it.
-func isAssignmentValueSource(valueFrom string) bool {
+// isPlatformWriteValueSource tells the value sources only an action the platform writes by itself
+// has (§8.7): the time of the execution and the person who runs it.
+func isPlatformWriteValueSource(valueFrom string) bool {
 	return valueFrom == "current_time" || valueFrom == "current_user"
 }
 
 // isActionOnlyValueSource tells the value sources only action parameters may use: the identities of
-// the two ends of a relation action (§8.9) and those of a property assignment. None takes a Value.
+// the two ends of a relation action (§8.9) and those of an action the platform writes by
+// itself. None takes a Value.
 func isActionOnlyValueSource(valueFrom string) bool {
-	return valueFrom == "source_identity" || valueFrom == "target_identity" || isAssignmentValueSource(valueFrom)
+	return valueFrom == "source_identity" || valueFrom == "target_identity" || isPlatformWriteValueSource(valueFrom)
 }
 
 // checkParameterValueSource is the 3.0 rule for a parameter row. Execution switches on ValueFrom
