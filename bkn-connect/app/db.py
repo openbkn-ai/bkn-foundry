@@ -26,11 +26,13 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    func,
     inspect,
 )
 from sqlalchemy.dialects import mysql
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.sql import ColumnElement
 
 metadata = MetaData()
 
@@ -41,6 +43,11 @@ PROD = "prod"
 
 def utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def rejected() -> ColumnElement:
+    """For ``f_rejected_at``, which tells since when it is rejected: now, unless it is already."""
+    return func.coalesce(connection_env.c.f_rejected_at, utcnow())
 
 
 def time_text(value: datetime | None) -> str | None:

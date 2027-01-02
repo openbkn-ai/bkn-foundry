@@ -595,20 +595,20 @@ def test_a_result_that_comes_with_another_client(api, engine, editor, provider, 
 
 
 def test_users_who_do_not_exist_any_more(engine, app, platform, editor, user, provider, shared, personal):
-    peers = app.state.peers
+    peers, notices = app.state.peers, app.state.notices
     for name in ("u-1", "u-2", "u-3"):
         authorize(user(name), provider, personal)
     authorize(editor, provider, shared)
     platform.disabled.add("u-3")
-    daily.run(engine, peers)
+    daily.run(engine, peers, notices)
     assert count(engine, GRANT) == 4
     platform.broken["/api/safe/in/v1/users/contacts"] = httpx.Response(500)
     platform.deleted |= {"u-1", "u-2"}
     with pytest.raises(Exception, match="cannot be checked"):
-        daily.run(engine, peers)
+        daily.run(engine, peers, notices)
     assert count(engine, GRANT) == 4
     platform.broken.clear()
-    daily.run(engine, peers)
+    daily.run(engine, peers, notices)
     # The one for all goes on, though it was u-1 who signed in for it.
     with engine.connect() as c:
         assert sorted(c.scalars(select(GRANT.c.f_holder))) == ["shared", "user:u-3"]
@@ -623,7 +623,7 @@ def test_many_users(engine, app, platform):
     with engine.begin() as c:
         c.execute(insert(GRANT), [grant(n) for n in range(450)])
     platform.deleted = {f"u{n}" for n in range(0, 450, 2)}
-    daily.run(engine, app.state.peers)
+    daily.run(engine, app.state.peers, app.state.notices)
     assert count(engine, GRANT) == 225
     assert sum(path.endswith("/contacts") for _, path in platform.requests) == 3
 
@@ -646,7 +646,8 @@ def test_it_runs_with_the_service(monkeypatch, client, caplog):
                 break
             daily.Event().wait(0.01)
     count = len(done)
-    assert count > 1 and done[0] == (client.app.state.engine, client.app.state.peers)
+    platform = client.app.state
+    assert count > 1 and done[0] == (platform.engine, platform.peers, platform.notices)
     assert "the daily work failed: RuntimeError" in caplog.text
     daily.Event().wait(0.05)
     assert len(done) == count

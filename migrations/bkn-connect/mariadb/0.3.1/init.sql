@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS t_connection (
 --                   its value
 --   f_secret        the fixed credentials, or the client secret
 --   f_generation    of the fixed credentials or the client settings
---   f_rejected_at   when the other side last rejected them
+--   f_rejected_at   since when the other side rejects them, NULL when it does not
 --   f_tested_at     last test of the current settings, cleared when they change;
 --                   f_test_error is its reason code, NULL when it passed
 CREATE TABLE IF NOT EXISTS t_connection_env (

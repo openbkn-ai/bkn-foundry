@@ -11,7 +11,9 @@ import pytest
 from sqlalchemy import func, select, update
 
 from app import crypto, db
-from app.auth_types import AUTH_TYPES, Item, Material, static
+from app.auth_types import AUTH_TYPES, Item, Material, Problem, static
+from app.auth_types.base import unusable
+from app.locale.notices import TITLES
 from app.resource_types import RESOURCE_TYPES, ResourceType
 from app.routes.shared import ItemBody
 from app.state import READY
@@ -406,7 +408,7 @@ def test_a_failure_to_issue_is_in_the_log(api, caplog):
     assert f"/{connection_id}/material 403 TARGET_NOT_ALLOWED" in lines[-1]
 
 
-def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatch):
+def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, notices, monkeypatch):
     class Fixed:
         def new(self, items, resource_type, keys, aad):
             return {"f_generation": 7}
@@ -421,7 +423,13 @@ def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatc
             return Material(call.row.f_generation, {"X-Fixed": call.caller.user})
 
         def renewed(self, call, generation, status, challenge):
+            if status == 403:
+                call.tell(call.caller.user)
+                raise unusable("used_up")
             return Material(generation + 1, {"X-Fixed": challenge})
+
+        def problems(self, engine, row, holder):
+            return [Problem("fixed.used_up", f"used:{holder}", ("u-0", holder), "/fixed")]
 
         def tested(self, engine, row, generation, error):
             return True
@@ -436,7 +444,7 @@ def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatc
     monkeypatch.setitem(AUTH_TYPES, "fixed", Fixed())
     kind = SameHost(
         slots=frozenset({"only"}),
-        public_slots=frozenset(),
+        public_slots=frozenset({"only"}),
         safe_type="tool_box",
         view="read",
         modify="write",
@@ -455,6 +463,12 @@ def test_new_kinds_need_no_change_elsewhere(api, signed_in, platform, monkeypatc
     report = {**call, "generation": 7, "status": 401, "challenge": "Fixed"}
     again = api.post(f"{path}/invalidate", json=report).json()
     assert (again["generation"], again["headers"]) == (8, {"X-Fixed": "Fixed"})
+    platform.deleted.add("u-0")
+    monkeypatch.setitem(TITLES, "fixed.used_up", "{}")
+    as_user = {"Authorization": f"Bearer {TOKEN}u-7"}
+    refused = api.post(f"{path}/invalidate", json={**report, "status": 403}, headers=as_user)
+    assert refused.json()["reason"] == "used_up"
+    assert notices() == [("fixed.used_up", "u-7", True)]
     assert api.post(f"{path}/test-result", json={"generation": 7, "error": None}).json() == {"recorded": True}
     assert states(api, resource_type="toolbox") == [("t1", "only", "ready", None)]
     platform.granted["u-1", "tool_box", "t1"] = ["read", "write"]

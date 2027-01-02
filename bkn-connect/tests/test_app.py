@@ -10,6 +10,7 @@ from sqlalchemy import create_engine
 
 from app import config, db, main
 from app.audit import Audit
+from app.notices import Notices
 from app.outbound import Outbound
 from app.peers import Peers
 from app.routes import internal
@@ -50,7 +51,8 @@ def test_not_ready_without_the_database(environ, answers):
     settings = config.load({**environ, "RDSHOST": "127.0.0.1", "RDSPORT": "1"})
     peers = Peers(settings.hydra_admin_url, settings.safe_url)
     engine, outbound = db.connect(settings.database), Outbound(settings.internal_hosts)
-    client = TestClient(main.create_app(settings, engine, peers, Audit(peers), outbound))
+    notices = Notices(engine, peers, None)
+    client = TestClient(main.create_app(settings, engine, peers, Audit(peers), outbound, notices))
     response = client.get("/health/ready")
     assert (response.status_code, response.json()["error_code"]) == (503, "DATABASE_UNAVAILABLE")
     assert client.get("/health/alive").status_code == 200

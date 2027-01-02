@@ -12,6 +12,7 @@ from threading import Event, Thread
 
 from sqlalchemy.engine import Engine
 
+from .notices import Notices
 from .oauth import grants
 from .peers import Peers
 
@@ -21,7 +22,13 @@ log = logging.getLogger("bkn_connect")
 FIRST, DAY, AFTER_FAILURE = 600.0, 86400.0, 3600.0
 
 
-def run(engine: Engine, peers: Peers) -> None:
+def run(engine: Engine, peers: Peers, notices: Notices) -> None:
+    _forget_users(engine, peers)
+    # Afterwards, so that what this has changed is taken into account.
+    notices.check()
+
+
+def _forget_users(engine: Engine, peers: Peers) -> None:
     """Delete what users authorized who do not exist any more. Those who are only disabled may come
     back; until then they get no token."""
     users = grants.users(engine)
@@ -31,7 +38,7 @@ def run(engine: Engine, peers: Peers) -> None:
         log.info("%d authorizations of users who no longer exist were deleted", deleted)
 
 
-def start(engine: Engine, peers: Peers) -> Callable[[], None]:
+def start(engine: Engine, peers: Peers, notices: Notices) -> Callable[[], None]:
     """Returns what ends it."""
     end = Event()
 
@@ -39,7 +46,7 @@ def start(engine: Engine, peers: Peers) -> Callable[[], None]:
         wait = FIRST
         while not end.wait(wait):
             try:
-                run(engine, peers)
+                run(engine, peers, notices)
                 wait = DAY
             except Exception as exc:
                 # Without the text: it may have more in it than belongs in a log.

@@ -160,6 +160,7 @@ def router() -> APIRouter:
         )
         if replaced:
             record(request, audit.user(user), audit.REPLACE_CREDENTIAL, row, 200)
+            platform.notices.settle(connection_id)
         return details(request, dataclasses.replace(connection, row=row))
 
     return api

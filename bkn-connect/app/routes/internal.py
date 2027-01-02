@@ -10,6 +10,7 @@ Every request names the calling service and proves it with that service's key.
 from __future__ import annotations
 
 import hmac
+from functools import partial
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -140,7 +141,17 @@ class ReconcileBody(Body):
 def _call(request: Request, service: str, connection_id: str, body: MaterialBody) -> Call:
     state = request.app.state
     row = material.find(state.engine, connection_id, body.resource.of(service), body.target)
-    return Call(row, caller_of(request, body.kn_id), state.engine, state.settings, state.outbound)
+    # Whoever edits a resource or tests a connection sees what comes of it.
+    seen = body.purpose == "test" or body.resource.slot not in RESOURCE_TYPES[row.f_type].public_slots
+    return Call(
+        row,
+        caller_of(request, body.kn_id),
+        state.engine,
+        state.settings,
+        state.outbound,
+        tell=(lambda holder: None) if seen else partial(state.notices.tell, connection_id),
+        settle=partial(state.notices.settle, connection_id),
+    )
 
 
 def _material(response: Response, issued: Material) -> dict:
@@ -200,6 +211,7 @@ def router() -> APIRouter:
         if replaced:
             actor = audit.sent_by(service, account)
             state.audit.record(request, actor, audit.REPLACE_CREDENTIAL, row, 200)
+            state.notices.settle(connection_id)
         now = AUTH_TYPES[row.f_auth_type].state(row, keys)
         return {
             "id": connection_id,
@@ -233,9 +245,10 @@ def router() -> APIRouter:
     def record_test_result(
         request: Request, service: CallingService, connection_id: ConnectionId, body: TestResultBody
     ) -> dict:
-        recorded = material.record_test(
-            request.app.state.engine, connection_id, service, body.generation, body.error
-        )
+        state = request.app.state
+        recorded = material.record_test(state.engine, connection_id, service, body.generation, body.error)
+        if recorded:
+            state.notices.settle(connection_id)
         return {"recorded": recorded}
 
     @api.put("/references", status_code=204)
@@ -253,7 +266,7 @@ def router() -> APIRouter:
         account: Annotated[Ascii | None, Header(alias="X-Account-Id")] = None,
     ) -> None:
         state = request.app.state
-        _, deleted = references.remove(
+        lost, deleted = references.remove(
             state.engine,
             service,
             resource_type,
@@ -263,6 +276,8 @@ def router() -> APIRouter:
         )
         for connection in deleted:
             state.audit.record(request, audit.sent_by(service, account), audit.DELETE, connection, 204)
+        for lost_id in lost:
+            state.notices.settle(lost_id)
 
     @api.get("/references/states")
     def list_reference_states(
@@ -299,9 +314,11 @@ def router() -> APIRouter:
         )
         for connection in deleted:
             state.audit.record(request, audit.sent_by(service, None), audit.DELETE, connection, 200)
+        for lost_id in removed:
+            state.notices.settle(lost_id)
         return {
             "added": added,
-            "removed": removed,
+            "removed": len(removed),
             "refused": [
                 {
                     "connection_id": connection_id,

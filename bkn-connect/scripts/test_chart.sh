@@ -52,6 +52,9 @@ expect "nothing but what is always refused" 'CONNECT_INTERNAL_HOSTS: ""' --set-j
 expect "no client document" 'CONNECT_CLIENT_METADATA_DOCUMENT: "false"'
 expect "client document" 'CONNECT_CLIENT_METADATA_DOCUMENT: "true"' --set oauth.clientMetadataDocument=true
 
+expect "nobody is told" 'BKN_NOTIFY_URL: ""'
+expect "bkn-notify" 'BKN_NOTIFY_URL: "http://bkn-notify:8080"' --set bknNotify.url=http://bkn-notify:8080
+
 audit=auditPublisher.enabled=true,auditPublisher.environment=production
 audit+=,auditPublisher.brokers=kafka:9092,auditPublisher.credentialsSecretName=kafka-audit
 for text in 'value: "kafka:9092"' 'value: "production"' 'name: "kafka-audit"' 'key: "password"' 'name: EXTRA'; do
@@ -69,8 +72,8 @@ expect "values of an older release" "kind: Deployment" \
   --set accessAddress=null,networkPolicy=null,auditPublisher=null \
   --set depServices.hydra-admin=null,depServices.bkn-safe=null
 
-for text in "$names" 'CONNECT_CLIENT_METADATA_DOCUMENT: "false"'; do
-  expect "settings an older release does not have" "$text" --set outbound=null,oauth=null
+for text in "$names" 'CONNECT_CLIENT_METADATA_DOCUMENT: "false"' 'BKN_NOTIFY_URL: ""'; do
+  expect "settings an older release does not have" "$text" --set outbound=null,oauth=null,bknNotify=null
 done
 
 refuse "network policy without rules" "networkPolicy.ingress is empty" --set networkPolicy.enabled=true

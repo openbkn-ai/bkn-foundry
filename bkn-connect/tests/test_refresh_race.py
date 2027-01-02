@@ -9,21 +9,16 @@ request too many ends the authorization: the users would have to sign in again.
 """
 
 import os
-import subprocess
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from threading import Barrier, Thread
+from threading import Barrier
 
-import httpx
 import pytest
 from sqlalchemy import update
 
 from app import db
 
-from .conftest import ADDRESS, AS_SERVICE, DSN, IN, ISSUER, MARKS, grant_of
-from .mock_provider.__main__ import serve
+from .conftest import ADDRESS, IN, grant_of
 from .oauth_steps import authorize
 
 pytestmark = pytest.mark.mariadb
@@ -32,9 +27,9 @@ ROUNDS = int(os.environ.get("BKN_CONNECT_RACE_COUNT", "5"))
 CALLS = 20
 
 
-@pytest.fixture
-def idp(provider, monkeypatch):
-    """The port of the authorization server. A renewal takes a moment, so that all calls meet it."""
+@pytest.fixture(autouse=True)
+def slow_renewal(provider, monkeypatch):
+    """So that all calls meet it."""
     answer = provider._refreshed
 
     def slowly(token):
@@ -42,48 +37,6 @@ def idp(provider, monkeypatch):
         return answer(token)
 
     monkeypatch.setattr(provider, "_refreshed", slowly)
-    server = serve(provider, ISSUER.removesuffix("/realms/a"), 0, "127.0.0.1")
-    Thread(target=server.serve_forever, daemon=True).start()
-    yield server.server_address[1]
-    server.shutdown()
-    server.server_close()
-
-
-@pytest.fixture
-def replicas(mariadb, engine, environ, public, idp, tmp_path):
-    """Clients of two processes."""
-    assert mariadb, f"{DSN} is not set"
-    command = [sys.executable, "-m", "tests.replica", str(idp)]
-    logs = [tmp_path / f"replica-{n}.log" for n in range(2)]
-    processes, clients = [], []
-    try:
-        for log in logs:
-            with log.open("w") as to:
-                process = subprocess.Popen(
-                    command,
-                    cwd=Path(__file__).parents[1],
-                    env={**os.environ, **environ},
-                    stdout=subprocess.PIPE,
-                    stderr=to,
-                    text=True,
-                )
-            processes.append(process)
-        for process, log in zip(processes, logs, strict=True):
-            port = process.stdout.readline().strip()
-            assert port, log.read_text()
-            client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=AS_SERVICE, timeout=60)
-            clients.append(client)
-            assert client.get("/health/ready").status_code == 200
-        yield clients
-    finally:
-        for client in clients:
-            client.close()
-        for process in processes:
-            process.terminate()
-        for process in processes:
-            process.wait(10)
-            process.stdout.close()
-    assert not [mark for mark in MARKS for log in logs if mark in log.read_text()]
 
 
 @pytest.mark.parametrize("why", ["due", "rejected"])

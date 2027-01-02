@@ -1158,9 +1158,9 @@ components:
               format: date-time
               nullable: true
               description: |
-                When the external system last answered 401 to the present
-                credential, or the authorization server refused the present
-                client. Null when neither has, or it was accepted since.
+                Since when the external system answers 401 to the present
+                credential, or the authorization server refuses the present
+                client. Null when neither does, or it was accepted since.
             static_items:
               type: array
               description: The items of the fixed credential, without their values.

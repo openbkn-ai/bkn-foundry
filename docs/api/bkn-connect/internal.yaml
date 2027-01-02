@@ -842,7 +842,10 @@ components:
           type: string
           enum: [call, test]
           default: call
-          description: '`test`: an administrator tests the connection.'
+          description: |
+            `test`: an administrator tests the connection. They see the result,
+            so nobody is notified when it fails. The same goes for the slot
+            `draft`.
     InvalidateRequest:
       type: object
       additionalProperties: false

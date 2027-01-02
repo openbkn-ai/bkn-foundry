@@ -21,9 +21,10 @@ from sqlalchemy.engine import Engine, Row
 from .. import db, state
 from ..crypto import KeyMissing, KeyRing, env_aad
 from ..errors import KEY_MISSING, RequestError, invalid_parameter, reference_not_found
+from ..oauth.grants import SHARED
 from ..resource_types import ResourceType
 from ..state import State
-from .base import FORBIDDEN, Call, Item, Material, unusable
+from .base import FORBIDDEN, Call, Item, Material, Problem, of_settings, unusable
 
 _TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -98,7 +99,8 @@ class Static:
             if status == 403:
                 # The credential was accepted; it is not allowed to do this one thing.
                 raise unusable(FORBIDDEN)
-            if _update(call.engine, row, generation, f_rejected_at=db.utcnow()):
+            if _update(call.engine, row, generation, f_rejected_at=db.rejected()):
+                call.tell(SHARED)
                 raise unusable(state.CREDENTIAL_REJECTED)
             # It was replaced in the meantime, or deleted.
             env = db.connection_env
@@ -110,13 +112,15 @@ class Static:
         return self._material(row, call.settings.secret_keys)
 
     def tested(self, engine: Engine, row: Row, generation: int, error: str | None) -> bool:
-        now = db.utcnow()
-        columns = {"f_tested_at": now, "f_test_error": error}
+        columns = {"f_tested_at": db.utcnow(), "f_test_error": error}
         if error is None:
             columns["f_rejected_at"] = None
         elif error == state.CREDENTIAL_REJECTED:
-            columns["f_rejected_at"] = now
+            columns["f_rejected_at"] = db.rejected()
         return _update(engine, row, generation, **columns)
+
+    def problems(self, engine: Engine, row: Row, holder: str) -> list[Problem]:
+        return [of_settings("credential.rejected", row)] if row.f_rejected_at else []
 
 
 def _update(engine: Engine, row: Row, generation: int, **columns: Any) -> bool:

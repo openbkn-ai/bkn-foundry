@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -56,6 +56,34 @@ class Call:
     engine: Engine
     settings: Settings = field(repr=False)
     http: Outbound = field(repr=False)
+    # To be called with a holder before the call fails for one of their ``AuthType.problems``.
+    tell: Callable[[str], None]
+    # To be called when one of the problems may be solved.
+    settle: Callable[[], None]
+
+
+@dataclass(frozen=True)
+class Problem:
+    """Why calls fail, when somebody can do something about it."""
+
+    kind: str  # one of ``locale.notices.TITLES``
+    # The same as long as the problem is. Once solved and there again, it is another one; only not for
+    # users who have signed in and revoked that, as they know.
+    key: str
+    # The first one whose account is enabled is told.
+    recipients: tuple[str, ...]
+    page: str  # in Studio, where it can be solved
+
+
+def for_administrator(kind: str, key: str, row: Row, account: str) -> Problem:
+    """For ``account``, or else for whoever has created the connection."""
+    return Problem(kind, key, (account, row.f_created_by), f"/data-connect?connection={row.f_connection_id}")
+
+
+def of_settings(kind: str, row: Row) -> Problem:
+    """What the one who last changed the settings has entered is rejected."""
+    key = f"setting:{row.f_connection_id}:{row.f_rejected_at:%Y%m%d%H%M%S%f}"
+    return for_administrator(kind, key, row, row.f_updated_by)
 
 
 def unusable(reason: str) -> RequestError:
@@ -91,3 +119,7 @@ class AuthType(Protocol):
 
     def tested(self, engine: Engine, row: Row, generation: int, error: str | None) -> bool:
         """Keep the result of a test. False when it was of an old generation."""
+
+    def problems(self, engine: Engine, row: Row, holder: str) -> list[Problem]:
+        """What is wrong now for the calls that depend on ``holder``, the most important first. Only
+        what somebody has to do something about who may not know."""

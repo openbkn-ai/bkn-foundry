@@ -133,7 +133,7 @@ def judged(c: Connection, row: Row, accepted: bool) -> None:
     """The authorization server has accepted the client, or not. Unless it was replaced since."""
     env = db.connection_env
     this = (env.c.f_connection_id == row.f_connection_id, env.c.f_env == row.f_env)
-    rejected_at = None if accepted else db.utcnow()
+    rejected_at = None if accepted else db.rejected()
     unchanged = env.c.f_generation == row.f_generation
     c.execute(update(env).where(*this, unchanged).values(f_rejected_at=rejected_at))
 
