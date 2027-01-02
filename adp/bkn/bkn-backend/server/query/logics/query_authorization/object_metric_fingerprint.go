@@ -9,11 +9,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics"
 	propertyaccess "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics/property_access"
 )
 
@@ -184,6 +186,11 @@ func (s *queryAuthorizationService) objectMetricAuthorizationFingerprint(ctx con
 		}
 		relations = append(relations, relation)
 		backing, exists, err := indirectBackingResource(relation)
+		// The metric names this relation, and retrying cannot bind a resource to it: answer as
+		// running the metric does, not as an unavailable dependency.
+		if errors.Is(err, errNoBackingResource) {
+			return interfaces.ObjectMetricAuthorizationFingerprint{}, logics.UnsupportedRelationBackingDataSourceError(ctx, "")
+		}
 		if err != nil {
 			return interfaces.ObjectMetricAuthorizationFingerprint{}, dependencyResolutionFailed(ctx, err)
 		}
