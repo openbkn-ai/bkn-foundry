@@ -97,7 +97,7 @@ func TestAssignmentActionMistakesAreRefused(t *testing.T) {
 		"no bound object":           {"| pod |\n", ""},
 		"tool operation":            {"type: object", "type: tool"},
 		"value sources with a tool": {"| assignment |  |  |", "| tool | b1 | t1 |"},
-		"unknown action source":     {"| assignment |", "| cypher |"},
+		"unknown action source":     {"| assignment |", "| sql |"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			net, err := loadAssignment(t, BknSpecV21, edit[0], edit[1])

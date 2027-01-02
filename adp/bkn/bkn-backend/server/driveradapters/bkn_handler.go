@@ -463,8 +463,9 @@ func detachBKNExternalBindings(kn *interfaces.KN) {
 	}
 	detachActionTypes := func(actionTypes []*interfaces.ActionType) {
 		for _, actionType := range actionTypes {
-			// A property assignment names no environment-local identifier, so it stays whole.
-			if actionType != nil && !actionType.IsAssignment() {
+			// An action the platform writes by itself names no environment-local identifier, so it
+			// stays whole.
+			if actionType != nil && !actionType.IsPlatformWrite() {
 				actionType.ActionSource = interfaces.ActionSource{}
 			}
 		}

@@ -53,6 +53,13 @@ const (
 	ActionSourceTypeMCP  = "mcp"
 	// ActionSourceTypeAssignment is a property assignment: the platform writes the object itself.
 	ActionSourceTypeAssignment = "assignment"
+	// ActionSourceTypeCypher is a Cypher statement: the platform writes the objects it changes.
+	ActionSourceTypeCypher = "cypher"
+	// ActionSourceTypeToolEdits is a tool with apply_edits: a function that returns the changes,
+	// which the platform writes. Stored definitions say tool; the query side reads this type
+	// instead, so that an executor that does not know it refuses to run the action. Running it
+	// as a tool would report success with nothing written.
+	ActionSourceTypeToolEdits = "tool_edits"
 )
 
 // ActionInputBinding is the value an event class gives an input of its handling action: a
@@ -123,7 +130,7 @@ type ActionExecution struct {
 	KNID                    string                  `json:"kn_id"`
 	ActionTypeID            string                  `json:"action_type_id"`
 	ActionTypeName          string                  `json:"action_type_name"`
-	ActionSourceType        string                  `json:"action_source_type"` // "tool" | "mcp" | "assignment"
+	ActionSourceType        string                  `json:"action_source_type"` // "tool" | "mcp" | "assignment" | "cypher" | "tool_edits"
 	ActionSource            ActionSource            `json:"action_source"`
 	ObjectTypeID            string                  `json:"object_type_id"`
 	TriggerType             string                  `json:"trigger_type"`             // "manual" | "scheduled" | "agent"

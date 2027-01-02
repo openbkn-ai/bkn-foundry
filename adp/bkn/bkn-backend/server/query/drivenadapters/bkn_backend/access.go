@@ -416,6 +416,9 @@ func (a *Access) GetActionType(ctx context.Context, knID string, branch string,
 	if len(actionTypes) == 0 {
 		return interfaces.ActionType{}, nil, false, nil
 	}
+	if source := &actionTypes[0].ActionSource; source.Type == interfaces.ActionSourceTypeTool && source.ApplyEdits {
+		source.Type = interfaces.ActionSourceTypeToolEdits
+	}
 	var raw []map[string]any
 	if err := jsoncodec.Unmarshal(encoded, &raw); err != nil {
 		logger.Errorf("unmalshal raw action type info failed: %v\n", err)

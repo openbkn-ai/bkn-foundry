@@ -1380,7 +1380,7 @@ func ActionDynamicParamGetValue(data map[string]any, key string) any {
 
 // MissingActionInputDynamicParamNames lists action-type parameter names with value_from=input
 // that are missing from dynamicParams (nil map or absent/nil value per ActionDynamicParamGetValue).
-// Optional inputs of a property assignment are not among them.
+// Optional inputs of an action the platform writes by itself are not among them.
 func MissingActionInputDynamicParamNames(actionType *interfaces.ActionType, dynamicParams map[string]any) []string {
 	var missing []string
 	for _, param := range actionType.Parameters {

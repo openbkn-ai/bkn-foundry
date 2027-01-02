@@ -697,6 +697,29 @@ func TestEventClassConvertsBothWays(t *testing.T) {
 	}
 }
 
+// The statement, and that a function returns the changes, survive a package.
+func TestWritingActionSourcesConvertBothWays(t *testing.T) {
+	for _, source := range []interfaces.ActionSource{
+		{Type: interfaces.ACTION_SOURCE_TYPE_CYPHER, Statement: "MATCH (p:order {id: $id})\nSET p.status = 'a|b'"},
+		{Type: interfaces.ACTION_SOURCE_TYPE_TOOL, BoxID: "b1", ToolID: "t1", ApplyEdits: true},
+		{Type: interfaces.ACTION_SOURCE_TYPE_TOOL, BoxID: "b1", ToolID: "t1"},
+	} {
+		action := &interfaces.ActionType{ActionTypeWithKeyField: interfaces.ActionTypeWithKeyField{
+			ATID: "confirm", ATName: "Confirm", ActionType: interfaces.ACTION_TYPE_MODIFY, ActionIntent: interfaces.ACTION_TYPE_MODIFY,
+			ObjectTypeID: "order", OperationConfig: &interfaces.ActionOperationConfig{Type: interfaces.ActionOperationObject},
+			ActionSource: source,
+		}}
+		text := bknsdk.SerializeActionType(ToBKNActionType(action))
+		parsed, err := bknsdk.ParseActionTypeFile(text, "confirm.bkn")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read := ToADPActionType("kn", "main", parsed).ActionSource; read != source {
+			t.Fatalf("source %+v, want %+v\n%s", read, source, text)
+		}
+	}
+}
+
 // A property assignment keeps its value sources and its required inputs through a package.
 func TestAssignmentActionConvertsBothWays(t *testing.T) {
 	system, note := false, ""

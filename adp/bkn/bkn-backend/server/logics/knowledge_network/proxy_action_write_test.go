@@ -72,6 +72,52 @@ func TestAssignmentIsGrantedWriteOnTheDataItWrites(t *testing.T) {
 	}
 }
 
+// A statement and a function returning changes are granted write on every object type they change,
+// the function besides the right to run its tool. A tool that writes by itself is granted none.
+func TestEveryWrittenObjectTypeIsGranted(t *testing.T) {
+	action := func(id string, source interfaces.ActionSource) *interfaces.ActionType {
+		at := assignmentAction(id, "order")
+		at.ActionSource = source
+		at.ImpactContracts = []interfaces.ImpactContractItem{
+			{ObjectTypeID: "order", ExpectedOperation: interfaces.ACTION_TYPE_MODIFY},
+			{ObjectTypeID: "line", ExpectedOperation: interfaces.ACTION_TYPE_DELETE},
+			{ObjectTypeID: "line", ExpectedOperation: interfaces.ACTION_TYPE_ADD},
+		}
+		return at
+	}
+	tool := interfaces.ActionSource{Type: interfaces.ACTION_SOURCE_TYPE_TOOL, BoxID: "b1", ToolID: "t1"}
+	edits := tool
+	edits.ApplyEdits = true
+	for name, tc := range map[string]struct {
+		source        interfaces.ActionSource
+		writes, tools int
+	}{
+		"cypher":                     {interfaces.ActionSource{Type: interfaces.ACTION_SOURCE_TYPE_CYPHER, Statement: "..."}, 2, 0},
+		"function returning changes": {edits, 2, 1},
+		"tool writing by itself":     {tool, 0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sources, _, err := buildProxyGrantSources(&interfaces.KN{
+				KNID:        "kn-1",
+				ObjectTypes: []*interfaces.ObjectType{resourceObjectType("order", "orders"), resourceObjectType("line", "lines")},
+				ActionTypes: []*interfaces.ActionType{action("receive", tc.source)},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tools := 0
+			for _, source := range sources {
+				if source.Operation == interfaces.OPERATION_TYPE_EXECUTE {
+					tools++
+				}
+			}
+			if grants := writeGrants(sources); len(grants) != tc.writes || tools != tc.tools {
+				t.Fatalf("write grants %v, %d tools", grants, tools)
+			}
+		})
+	}
+}
+
 // Saving one action goes through the delta, which loads only what changed. The object type it
 // writes must be among that, or the grant would be missing until the next full projection.
 func TestSavingAnAssignmentGrantsWriteThroughTheDelta(t *testing.T) {

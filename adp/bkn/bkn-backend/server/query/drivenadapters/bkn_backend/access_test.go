@@ -319,6 +319,37 @@ func TestActionTypeSnapshotCarriesTheRevision(t *testing.T) {
 	}
 }
 
+// An executor that knows only tools would call a function that returns the changes, write nothing
+// and report success. It reads a type of its own instead, which such an executor refuses.
+func TestAFunctionReturningChangesIsNotReadAsATool(t *testing.T) {
+	for applyEdits, want := range map[bool]string{true: interfaces.ActionSourceTypeToolEdits, false: interfaces.ActionSourceTypeTool} {
+		f := newFixture(t, &fakeVersions{})
+		ats := bmock.NewMockActionTypeService(gomock.NewController(t))
+		f.access.ats = func() binterfaces.ActionTypeService { return ats }
+		f.access.modelingEntitled = func() bool { return true }
+		previous := blogics.KNVA
+		blogics.KNVA = &fakeRevisions{}
+		t.Cleanup(func() { blogics.KNVA = previous })
+		f.kns.EXPECT().CheckKNExistByID(gomock.Any(), "kn-1", binterfaces.DRAFT_BRANCH).Return("kn", true, nil)
+		stored := &binterfaces.ActionType{}
+		stored.ATID = "at-1"
+		stored.ActionSource = binterfaces.ActionSource{Type: binterfaces.ACTION_SOURCE_TYPE_TOOL, BoxID: "b1", ToolID: "t1", ApplyEdits: applyEdits}
+		ats.EXPECT().GetActionTypesByIDs(gomock.Any(), "kn-1", binterfaces.DRAFT_BRANCH, []string{"at-1"}).
+			Return([]*binterfaces.ActionType{stored}, nil)
+
+		action, snapshot, found, err := f.access.GetActionType(callerContext(), "kn-1", "", "at-1")
+		if err != nil || !found {
+			t.Fatalf("GetActionType = %v, %v", found, err)
+		}
+		if action.ActionSource.Type != want || action.ActionSource.ToolID != "t1" {
+			t.Fatalf("apply_edits %v read as %+v, want type %s", applyEdits, action.ActionSource, want)
+		}
+		if source := snapshot["action_source"].(map[string]any); source["type"] != binterfaces.ACTION_SOURCE_TYPE_TOOL {
+			t.Fatalf("the snapshot is the definition as stored, got %v", source)
+		}
+	}
+}
+
 // A metric version names what runs on its own: the read of its context is not resolved to a
 // version of the network, which may have deprecated the metric since.
 func TestMetricContextIsReadFromTheBranchNotTheNetworkVersion(t *testing.T) {

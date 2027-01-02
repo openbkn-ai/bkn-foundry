@@ -119,10 +119,8 @@ func ValidateActionOperation(at *ActionType) error {
 	} else if cfg.RelationTypeID != "" || cfg.RelationOperation != "" || cfg.AnchorRole != "" || cfg.OtherObjectCondition != nil {
 		return fmt.Errorf("relation fields are only valid for relation operations")
 	}
-	if at.IsAssignment() {
-		if err := validateAssignment(at); err != nil {
-			return err
-		}
+	if err := validateWriteSource(at); err != nil {
+		return err
 	}
 	inputs := make(map[string]bool)
 	identities := make(map[string]bool)
@@ -167,8 +165,8 @@ func ValidateActionOperation(at *ActionType) error {
 			}
 			identities[p.ValueFrom] = true
 		case ActionValueCurrentTime, ActionValueCurrentUser:
-			if !at.IsAssignment() {
-				return fmt.Errorf("parameter %q takes value_from %s, which only a property assignment fills in", p.Name, p.ValueFrom)
+			if !at.IsPlatformWrite() {
+				return fmt.Errorf("parameter %q takes value_from %s, which only a property assignment or a Cypher statement fills in", p.Name, p.ValueFrom)
 			}
 			if p.Value != nil {
 				return fmt.Errorf("parameter %q takes no value: %s is filled in at execution", p.Name, p.ValueFrom)

@@ -594,12 +594,15 @@ func serializeActionType(at *BknActionType, opts serializeOptions) string {
 			tableCell(at.ActionSource.Type), tableCell(at.ActionSource.BoxID), tableCell(at.ActionSource.ToolID), tableCell(at.ActionSource.McpID), tableCell(at.ActionSource.ToolName))
 	}
 	_, _ = fmt.Fprintf(&sb, "\n")
+	if at.IsCypher() && at.ActionSource.Statement != "" {
+		_, _ = fmt.Fprintf(&sb, "**Statement**\n\n```cypher\n%s\n```\n\n", strings.TrimSpace(at.ActionSource.Statement))
+	}
 
 	// Parameter Binding
-	// Only a property assignment has optional inputs, so only it writes the Required column.
+	// Only what the platform writes by itself has optional inputs, so only it has a Required column.
 	_, _ = fmt.Fprintf(&sb, "### Parameter Binding\n\n")
 	header, rule := "", ""
-	if at.IsAssignment() {
+	if at.IsPlatformWrite() {
 		header, rule = " Required |", "----------|"
 	}
 	_, _ = fmt.Fprintf(&sb, "| Name | Type | Source | Operation | ValueFrom | Value | Description |%s\n", header)
@@ -615,7 +618,7 @@ func serializeActionType(at *BknActionType, opts serializeOptions) string {
 			v = ""
 		}
 		required := ""
-		if at.IsAssignment() {
+		if at.IsPlatformWrite() {
 			required = "  |"
 			if p.Required {
 				required = " true |"

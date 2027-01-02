@@ -97,17 +97,24 @@ const (
 	ActionValueFromCheckDate = "check_date"
 )
 
-// Value sources only a property assignment uses: the time of the execution, and the ID of the
+// Value sources only the platform's own writing uses: the time of the execution, and the ID of the
 // person who runs it.
 const (
 	ActionValueFromCurrentTime = "current_time"
 	ActionValueFromCurrentUser = "current_user"
 )
 
+// IsPlatformWrite reports whether the platform itself works out and writes the changes, by property
+// assignment or by a Cypher statement.
+func (action *ActionType) IsPlatformWrite() bool {
+	return action.ActionSource.Type == ActionSourceTypeAssignment || action.ActionSource.Type == ActionSourceTypeCypher
+}
+
 // InputRequired reports whether the caller must give the input parameter takes. A tool gets every
-// input. A property assignment leaves a property as it is when an optional input is not given.
+// input. What the platform writes by itself leaves a property as it is when an optional input is
+// not given.
 func (action *ActionType) InputRequired(parameter Parameter) bool {
-	return action.ActionSource.Type != ActionSourceTypeAssignment || parameter.Required
+	return !action.IsPlatformWrite() || parameter.Required
 }
 
 // ActionOperationConfig is the single-operation model published by bkn-backend.
@@ -175,12 +182,15 @@ type ActionAffect struct {
 type ActionSource struct {
 	Type string `json:"type" mapstructure:"type"`
 	// Mutually exclusive fields selected by Type.
-	// type is tool.
-	BoxID  string `json:"box_id,omitempty"`
-	ToolID string `json:"tool_id,omitempty"`
+	// type is tool or tool_edits.
+	BoxID      string `json:"box_id,omitempty"`
+	ToolID     string `json:"tool_id,omitempty"`
+	ApplyEdits bool   `json:"apply_edits,omitempty"`
 	// type is mcp.
 	McpID    string `json:"mcp_id,omitempty"`
 	ToolName string `json:"tool_name,omitempty"`
+	// type is cypher.
+	Statement string `json:"statement,omitempty"`
 }
 
 type Schedule struct {

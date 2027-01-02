@@ -110,7 +110,7 @@ type actionTrial struct {
 // changesObjects reports whether the trial is of the changes action would make: the platform
 // writes for it, and it is told to which objects, or creates one.
 func (trial actionTrial) changesObjects(action *interfaces.ActionType) bool {
-	return action.ActionSource.Type == interfaces.ActionSourceTypeAssignment &&
+	return action.IsPlatformWrite() &&
 		(len(trial.Targets) > 0 || action.ActionType == interfaces.ExpectedOperationAdd)
 }
 

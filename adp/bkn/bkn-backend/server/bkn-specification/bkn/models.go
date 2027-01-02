@@ -267,7 +267,8 @@ type Parameter struct {
 	Value       any
 	IfSystemGen bool
 	Description string
-	// Required says a runtime input must be given (§8.7). Only a property assignment reads it.
+	// Required says a runtime input must be given (§8.7). Only an action the platform writes by
+	// itself reads it.
 	Required bool
 }
 
@@ -441,12 +442,14 @@ type Schedule struct {
 // ActionSource represents action source.
 type ActionSource struct {
 	Type string
-	// type is tool.
+	// type is tool or tool_edits.
 	BoxID  string
 	ToolID string
 	// type is mcp.
 	McpID    string
 	ToolName string
+	// type is cypher.
+	Statement string
 }
 
 // actionSourceAssignment is the Type of a property assignment (§8.6): the platform writes the
@@ -454,9 +457,27 @@ type ActionSource struct {
 // none of the ID columns.
 const actionSourceAssignment = "assignment"
 
+// actionSourceCypher is the Type of a Cypher statement the platform runs to write objects. The
+// statement is a fenced block under the table.
+const actionSourceCypher = "cypher"
+
+// ActionSourceToolEdits is the Type of a tool that returns the changes for the platform to write.
+// It is a type of its own rather than an option of tool, so that a platform that does not know it
+// refuses the package instead of calling the tool and dropping the changes.
+const ActionSourceToolEdits = "tool_edits"
+
 // IsAssignment reports whether the action writes its object by property assignment.
-func (at *BknActionType) IsAssignment() bool {
-	return at.ActionSource != nil && strings.EqualFold(strings.TrimSpace(at.ActionSource.Type), actionSourceAssignment)
+func (at *BknActionType) IsAssignment() bool { return at.hasSource(actionSourceAssignment) }
+
+// IsCypher reports whether the action runs a Cypher statement.
+func (at *BknActionType) IsCypher() bool { return at.hasSource(actionSourceCypher) }
+
+// IsPlatformWrite reports whether the platform itself works out and writes the changes, by property
+// assignment or by a Cypher statement.
+func (at *BknActionType) IsPlatformWrite() bool { return at.IsAssignment() || at.IsCypher() }
+
+func (at *BknActionType) hasSource(sourceType string) bool {
+	return at.ActionSource != nil && strings.EqualFold(strings.TrimSpace(at.ActionSource.Type), sourceType)
 }
 
 // BknRiskTypeFrontmatter is YAML frontmatter metadata for a .bkn file.

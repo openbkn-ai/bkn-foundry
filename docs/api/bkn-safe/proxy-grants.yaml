@@ -24,10 +24,10 @@ info:
     Accepted resource type and operation pairs: `resource` with `view_detail`, `query_data` or
     `data_write`; `knowledge_base` with `query_data`. Any other pair is rejected with 400. A
     `resource` source with `data_write` lets the platform write the objects of a Dataset for an
-    action type that assigns properties. A `knowledge_base`
-    source lets kb-api's read API serve a knowledge base bound to the network to the network's
-    proxy; its required `view_detail` is derived from the registry and cannot be requested
-    explicitly.
+    action type that assigns properties, runs a Cypher statement or calls a function that returns
+    the changes. A `knowledge_base` source lets kb-api's read API serve a knowledge base bound to
+    the network to the network's proxy; its required `view_detail` is derived from the registry and
+    cannot be requested explicitly.
 servers:
   - url: /api/safe/in/v1
 security: []

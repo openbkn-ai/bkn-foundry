@@ -37,7 +37,7 @@ var actionTypeEnUS = i18n.I18nMessages{
 		"BknBackend.ActionType.InvalidParameter.Detail.ModuleType":                              "The module type must be action_type.",
 		"BknBackend.ActionType.InvalidParameter.Detail.DuplicatedIDInFile":                      "Action type ID {{.actionTypeID}} already exists in the request body.",
 		"BknBackend.ActionType.InvalidParameter.Detail.ActionTypeInvalid":                       "The action type must be one of [add, modify, delete]; got {{.actionType}}.",
-		"BknBackend.ActionType.InvalidParameter.Detail.ActionSourceTypeInvalid":                 "The action source type must be tool, mcp or assignment; got {{.actionSourceType}}.",
+		"BknBackend.ActionType.InvalidParameter.Detail.ActionSourceTypeInvalid":                 "The action source type must be tool, mcp, assignment or cypher; got {{.actionSourceType}}.",
 		"BknBackend.ActionType.InvalidParameter.Detail.ToolSourceContainsMCP":                   "A tool action source must not contain MCP data (mcp_id={{.mcpID}}, tool_name={{.toolName}}).",
 		"BknBackend.ActionType.InvalidParameter.Detail.MCPSourceContainsTool":                   "An MCP action source must not contain tool data (box_id={{.boxID}}, tool_id={{.toolID}}).",
 		"BknBackend.ActionType.InvalidParameter.Detail.ToolBindingInvalid":                      "Action type [{{.actionType}}] tool binding is missing or invalid (box_id={{.boxID}}, tool_id={{.toolID}}).",

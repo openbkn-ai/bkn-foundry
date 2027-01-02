@@ -1164,13 +1164,13 @@ sub_conds:
 
 | 列 | 说明 |
 |----|------|
-| `Type` | `tool`、`mcp` 或 `assignment`（属性赋值，见下文） |
-| `BoxID` | `tool` 时填写，工具箱 ID；也接受 `Box ID`、`Toolbox ID` |
-| `ToolID` | `tool` 时填写，工具 ID；也接受 `Tool ID` |
+| `Type` | `tool`、`tool_edits`（函数返回改动）、`mcp`、`assignment`（属性赋值）或 `cypher`（Cypher 语句），后几种见下文 |
+| `BoxID` | `tool`、`tool_edits` 时填写，工具箱 ID；也接受 `Box ID`、`Toolbox ID` |
+| `ToolID` | `tool`、`tool_edits` 时填写，工具 ID；也接受 `Tool ID` |
 | `McpID` | `mcp` 时填写，MCP 服务 ID；也接受 `MCP ID`、`Mcp ID` |
 | `ToolName` | `mcp` 时填写，MCP 工具名；也接受 `Tool Name` |
 
-只读第一行。`tool` 不能填 MCP 的两列，`mcp` 不能填工具箱的两列，`assignment` 四个 ID 列都留空。
+只读第一行。`tool` 和 `tool_edits` 不能填 MCP 的两列，`mcp` 不能填工具箱的两列，`assignment` 和 `cypher` 四个 ID 列都留空。
 
 **属性赋值。** `Type` 为 `assignment` 的行动类不调用工具，由平台直接写入 `Bound Object` 的对象：
 
@@ -1197,7 +1197,42 @@ sub_conds:
 - 修改（`modify`）至少写一个属性，不能写主键。
 - 删除（`delete`）不写参数，删除执行时指定的对象。
 - `Impact Contracts` 由平台按定义生成，导入时以平台生成的为准。
-- 不认识 `assignment` 的平台拒绝导入这样的行动类，不会按别的方式执行。
+- 不认识 `assignment` 的平台拒绝导入这样的行动类，不会按别的方式执行。下面的 `cypher` 和 `tool_edits` 同样如此。
+
+**Cypher 语句。** `Type` 为 `cypher` 的行动类由平台运行一条写语句，可以同时修改、新建和删除多个对象类的对象。语句写在表格下面的代码块里，最多 10000 个字符：
+
+````markdown
+### Action Source
+
+| Type | BoxID | ToolID | McpID | ToolName |
+|------|-------|--------|-------|----------|
+| cypher |  |  |  |  |
+
+**Statement**
+
+```cypher
+MATCH (p:purchase_order {po_no: $po_no})-[:has_line]->(l:purchase_line)
+SET p.po_status = '待到货', p.updated_at = $now, l.line_status = '待到货'
+```
+
+### Parameter Binding
+
+| Name | Type | Source | Operation | ValueFrom | Value | Description | Required |
+|------|------|--------|-----------|-----------|-------|-------------|----------|
+| po_no | string |  |  | property | po_no |  |  |
+| now | datetime |  |  | current_time |  |  |  |
+````
+
+- `Operation Config` 的 `type` 是 `object` 或 `relation`。语句写入的对象类都必须绑定 Dataset。
+- 先查询、后写入一次：`MATCH`、`OPTIONAL MATCH`、`WHERE` 的写法与查询相同，之后是一个或多个 `SET 变量.属性 = 值`、`CREATE (变量:对象类 {属性: 值})`、`DELETE 变量`。值可以是常量、`$参数`、匹配到的对象的属性，以及它们的加减乘除和取余。
+- 不支持 `MERGE`、`REMOVE`、`FOREACH`、`DETACH DELETE`、`WITH`、`RETURN`，不支持 `SET` 整个对象，也不支持直接写关系。对象之间的关系由属性决定，修改关系类映射的属性即可。
+- 写入的对象类用对象类 ID 表示，不能用名称。只读取的对象类与查询相同。
+- 参数表要列出语句中的每个 `$参数`，不能有语句没有用到的参数。行动选中的对象不会自动代入语句，用取主键的参数指明。
+- 非必填的 `input` 参数只能直接赋给属性，没有填写时跳过这一项。用在条件或计算里的参数必须写 `Required` 为 `true`。
+- `Impact Contracts` 由平台按语句生成，导入时以平台生成的为准。
+
+**函数返回改动。** `Type` 为 `tool_edits` 的行动类照常调用一个工具，但由工具返回改动、平台写入。四个 ID 列的写法与 `tool` 相同。
+`Impact Contracts` 必须写明会改动哪些对象类，工具返回其他对象类的改动时整次拒绝。对应 API 中 `tool` 类型的 `apply_edits: true`。
 
 标题也可以写作 `### Tool Configuration`，同样解析为 Action Source，列名也可以用 `Toolbox ID`、`Tool ID`、`MCP ID`、`Tool Name`。
 以上旧标题与旧列名只在 2.x 下可读，2.x 下这一节还会被当作未知小节并入描述（附录 A-1）；3.0 下按 §1.3 拒绝并给出 `### Action Source` 与对应列名。新文件请使用 `### Action Source`。
@@ -1212,10 +1247,10 @@ sub_conds:
 | `Type` | 参数类型，如 `string`、`number`、`boolean`、`object`、`array` |
 | `Source` | 参数在工具请求中的位置，如 `Query`、`Body`、`Header`、`Path`；原样传给执行方，不校验 |
 | `Operation` | 指标参数的比较操作符；行动参数通常为空 |
-| `ValueFrom` | 值的来源：`property`（对象属性）、`input`（运行时输入）、`const`（常量）；关系操作另有 `source_identity`、`target_identity`（关系两端实例的主键，§8.9）；属性赋值（§8.6）另有 `current_time`（执行时间）、`current_user`（执行人的用户编号）。也接受列名 `Value From`、`Binding` |
+| `ValueFrom` | 值的来源：`property`（对象属性）、`input`（运行时输入）、`const`（常量）；关系操作另有 `source_identity`、`target_identity`（关系两端实例的主键，§8.9）；属性赋值和 Cypher 语句（§8.6）另有 `current_time`（执行时间）、`current_user`（执行人的用户编号）。也接受列名 `Value From`、`Binding` |
 | `Value` | `ValueFrom` 为 `property` 时写属性名，为 `const` 时写常量值，为其他来源时留空 |
 | `Description` | 说明 |
-| `Required` | 只用于属性赋值（§8.6）的 `input` 参数：`true` 表示执行时必须填写。留空或 `false` 时可以不填，该属性保持原值；填 `null` 则清空。工具和 MCP 的输入始终必填，不看这一列 |
+| `Required` | 只用于属性赋值和 Cypher 语句（§8.6）的 `input` 参数：`true` 表示执行时必须填写。留空或 `false` 时可以不填，该属性保持原值；填 `null` 则清空。工具和 MCP 的输入始终必填，不看这一列 |
 
 注意：值的来源写在 `ValueFrom`，不是 `Source`。
 
@@ -1261,7 +1296,7 @@ sub_conds:
 ### 8.9 Operation Config
 
 `Operation Config` 声明行动类执行哪一种操作，以及执行时如何指定目标。每个行动类只调用一个工具，
-复杂的业务处理由工具实现；只改属性的行动类可以不用工具，由平台写入（§8.6 属性赋值）。这一节自 OpenBKN 0.2.2 起必需：缺少它的行动类在导入时被拒绝，2.x 与 3.0 包都是如此。
+复杂的业务处理由工具实现；写对象的行动类可以不用工具，由平台写入（§8.6 属性赋值、Cypher 语句）。这一节自 OpenBKN 0.2.2 起必需：缺少它的行动类在导入时被拒绝，2.x 与 3.0 包都是如此。
 平台中已有的行动类，要在升级时手动运行 openbkn-deploy 的一次性迁移脚本
 （`scripts/upgrades/0.2.2/action_type_v2/`）来转换，Helm 不会自动执行它。脚本转换不了的行动类会列在报告里，
 要按本节手工补写；旧的新建类行动的触发条件会被去掉，也在报告里列出。0.2.2 之前导出的 BKN 包要先按本节补写，才能导入。
@@ -1788,7 +1823,7 @@ BKN 包只携带对工具的**引用**，不携带工具的实现：
 - 对象类总是输出 `Data Source`、`Data Properties`、`Logic Properties`、`Keys` 四个小节（2.1 与 3.0 的事件类只输出 `### Event`，§6.9），
   行动类总是输出 `Bound Object`、`Affect Object`、`Trigger Condition`、`Action Source`、
   `Parameter Binding`、`Schedule`，没有内容的输出空表；有操作定义时在 `Bound Object` 之前输出 `Operation Config`，
-  `const` 参数的值按 JSON 写出（字符串带双引号，§8.7）；只有属性赋值的参数表输出 `Required` 列。
+  `const` 参数的值按 JSON 写出（字符串带双引号，§8.7）；只有属性赋值和 Cypher 语句的参数表输出 `Required` 列。
 - 逻辑属性的 Source 表输出 3 列；来源为 `cypher` 时，在 Source 之后输出 `**Statement**` 与一个 `cypher` 代码块。已退役的 `tool` 来源仍按 6 列原样输出，导入时被拒绝（§6.7）。
 - **（2.1）** 网络中有事件类（§6.9）而没有 3.0 专有声明时，`network.bkn` 写 `bkn_spec: "2.1"`，事件类只输出 frontmatter 的 `kinds` 与 `### Event`，记录事件的行动类输出 `type: event` 与带 `Timezone` 列的 `Schedule`（§8.8、§8.9），其余内容与 2.x 导出逐字节相同。
 - **（3.0）** 网络中存在任一 3.0 专有声明（§4.3、§6.8、§7.6、§8.2 的 `aliases`、§16）时，`network.bkn` 写
@@ -1951,7 +1986,7 @@ unit: 元
 | 间接关系 | `data_view` 类型 + `### Mapping View` + `View Property` 列 | `indirect` 类型 + `### Backing Resource` + `Resource Property` 列 |
 | 关系映射方式 | `direct`、`data_view` | `direct`、`indirect`、`filtered_cross_join` |
 | 逻辑属性 | 列表式元数据，类型 `metric` / `operator` | 四张表加一个语句块（Meta / Source / Statement / Parameters / Analysis Dimensions），只支持 `cypher`（0.2.2 起；此前是 `tool`，已退役）；对象指标独立建模与查询 |
-| 参数表 | `Parameter`、`Source`、`Binding` | `Name`、`Type`、`Source`、`Operation`、`ValueFrom`、`Value`、`Description`；属性赋值另有 `Required`（§8.7） |
+| 参数表 | `Parameter`、`Source`、`Binding` | `Name`、`Type`、`Source`、`Operation`、`ValueFrom`、`Value`、`Description`；属性赋值和 Cypher 语句另有 `Required`（§8.7） |
 | 行动执行配置 | `### Tool Configuration` | `### Action Source`（旧标题 2.x 下仍可读，3.0 拒绝，见 A-1） |
 | 行动类小节 | 含 `Pre-conditions`、`Scope of Impact`、`Execution Description` | 不再结构化解析，写了会并入描述 |
 | 行动类 frontmatter | 含 `enabled`、`risk_level`、`requires_approval` | 不再解析，写了会被忽略 |

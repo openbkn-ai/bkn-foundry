@@ -450,11 +450,15 @@ func ToADPActionType(knID string, branch string, bknAction *bknsdk.BknActionType
 	// Convert ActionSource.
 	if bknAction.ActionSource != nil {
 		adpAction.ActionSource = interfaces.ActionSource{
-			Type:     bknAction.ActionSource.Type,
-			BoxID:    bknAction.ActionSource.BoxID,
-			ToolID:   bknAction.ActionSource.ToolID,
-			McpID:    bknAction.ActionSource.McpID,
-			ToolName: bknAction.ActionSource.ToolName,
+			Type:      bknAction.ActionSource.Type,
+			BoxID:     bknAction.ActionSource.BoxID,
+			ToolID:    bknAction.ActionSource.ToolID,
+			McpID:     bknAction.ActionSource.McpID,
+			ToolName:  bknAction.ActionSource.ToolName,
+			Statement: bknAction.ActionSource.Statement,
+		}
+		if adpAction.ActionSource.Type == bknsdk.ActionSourceToolEdits {
+			adpAction.ActionSource.Type, adpAction.ActionSource.ApplyEdits = interfaces.ACTION_SOURCE_TYPE_TOOL, true
 		}
 	}
 
@@ -541,11 +545,15 @@ func ToBKNActionType(adpAction *interfaces.ActionType) *bknsdk.BknActionType {
 	// Convert ActionSource.
 	if adpAction.ActionSource.Type != "" {
 		bknAction.ActionSource = &bknsdk.ActionSource{
-			Type:     adpAction.ActionSource.Type,
-			BoxID:    adpAction.ActionSource.BoxID,
-			ToolID:   adpAction.ActionSource.ToolID,
-			McpID:    adpAction.ActionSource.McpID,
-			ToolName: adpAction.ActionSource.ToolName,
+			Type:      adpAction.ActionSource.Type,
+			BoxID:     adpAction.ActionSource.BoxID,
+			ToolID:    adpAction.ActionSource.ToolID,
+			McpID:     adpAction.ActionSource.McpID,
+			ToolName:  adpAction.ActionSource.ToolName,
+			Statement: adpAction.ActionSource.Statement,
+		}
+		if adpAction.AppliesEdits() {
+			bknAction.ActionSource.Type = bknsdk.ActionSourceToolEdits
 		}
 	}
 
