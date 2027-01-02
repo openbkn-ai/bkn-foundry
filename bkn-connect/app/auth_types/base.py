@@ -67,7 +67,8 @@ class Problem:
     """Why calls fail, when somebody can do something about it."""
 
     kind: str  # one of ``locale.notices.TITLES``
-    # The same as long as the problem is. Once solved and there again, it is another one.
+    # The same as long as the problem is. Once solved and there again, it is another one; only not for
+    # users who have signed in and revoked that, as they know.
     key: str
     # The first one whose account is enabled is told.
     recipients: tuple[str, ...]
@@ -80,8 +81,9 @@ def for_administrator(kind: str, key: str, row: Row, account: str) -> Problem:
 
 
 def of_settings(kind: str, row: Row) -> Problem:
-    """Something is wrong with what the one who last changed the settings has entered."""
-    return for_administrator(kind, f"setting:{row.f_connection_id}:{row.f_generation}", row, row.f_updated_by)
+    """What the one who last changed the settings has entered is rejected."""
+    key = f"setting:{row.f_connection_id}:{row.f_rejected_at:%Y%m%d%H%M%S%f}"
+    return for_administrator(kind, key, row, row.f_updated_by)
 
 
 def unusable(reason: str) -> RequestError:

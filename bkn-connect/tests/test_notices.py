@@ -190,30 +190,37 @@ def test_a_fixed_credential_is_replaced(api, editor, platform, fixed, ask, notic
     assert notices()[1:] == [("credential.rejected", "u-1", False)]
 
 
-def test_a_fixed_credential_works_again(api, editor, fixed, ask, notices):
-    ask(fixed, **REJECTED)
+def test_a_fixed_credential_works_again_and_is_rejected_again(api, editor, fixed, ask, notices):
     test = f"{IN}/connections/{fixed}/test-result"
-    api.post(test, json={"generation": 1, "error": "credential_rejected"})
-    assert notices() == [("credential.rejected", "u-admin", True)]
-    api.post(test, json={"generation": 1, "error": None})
-    assert notices() == [("credential.rejected", "u-admin", False)]
-    assert state(editor, fixed) == ("ready", None)
+    for n in range(1, 3):
+        ask(fixed, **REJECTED)
+        since = editor.get(f"{OUT}/connections/{fixed}").json()["rejected_time"]
+        ask(fixed, **REJECTED)
+        api.post(test, json={"generation": 1, "error": "credential_rejected"})
+        ask(fixed, **REJECTED)
+        assert editor.get(f"{OUT}/connections/{fixed}").json()["rejected_time"] == since
+        assert notices()[n - 1 :] == [("credential.rejected", "u-admin", True)]
+        api.post(test, json={"generation": 1, "error": None})
+        assert notices() == [("credential.rejected", "u-admin", False)] * n
+        assert state(editor, fixed) == ("ready", None)
 
 
 @pytest.mark.parametrize("end", ["saved again", "accepted again"])
 def test_the_client_is_rejected(engine, platform, user, editor, provider, personal, ask, notices, end):
     authorize(user("u-2"), provider, personal)
-    lasts(engine, -5)
-    provider.options.token_answer = UNKNOWN_CLIENT
-    ask(personal)
-    assert notices() == [("client.rejected", "u-1", True)]
-    assert platform.notices[0]["link"] == details(personal)
-    provider.options.token_answer = None
-    if end == "saved again":
-        assert save(editor, personal).status_code == 200
-    else:
-        assert ask(personal).status_code == 200
-    assert notices() == [("client.rejected", "u-1", False)]
+    for n in range(1, 3):
+        lasts(engine, -5)
+        provider.options.token_answer = UNKNOWN_CLIENT
+        for _ in range(3):
+            ask(personal)
+        assert notices()[n - 1 :] == [("client.rejected", "u-1", True)]
+        assert platform.notices[-1]["link"] == details(personal)
+        provider.options.token_answer = None
+        if end == "saved again":
+            assert save(editor, personal).status_code == 200
+        else:
+            assert ask(personal).status_code == 200
+        assert notices() == [("client.rejected", "u-1", False)] * n
 
 
 def test_the_client_is_rejected_while_a_user_signs_in(user, provider, personal, notices):
@@ -522,8 +529,10 @@ def test_what_is_recorded(engine, fixed, ask, personal, notices):
     notices()
     with engine.connect() as c:
         rows = {r.f_connection_id: r for r in c.execute(select(NOTICE))}
+        env = db.connection_env.c
+        since = c.scalar(select(env.f_rejected_at).where(env.f_connection_id == fixed))
     today = f"{db.utcnow():%Y-%m-%d}"
     assert rows[personal].f_dedup_key == f"never:{personal}:u-2:{today}"
-    assert rows[fixed].f_dedup_key == f"setting:{fixed}:1:{today}"
+    assert rows[fixed].f_dedup_key == f"setting:{fixed}:{since:%Y%m%d%H%M%S%f}:{today}"
     assert (rows[personal].f_holder, rows[fixed].f_holder) == ("user:u-2", "shared")
     assert rows[personal].f_published_at and rows[fixed].f_published_at

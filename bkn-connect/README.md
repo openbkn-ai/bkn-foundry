@@ -199,7 +199,8 @@ name of the connection in them, which is that of the MCP server, and nothing els
   cannot be reached and a missing encryption key.
 - It is one notice per problem and UTC day, however many calls fail in however many
   replicas, until the problem is solved. Signing in again makes the next failure
-  another problem; renewing a token does not.
+  another problem, and so does a passed test or a client that is accepted again;
+  renewing a token does not.
 - It is closed when the problem is solved, or the resource is deleted or no longer
   published.
 
