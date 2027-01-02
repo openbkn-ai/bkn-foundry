@@ -342,7 +342,10 @@ type KnSearchRelationFallback struct {
 	RelationName string `json:"relation_name,omitempty"`
 	Comment      string `json:"comment,omitempty"`
 	Verification string `json:"verification,omitempty"`
-	Rule         string `json:"rule"`
+	// Status is "no_mapping" on a path that is not mapped to data yet. Rule is then left out: it
+	// would send a query along a path that cannot serve one.
+	Status string `json:"status,omitempty"`
+	Rule   string `json:"rule,omitempty"`
 }
 
 // KnSearchNode node (semantic instance) in local response

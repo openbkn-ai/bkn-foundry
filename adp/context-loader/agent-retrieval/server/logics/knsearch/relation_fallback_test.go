@@ -309,3 +309,25 @@ func TestConvertRelationTypesToLocal_Unmapped(t *testing.T) {
 		t.Fatalf("short form = %v", got)
 	}
 }
+
+// A fallback path that is not mapped to data yet is named and marked, without the rule that would
+// send a query along it.
+func TestConvertRelationTypesToLocal_UnmappedFallback(t *testing.T) {
+	primary, fallback := primaryRelation(), fallbackRelation()
+	fallback.Status = interfaces.RelationTypeStatusNoMapping
+	for _, brief := range []bool{true, false} {
+		got := (&localSearchImpl{}).convertRelationTypesToLocal(context.Background(), []*interfaces.RelationType{primary},
+			map[string]*interfaces.RelationType{primary.ID: fallback}, brief)
+		if got[0].Status != "" {
+			t.Fatalf("brief=%v: the mapped primary must carry no mark: %+v", brief, got[0])
+		}
+		answer, err := json.Marshal(got[0].Fallback)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `{"relation_id":"report_derived_order","relation_name":"报工推导归属生产工单","comment":"按批次推导","verification":"unconfirmed","status":"no_mapping"}`
+		if string(answer) != want {
+			t.Fatalf("brief=%v fallback\n got: %s\nwant: %s", brief, answer, want)
+		}
+	}
+}
